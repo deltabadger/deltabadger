@@ -1,0 +1,12 @@
+# jemalloc's settings, built into the binary (Cargo.toml, tikv-jemallocator). Read by every cargo run from rust/: the
+# Dockerfile, script/rust/desktop_engine.sh, CI.
+# - two arenas, and freed pages returned within a second;
+# - Linux: a background thread purges them, so an idle engine gives memory back without allocating. macOS has none.
+# - arm64 Linux: built for pages up to 64 KiB. Some arm64 hosts run 16 KiB pages (Raspberry Pi 5), and a jemalloc built
+#   on a 4 KiB host aborts there at start.
+[env]
+X86_64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,background_thread:true"
+AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,background_thread:true"
+AARCH64_APPLE_DARWIN_JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0"
+X86_64_APPLE_DARWIN_JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0"
+AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_LG_PAGE = "16"

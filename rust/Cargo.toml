@@ -75,6 +75,10 @@ yaml-rust2 = "0.13"
 [target.'cfg(unix)'.dependencies]
 # O_NOFOLLOW for the installed app's update lock (src/bundle.rs).
 libc = "0.2"
+# The allocator (src/main.rs). glibc's malloc keeps much of what a large tracker walk and the pages free, so the
+# process stays at its peak; jemalloc returns it. Settings: .cargo/config.toml. On Linux it replaces malloc for the
+# whole process, SQLite's and aws-lc's C included.
+tikv-jemallocator = { version = "0.6", features = ["unprefixed_malloc_on_supported_platforms"] }
 [dev-dependencies]
 ego-tree = "0.11"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }

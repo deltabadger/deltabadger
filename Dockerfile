@@ -16,9 +16,10 @@ RUN bash script/rust/build_assets.sh
 
 # Stage 2: the release binary. build.rs reads the crate (locales, rust/web, the frozen migration list, the gates
 # in rust/gates, which it runs with python3 on every build) and, outside it, only the two files copied after it.
+# make: jemalloc is built from source (rust/Cargo.toml).
 FROM rust:1.94.0-slim-trixie AS build
 RUN apt-get update -qq && \
-    apt-get install -y --no-install-recommends python3 && \
+    apt-get install -y --no-install-recommends python3 make && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY rust rust
