@@ -35,6 +35,11 @@
 //! command refuses a missing install and never creates a database file (`check` may create the directory and the lock
 //! file). A 2.x install keeps the files 2.x created. `run` and `serve` apply Rust's migrations (store::migrate);
 //! `resolve-withdrawal` migrates too but never creates an install.
+/// Cargo.toml says why. Windows keeps its own allocator (jemalloc does not build with MSVC).
+#[cfg(unix)]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 use deltabadger::crypto::{Cipher, EncryptionKeys};
 use deltabadger::engine::eligibility::{check_install_at, Refusal};
 use deltabadger::engine::run::Engine;
