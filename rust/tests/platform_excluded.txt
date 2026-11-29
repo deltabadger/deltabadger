@@ -155,6 +155,7 @@ tracker_populated
 tracker_scope_frames
 tracker_sync
 tracker_transactions
+tracker_walk_memory
 tracker_write_parity
 tracker_writes
 venue_neutral
