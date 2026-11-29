@@ -517,3 +517,11 @@
         transform: translateX(-50%)
         border-top-color: transparent
         border-bottom-color: var(--ink)
+
+// While a press's import toast shows (D-SYNC-DONE-TOAST), its sync button looks and acts disabled (`.rbutton[disabled]`).
+// Dismissing the toast frees it; the server drops a press whose sync is still running either way (web::tracker::claims).
+body:has(#sync-progress:not(.hidden)) .tracker-exchanges__sync .rbutton
+    pointer-events: none
+    background: var(--paper) !important
+    color: var(--steel) !important
+    box-shadow: inset 1px 1px var(--silver)
