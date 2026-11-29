@@ -268,12 +268,17 @@ fn price(c: &Connection, app: &App, user: i64, id: i64, value: &Value) -> Result
 
 /// BotApi::Tracker::Sync: the request only wakes the ledger and balance syncs (no venue call), after the same lock and
 /// guard as every tracker write. D-SYNC-VENUE, D-SYNC-WAKES.
+/// A sync already running is not queued again (`claims`, 2.x's discard); the answer names every exchange, as 2.x's did.
 fn sync(c: &Connection, app: &App, user: i64) -> Result<Res, WebError> {
-    Ok(written(guarded(c, app, user, |c, owner, _| Ok(match sync_plan(c, owner)? {
+    let seen = app.job_snapshot();
+    let mut claimed = vec![];
+    let out = guarded(c, app, user, |c, owner, _| Ok(match sync_plan(c, owner)? {
         SyncPlan::Unsupported(venues) => Step::Abort(Res::failure(Domain::NotPorted, "not_ported", sync_unsupported(&venues.iter().map(String::as_str).collect::<Vec<_>>()))),
         SyncPlan::Keys { names, .. } if names.is_empty() => Step::Abort(failure(Domain::ValidationFailed, "no_reading_keys", "No exchange key can read history. Add one in Settings.")),
-        SyncPlan::Keys { names, jobs } => Step::Commit(Res::success(json!({"exchanges": names})), jobs),
-    }))?))
+        SyncPlan::Keys { names, keys } => { claimed = super::claims(app, &seen, &keys); Step::Commit(Res::success(json!({"exchanges": names})), vec![]) }
+    }))?;
+    if matches!(out, Guarded::Done(_)) { for (_, _, claim) in claimed { app.wake_claimed(claim); } }
+    Ok(written(out))
 }
 
 // ---- surfaces ---------------------------------------------------------------------------------------------------------

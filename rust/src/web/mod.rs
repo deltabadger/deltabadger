@@ -564,6 +564,11 @@ impl App {
     }
 
     /// Delivery stays in the blocking writer immediately after its successful commit.
+    /// What the job runner was doing now (`jobs::Snapshot`); with no runner attached, nothing.
+    pub fn job_snapshot(&self) -> crate::jobs::Snapshot { self.settings_jobs.get().map(|w| w.snapshot()).unwrap_or_default() }
+    pub fn claim_holds(&self, claim: &crate::jobs::Claim) -> bool { self.settings_jobs.get().is_none_or(|w| w.holds(claim)) }
+    pub fn wake_claimed(&self, claim: crate::jobs::Claim) { if let Some(w) = self.settings_jobs.get() { w.wake_claimed(claim); } }
+
     pub fn wake_job(&self, name: &'static str, scope: &str) {
         if let Some(wake) = self.settings_jobs.get() { wake.wake(name,Some(scope),None); }
     }

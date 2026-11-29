@@ -155,3 +155,101 @@ async fn sync_selects_owned_reading_keys_and_wakes_both_jobs_only_after_guard_an
     let ((),run) = tokio::join!(requests,scheduler.run(stopped,clock.as_ref()));
     run.unwrap();
 }
+
+/// A ledger sync that holds the runner until released, counting its runs. It ends failed, which the runner records without a
+/// credential origin.
+struct Gate { key: i64, runs: std::sync::Arc<std::sync::atomic::AtomicUsize>, entered: std::sync::Arc<tokio::sync::Notify>, release: std::sync::Arc<tokio::sync::Notify> }
+impl Job for Gate {
+    fn spec(&self) -> Spec { Spec { name:deltabadger::sync::jobs::LEDGER_SYNC, scope:Some(self.key.to_string()),schedule:None,jitter:jobs::schedule::Jitter::NONE,retry:Retry::None,deadline:std::time::Duration::from_secs(30) } }
+    fn run<'a>(&'a self,_cx:jobs::Cx<'a>,_wakes:Vec<jobs::Wake>)->JobFuture<'a> {
+        Box::pin(async move { self.runs.fetch_add(1,std::sync::atomic::Ordering::SeqCst); self.entered.notify_one(); self.release.notified().await; jobs::Outcome::Failed("held".into()) })
+    }
+}
+fn gate(key: i64) -> (Gate, std::sync::Arc<std::sync::atomic::AtomicUsize>, std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>) {
+    let (runs, entered, release) = (std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)), std::sync::Arc::new(tokio::sync::Notify::new()), std::sync::Arc::new(tokio::sync::Notify::new()));
+    (Gate { key, runs:runs.clone(), entered:entered.clone(), release:release.clone() }, runs, entered, release)
+}
+fn balance(key: i64, heard: &tokio::sync::mpsc::UnboundedSender<(&'static str,i64)>) -> Box<dyn Job> {
+    Box::new(Probe { name:deltabadger::sync::jobs::BALANCE_SYNC,key,inner:Box::new(deltabadger::sync::jobs::BalanceSync::new(ProbeVenue,std::rc::Rc::new(deltabadger::sync::balances::NoPrices),key)),heard:heard.clone() })
+}
+fn toast_row(c: &rusqlite::Connection, owner: i64) -> Option<String> { deltabadger::app_config::get_plain(c,&format!("rust_sync_toast.{owner}")).unwrap() }
+
+/// 2.x's sync jobs were `limits_concurrency to: 1, on_conflict: :discard`: a press while the key's import runs queues no
+/// second import (before, the runner kept the press's wake and ran the whole import again).
+#[tokio::test(flavor="current_thread")]
+async fn a_press_while_the_import_runs_queues_no_second_import() {
+    let (dir,opened,s) = common::install_alpaca();
+    let c = opened.primary;
+    c.execute("UPDATE users SET confirmed_at=created_at,setup_completed=1",[]).unwrap();
+    let hash: String = c.query_row("SELECT encrypted_password FROM users WHERE id=?1",[s.user_id],|r|r.get(0)).unwrap();
+    let clock = TestClock::at("2026-09-10T12:00:30.123456Z");
+    let app = web::app(dir.path(),web::SECRET,clock.clone());
+    let mut b = browser(&app,s.user_id,&hash);
+    let (sent,mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let key = s.api_key_id;
+    let (ledger, runs, entered, release) = gate(key);
+    let scheduler = jobs::Scheduler::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(),app.cipher.clone(),vec![Box::new(ledger),balance(key,&sent)],None);
+    app.attach_jobs(scheduler.wakers()).unwrap();
+    let (stop,stopped) = tokio::sync::watch::channel(false);
+    let requests = async {
+        let first = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
+        assert!(first.status == 200 && first.body.contains("id=\"sync-progress\""));
+        tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();
+        let row = toast_row(&c,s.user_id);
+        let second = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
+        assert_eq!((second.status, second.body.as_str()), (204, ""), "nothing to announce: the import in hand is this press's too");
+        assert_eq!(toast_row(&c,s.user_id), row, "the toast still waits on the first press's import");
+        release.notify_one();
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(2),heard.recv()).await.unwrap(), Some(("balance_sync",key)));
+        // A second import, had the press queued one, runs after the balance sync.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        release.notify_one();
+        stop.send(true).unwrap();
+    };
+    let ((),run) = tokio::join!(requests,scheduler.run(stopped,clock.as_ref()));
+    run.unwrap();
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1, "the import ran once");
+}
+
+/// Two exchanges, one importing: a press syncs the idle one (and the busy key's balances), and its toast names and waits on
+/// that one only.
+#[tokio::test(flavor="current_thread")]
+async fn a_press_syncs_the_idle_exchange_and_leaves_the_running_import_alone() {
+    let (dir,opened,s) = common::install_alpaca();
+    let c = opened.primary;
+    c.execute("UPDATE users SET confirmed_at=created_at,setup_completed=1",[]).unwrap();
+    c.execute("INSERT INTO exchanges (type, name, maker_fee, taker_fee, created_at, updated_at) VALUES ('Exchanges::Kraken', 'Kraken', '0.1', '0.1', '2026-01-01', '2026-01-01')",[]).unwrap();
+    let kraken = c.last_insert_rowid();
+    c.execute("INSERT INTO api_keys(user_id,exchange_id,key,secret,key_type,status,created_at,updated_at) SELECT user_id,?1,key,secret,key_type,status,created_at,updated_at FROM api_keys WHERE id=?2",(kraken,s.api_key_id)).unwrap();
+    let (busy, idle) = (s.api_key_id, c.last_insert_rowid());
+    let hash: String = c.query_row("SELECT encrypted_password FROM users WHERE id=?1",[s.user_id],|r|r.get(0)).unwrap();
+    let clock = TestClock::at("2026-09-10T12:00:30.123456Z");
+    let app = web::app(dir.path(),web::SECRET,clock.clone());
+    let mut b = browser(&app,s.user_id,&hash);
+    let (sent,mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let (ledger, runs, entered, release) = gate(busy);
+    let idle_ledger: Box<dyn Job> = Box::new(Probe { name:deltabadger::sync::jobs::LEDGER_SYNC,key:idle,inner:Box::new(deltabadger::sync::jobs::LedgerSync::new(ProbeVenue,idle)),heard:sent.clone() });
+    let scheduler = jobs::Scheduler::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(),app.cipher.clone(),vec![Box::new(ledger),balance(busy,&sent),idle_ledger,balance(idle,&sent)],None);
+    let wakers = scheduler.wakers();
+    app.attach_jobs(wakers.clone()).unwrap();
+    let (stop,stopped) = tokio::sync::watch::channel(false);
+    let requests = async {
+        wakers.wake(deltabadger::sync::jobs::LEDGER_SYNC,Some(&busy.to_string()),None); // the nightly import, say
+        tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();
+        let press = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
+        assert_eq!(press.status,200);
+        assert!(press.body.contains("Kraken") && !press.body.contains("Alpaca"), "{}", press.body);
+        assert_eq!(toast_row(&c,s.user_id), Some(format!("[{idle}]")));
+        release.notify_one();
+        let mut jobs = vec![];
+        for _ in 0..3 { jobs.push(tokio::time::timeout(std::time::Duration::from_secs(2),heard.recv()).await.unwrap().unwrap()); }
+        jobs.sort();
+        assert_eq!(jobs,vec![("balance_sync",busy),("balance_sync",idle),("ledger_sync",idle)]);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        release.notify_one();
+        stop.send(true).unwrap();
+    };
+    let ((),run) = tokio::join!(requests,scheduler.run(stopped,clock.as_ref()));
+    run.unwrap();
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

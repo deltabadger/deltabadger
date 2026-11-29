@@ -237,10 +237,32 @@ pub trait Job {
 #[derive(Clone, Default)]
 pub struct Wakers(Arc<Shared>);
 
-type Pending = (String, Option<String>, Wake);
+/// A wake not yet delivered; `claimed`: a tracker sync's (`wake_claimed`), which a run of its slot starting now absorbs.
+type Pending = (String, Option<String>, Wake, bool);
+type SlotId = (String, Option<String>);
 
 #[derive(Default)]
-struct Shared { pending: Mutex<Vec<Pending>>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>> }
+struct Queue { pending: Vec<Pending>, running: Option<SlotId>, starts: std::collections::HashMap<SlotId, u64> }
+
+#[derive(Default)]
+struct Shared { pending: Mutex<Queue>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>> }
+
+/// What the runner was doing when a tracker sync arrived: 2.x's sync jobs were `limits_concurrency to: 1, on_conflict:
+/// :discard`, a press while one ran started nothing. Memory only, as the wakes are.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot { running: Option<SlotId>, starts: std::collections::HashMap<SlotId, u64> }
+
+/// A sync a press may start: its slot was not running when the press arrived.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Claim { slot: SlotId, starts: u64 }
+
+impl Snapshot {
+    pub fn claim(&self, job: &str, scope: Option<&str>) -> Option<Claim> {
+        let slot = (job.to_string(), scope.map(String::from));
+        if self.running.as_ref() == Some(&slot) { return None; }
+        Some(Claim { starts: self.starts.get(&slot).copied().unwrap_or(0), slot })
+    }
+}
 
 /// A slot as the scheduler last published it (A25's admin page): read-only, a copy.
 #[derive(Clone, Debug, PartialEq)]
@@ -267,21 +289,53 @@ impl Wakers {
     /// interpret (an api key id, a user id). If it is running, it runs again right after. A wake for a name and scope that
     /// has no slot is resolved and registered by the scheduler before delivery.
     pub fn wake(&self, job: &str, scope: Option<&str>, key: Option<i64>) {
-        self.0.pending.lock().unwrap_or_else(PoisonError::into_inner).push((job.to_string(), scope.map(String::from), Wake::Manual(key)));
+        self.queue().pending.push((job.to_string(), scope.map(String::from), Wake::Manual(key), false));
         self.0.notify.notify_one(); // a permit is kept while the runner is busy: no wake is lost
     }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, Queue> { self.0.pending.lock().unwrap_or_else(PoisonError::into_inner) }
+
+    pub fn snapshot(&self) -> Snapshot { let q = self.queue(); Snapshot { running: q.running.clone(), starts: q.starts.clone() } }
+
+    /// Whether `claim` still holds: its slot is not running and no run of it began since the snapshot (that run covers it).
+    pub fn holds(&self, claim: &Claim) -> bool { Self::held(&self.queue(), claim) }
+    fn held(q: &Queue, claim: &Claim) -> bool {
+        q.running.as_ref() != Some(&claim.slot) && q.starts.get(&claim.slot).copied().unwrap_or(0) == claim.starts
+    }
+
+    /// Wakes the claimed slot, as `wake`, if the claim still holds; else drops it. One check and push, under one lock.
+    pub fn wake_claimed(&self, claim: Claim) -> bool {
+        let mut q = self.queue();
+        if !Self::held(&q, &claim) { return false; }
+        q.pending.push((claim.slot.0, claim.slot.1, Wake::Manual(None), true));
+        drop(q);
+        self.0.notify.notify_one();
+        true
+    }
+
+    /// The runner takes `slot` in hand: it is running, one more run of it has begun, and the claimed wakes waiting for it
+    /// are this run's (they came before it read anything). Other wakes wait for the next run, as before.
+    fn start(&self, slot: SlotId) -> Vec<Wake> {
+        let mut q = self.queue();
+        *q.starts.entry(slot.clone()).or_default() += 1;
+        let (mine, rest): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut q.pending).into_iter().partition(|(n, s, _, claimed)| *claimed && n == &slot.0 && s == &slot.1);
+        q.pending = rest;
+        q.running = Some(slot);
+        mine.into_iter().map(|p| p.2).collect()
+    }
+    fn finish(&self) { self.queue().running = None; }
 
     /// The wakes not yet delivered, by job name and scope (for tests: what a request asked the runner to do).
     #[doc(hidden)]
     pub fn pending(&self) -> Vec<(String, Option<String>)> {
-        self.0.pending.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(job, scope, _)| (job.clone(), scope.clone())).collect()
+        self.queue().pending.iter().map(|(job, scope, _, _)| (job.clone(), scope.clone())).collect()
     }
 
     /// Every slot as the scheduler last published it: empty until a scheduler holding these wakers starts (or lists).
     pub fn listing(&self) -> Vec<Listed> { self.0.listing.lock().unwrap_or_else(PoisonError::into_inner).clone() }
 
     fn take(&self) -> Vec<Pending> {
-        std::mem::take(&mut *self.0.pending.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut self.queue().pending)
     }
 }
 
@@ -420,7 +474,7 @@ impl Scheduler {
 
     /// Moves the wakes and the queued events into their slots, due from `now`.
     fn collect(&mut self, now: DateTime<Utc>) -> Result<(),String> {
-        for (name, scope, wake) in self.wakers.take() {
+        for (name, scope, wake, _) in self.wakers.take() {
             match self.slots.iter_mut().find(|s| s.spec.name == name && s.spec.scope == scope) {
                 Some(s) => s.push(wake, now),
                 None => {
@@ -475,21 +529,25 @@ impl Scheduler {
         wakes.append(&mut s.pending);
         s.pending_since = None;
         let (name, scope, deadline) = (s.spec.name, s.spec.scope.clone(), s.spec.deadline);
+        wakes.extend(self.wakers.start((name.to_string(), scope.clone())));
         let completion_owner = self.db.completion_owner(name, scope.as_deref()).await;
         let run=tokio::time::timeout(deadline,self.slots[i].job.run_attributed(Cx{db:self.db.clone(),clock,wakers:self.wakers.clone()},wakes.clone()));
         let outcome = tokio::select! {
             o = run => match o {
                 Ok(outcome) => outcome,
                 Err(_) => {
+                    self.wakers.finish(); // the job is gone: a press may queue the next run while its leftovers drain
                     self.db.deadline_completion(completion_owner, name, scope.as_deref()).await;
                     crate::engine::model::Produced::new(Outcome::Failed(format!("dropped past its {deadline:?} deadline")),None)
                 }
             },
             _ = stop.wait_for(|stopped| *stopped) => {
+                self.wakers.finish();
                 log(&format!("[jobs] {name} {scope:?}: stopped mid-run; a scheduled run is due again at the next start"));
                 return Ok(false);
             }
         };
+        self.wakers.finish();
         let version=outcome.origin().clone();
         let outcome=outcome.value;
         if let Some(ran) = &self.ran { ran(name, scope.as_deref()); }
@@ -581,5 +639,24 @@ async fn next_event(rx: &mut Option<UnboundedReceiver<EngineEvent>>) -> Option<E
     match rx {
         Some(rx) => rx.recv().await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod claimed {
+    use super::*;
+    #[test]
+    fn a_run_starting_takes_its_slots_claimed_wakes_and_leaves_the_others_queued() {
+        let w = Wakers::default();
+        let claim = w.snapshot().claim("ledger_sync", Some("1")).unwrap();
+        assert!(w.wake_claimed(claim.clone()));
+        w.wake("ledger_sync", Some("1"), Some(3));
+        assert!(w.wake_claimed(w.snapshot().claim("balance_sync", Some("1")).unwrap()));
+        // Pushed after the runner collected, before it started the run: folded into that run.
+        assert_eq!(w.start(("ledger_sync".into(), Some("1".into()))), vec![Wake::Manual(None)]);
+        assert_eq!(w.pending(), [("ledger_sync".to_string(), Some("1".to_string())), ("balance_sync".to_string(), Some("1".to_string()))]);
+        assert!(!w.holds(&claim));
+        w.finish();
+        assert!(w.snapshot().claim("ledger_sync", Some("1")).is_some());
     }
 }
