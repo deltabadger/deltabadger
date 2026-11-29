@@ -20,11 +20,12 @@ use super::{fiat, stable};
 use chrono::{DateTime, NaiveDate, Utc};
 use std::collections::HashMap;
 
-/// The catalogue step (owner decision 2). V: exactly one non-security asset carries the symbol, and it is a
-/// `Cryptocurrency`. Strict: no catalogue step at all.
+/// The catalogue step (owner decision 2, decided 11-29: V). V: exactly one non-security asset carries the symbol, and
+/// it is a `Cryptocurrency` or has no category (data-api's curated delisted coins carry none). Strict: no catalogue
+/// step at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Catalogue { V, Strict }
-/// The plan's recommendation; the owner has not decided yet (owner decision 2).
+/// The owner's decision 2.
 pub const CATALOGUE: Catalogue = Catalogue::V;
 
 /// A catalogue asset as the resolver reads it.
@@ -95,11 +96,13 @@ impl Facts {
     }
 }
 
-/// (symbol, coin, venue, last day it holds): main's `prices::ALIASES`, plus Binance's BTG (Bitcoin Gold, not the rank
-/// guess).
+/// (symbol, coin, venue, last day it holds): main's `prices::ALIASES`, plus Binance's own history, each checked against
+/// Binance's closes: BTG is Bitcoin Gold (not the rank guess); MKR is Maker (the catalogue also has the pre-2017 token);
+/// PHB is Red Pulse until Binance swapped it 100:1 for Phoenix (2021-11-05); STPT is STP until its last candle (AWE
+/// from 2025-05-21); LTO is LTO Network (renamed EQTY). The first alias in its window wins.
 type Day = (i32, u32, u32);
 type Alias = (&'static str, &'static str, Option<&'static str>, Option<Day>);
-const ALIASES_V2: [Alias; 9] = [
+const ALIASES_V2: [Alias; 14] = [
     ("LUNA", "terra-luna", None, Some((2022, 5, 27))),
     ("QUICK", "quick", None, Some((2023, 7, 20))),
     ("MATIC", "matic-network", None, None),
@@ -109,9 +112,19 @@ const ALIASES_V2: [Alias; 9] = [
     ("PNT", "pnetwork", None, None),
     ("BURGER", "burger-swap", None, None),
     ("BTG", "bitcoin-gold", Some("binance"), None),
+    ("MKR", "maker", Some("binance"), None),
+    ("PHB", "red-pulse", Some("binance"), Some((2021, 11, 4))),
+    ("PHB", "phoenix-global", Some("binance"), None),
+    ("STPT", "stp-network", Some("binance"), Some((2025, 5, 19))),
+    ("LTO", "lto-network", Some("binance"), None),
 ];
-/// (symbol, last day it holds; None: every day): a spelling that names no coin we can tell (Q-PHB, Q-STPT).
-const CUTS: [(&str, Option<Day>); 2] = [("PHB", Some((2021, 11, 4))), ("STPT", None)];
+/// (symbol, venue (None: every venue), last day it holds; None: every day): a spelling that names no coin we can tell
+/// (Q-PHB, Q-STPT), or a coin in other units (Binance quoted BCD at a tenth before 2018-09-06). A venue's alias in its
+/// window outranks a cut.
+const CUTS: [(&str, Option<&str>, Option<Day>); 3] = [("PHB", None, Some((2021, 11, 4))), ("STPT", None, None), ("BCD", Some("binance"), Some((2018, 9, 5)))];
+/// (venue, coin): a venue whose candles are not that coin's on every day (BCD's other units, PHB's after the swap), so
+/// the venue-history fallback never reads them (the provider serves both).
+pub const NO_VENUE_CANDLES: [(&str, &str); 2] = [("binance", "bitcoin-diamond"), ("binance", "red-pulse")];
 
 const LEVERAGE: [&str; 10] = ["2L", "2S", "3L", "3S", "5L", "5S", "UP", "DOWN", "BULL", "BEAR"];
 
@@ -154,6 +167,9 @@ fn aliased(leg: &Leg) -> Option<Holding> {
     ALIASES_V2.iter().find(|(s, _, v, until)| *s == leg.spelling && v.is_none_or(|v| v == leg.venue.name_id) && within(*until, leg.at))
         .map(|(_, ext, _, _)| Holding::Coin(ext.to_string()))
 }
+
+/// Whether this venue has a dated alias of the spelling: it meant one coin until a known day, another after.
+fn swapped(leg: &Leg) -> bool { ALIASES_V2.iter().any(|(s, _, v, until)| *s == leg.spelling && *v == Some(leg.venue.name_id.as_str()) && until.is_some()) }
 
 /// Whether this venue's listings (live or stale) bind `asset` to the base spelling.
 fn bound(f: &Facts, leg: &Leg, asset: &AssetRef) -> bool { base_listings(f, leg.venue.id, leg.spelling).iter().any(|a| a.id == asset.id) }
@@ -210,7 +226,7 @@ fn catalogued(f: &Facts, leg: &Leg) -> Option<Holding> {
     if CATALOGUE == Catalogue::Strict { return None; }
     let all = distinct(f.catalogue.get(leg.spelling).into_iter().flatten().cloned());
     let others: Vec<&AssetRef> = all.iter().filter(|a| !a.security()).collect();
-    match others.as_slice() { [one] if one.crypto() => Some(coin(leg, one)), _ => None }
+    match others.as_slice() { [one] if one.crypto() || one.category.is_none() => Some(coin(leg, one)), _ => None }
 }
 
 /// The listing sides a leg reads: its own, or both for a fee (which has no ticker side).
@@ -252,7 +268,9 @@ fn broker_unrecorded(f: &Facts, leg: &Leg, catalogue: bool) -> (bool, Option<Hol
 /// Steps 2–4 for a leg that is not cash by spelling (or a fiat spelling looking for coin evidence: `catalogue` false).
 fn evidence(f: &Facts, leg: &Leg, catalogue: bool) -> Option<Holding> {
     let recorded = leg.recorded.filter(|a| leg.side == Side::Base && (a.crypto() || a.category.is_none() || a.category.as_deref() == Some("Tokenized Stock")));
-    if CUTS.iter().any(|(s, until)| *s == leg.spelling && within(*until, leg.at)) { return Some(Holding::Unknown(Why::Cut)); }
+    if CUTS.iter().any(|(s, v, until)| *s == leg.spelling && v.is_none_or(|v| v == leg.venue.name_id) && within(*until, leg.at)) && aliased(leg).is_none() {
+        return Some(Holding::Unknown(Why::Cut));
+    }
     // A rebound spelling: only what the venue listed under it, recorded on the row, is a coin; but not an id sync's own
     // alias could have recorded (it records main's alias whatever the venue listed; never on a broker, whose rows are
     // recorded from its own activity and listings, sync/ledger.rs `asset_ids`), and never for a fiat spelling whose
@@ -268,6 +286,9 @@ fn evidence(f: &Facts, leg: &Leg, catalogue: bool) -> Option<Holding> {
             let venue = super::prices::Venue { id: leg.venue.id, name_id: leg.venue.name_id.clone(), stock: leg.venue.broker };
             !leg.venue.broker && r.external_id.is_some() && super::prices::alias_coin(leg.spelling, Some(&venue), Some(leg.at.date_naive())) == r.external_id
         };
+        // A spelling this venue swapped on a known day (Binance's PHB, 100:1): the alias of the leg's day names the coin,
+        // whatever the row recorded (sync records today's listing, Phoenix, on a Red Pulse credit too).
+        if swapped(leg) { if let Some(h) = aliased(leg) { return Some(h); } }
         return Some(match recorded {
             Some(r) if by_alias(r) => Holding::Unknown(Why::Unclear),
             Some(r) if bound(f, leg, r) => coin(leg, r),
@@ -403,14 +424,64 @@ mod tests {
         catalogue(&mut f, &asset(32, "bitcoin-gold", "BTG", None));
         assert_eq!(holding(&f, &leg(&binance, Side::Base, "BTG", "2018-01-01", None)), coin_of("bitcoin-gold"));
         assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "BTG", "2018-01-01", None)), Holding::Unknown(Why::Unclear), "V: a NULL-category twin makes two candidates");
-        assert_eq!(holding(&f, &leg(&binance, Side::Base, "PHB", "2021-11-04", None)), Holding::Unknown(Why::Cut));
-        assert_eq!(holding(&f, &leg(&binance, Side::Base, "STPT", "2025-01-01", None)), Holding::Unknown(Why::Cut));
-        assert!(holding(&f, &leg(&binance, Side::Base, "STPT", "2025-01-01", None)).hard());
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "PHB", "2021-11-04", None)), Holding::Unknown(Why::Cut));
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "STPT", "2025-01-01", None)), Holding::Unknown(Why::Cut));
+        assert!(holding(&f, &leg(&kucoin, Side::Base, "STPT", "2025-01-01", None)).hard());
         catalogue(&mut f, &coin_asset(40, "phoenix-global", "PHB"));
-        assert_eq!(holding(&f, &leg(&binance, Side::Base, "PHB", "2021-11-05", None)), coin_of("phoenix-global"), "after the cut");
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "PHB", "2021-11-05", None)), coin_of("phoenix-global"), "after the cut");
         assert_eq!(holding(&f, &leg(&binance, Side::Base, "LUNA", "2022-05-27", None)), coin_of("terra-luna"));
         assert_eq!(holding(&f, &leg(&binance, Side::Base, "LUNA", "2022-05-28", None)), Holding::Unknown(Why::Unclear), "past the window, no evidence");
         assert_eq!(holding(&f, &leg(&binance, Side::Fee, "BTG", "2018-01-01", None)), coin_of("bitcoin-gold"), "every leg");
+    }
+
+    /// Owner decision 2 (11-29): the catalogue's one non-security asset of a symbol counts when it has no category
+    /// (data-api's curated delisted coins: AION, WABI …); a twin still makes two, a currency still is none.
+    #[test]
+    fn catalogue_takes_a_sole_uncategorised_asset() {
+        let (binance, kucoin) = (venue(1, "binance", false), venue(2, "kucoin", false));
+        let mut f = Facts::default();
+        catalogue(&mut f, &asset(10, "aion", "AION", None));
+        catalogue(&mut f, &asset(11, "aion-stock", "AION", Some("Stock")));
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "AION", "2021-02-06", None)), coin_of("aion"));
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Fee, "AION", "2021-02-06", None)), coin_of("aion"));
+        catalogue(&mut f, &asset(12, "aion-2", "AION", None));
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "AION", "2021-02-06", None)), Holding::Unknown(Why::Unclear), "two candidates");
+        catalogue(&mut f, &asset(20, "maker_old", "MKR", None));
+        catalogue(&mut f, &asset(21, "maker", "MKR", None));
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "MKR", "2021-02-06", None)), coin_of("maker"), "Binance's MKR");
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "MKR", "2021-02-06", None)), Holding::Unknown(Why::Unclear));
+        catalogue(&mut f, &asset(30, "lto-network", "EQTY", Some("Cryptocurrency")));
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "LTO", "2021-02-06", None)), coin_of("lto-network"), "renamed: no LTO row");
+    }
+
+    /// Binance's own history (verified against its closes): old PHB is Red Pulse until the 100:1 swap, then Phoenix;
+    /// STPT is STP until its last candle (AWE after); BCD before 2018-09-06 was quoted in other units. Elsewhere the
+    /// cuts stand.
+    #[test]
+    fn binance_aliases_outrank_the_cuts_in_their_windows() {
+        let (binance, kucoin) = (venue(1, "binance", false), venue(2, "kucoin", false));
+        let mut f = Facts::default();
+        let (red, phoenix) = (asset(40, "red-pulse", "PHB", None), coin_asset(41, "phoenix-global", "PHB"));
+        catalogue(&mut f, &red);
+        catalogue(&mut f, &phoenix);
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "PHB", "2021-06-01", None)), coin_of("red-pulse"));
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "PHB", "2021-11-04", None)), coin_of("red-pulse"));
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "PHB", "2021-11-05", None)), coin_of("phoenix-global"), "no listing needed");
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "PHB", "2021-06-01", None)), Holding::Unknown(Why::Cut));
+        // A rebound listing (Red Pulse tombstoned, Phoenix live): an unrecorded leg takes the alias of its day.
+        f.stale.entry((binance.id, "PHB".into())).or_default().push(red.clone());
+        list(&mut f, &binance, Side::Base, "PHB", &phoenix);
+        assert!(rebound(&f, binance.id, "PHB"));
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "PHB", "2021-06-01", None)), coin_of("red-pulse"));
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "PHB", "2021-11-05", None)), coin_of("phoenix-global"));
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "PHB", "2021-06-01", Some(&phoenix))), coin_of("red-pulse"), "sync's listing of today, recorded on an old credit");
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "STPT", "2025-05-19", None)), coin_of("stp-network"));
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "STPT", "2025-05-20", None)), Holding::Unknown(Why::Cut));
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "STPT", "2021-06-01", None)), Holding::Unknown(Why::Cut));
+        catalogue(&mut f, &asset(50, "bitcoin-diamond", "BCD", None));
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "BCD", "2018-09-05", None)), Holding::Unknown(Why::Cut), "other units");
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "BCD", "2018-09-06", None)), coin_of("bitcoin-diamond"));
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "BCD", "2018-01-01", None)), coin_of("bitcoin-diamond"), "Binance's units only");
     }
 
     /// Fable P2: a broker's recorded security wins before anything else, never overridden by an alias (IBKR LUNA, Alpaca
@@ -535,7 +606,7 @@ mod tests {
         catalogue(&mut f, &asset(102, "only-fiat", "OFT", Some("Currency")));
         assert_eq!(holding(&f, &leg(&v, Side::Base, "OFT", "2025-01-01", None)), Holding::Unknown(Why::Unclear));
         assert_eq!(holding(&f, &leg(&v, Side::Base, "NONE", "2025-01-01", None)), Holding::Unknown(Why::Unclear));
-        assert_eq!(CATALOGUE, Catalogue::V, "the plan's recommendation until the owner decides");
+        assert_eq!(CATALOGUE, Catalogue::V, "the owner's decision");
     }
 
     /// Codex PR0 P1-6: a hard refusal under a fiat spelling stays a refusal (a recorded coin MEXC never listed under its

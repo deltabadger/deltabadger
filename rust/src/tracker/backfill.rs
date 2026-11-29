@@ -324,11 +324,13 @@ pub fn plan(c: &Connection, user_id: i64, rows: &[Stored], first: NaiveDate, las
             }
             if !segments.is_empty() {
                 let mut sources = vec![];
-                for v in &i.sources {
+                // A venue whose candles are another unit's on some days is never asked (resolver::NO_VENUE_CANDLES).
+                let refused = |v: &prices::Venue| super::resolver::NO_VENUE_CANDLES.iter().any(|(n, coin)| *n == v.name_id && i.key == prices::coin_key(coin));
+                for v in i.sources.iter().filter(|v| !refused(v)) {
                     let key: Option<i64> = c.query_row("SELECT id FROM api_keys WHERE user_id = ?1 AND exchange_id = ?2 ORDER BY id LIMIT 1", [user_id, v.id], |r| r.get(0)).optional()?;
                     sources.push((v.id, key));
                 }
-                plan.fetches.push(Close::Venue(VenueHistory { key: i.key.clone(), sources, segments }));
+                if !sources.is_empty() { plan.fetches.push(Close::Venue(VenueHistory { key: i.key.clone(), sources, segments })); }
             }
             continue;
         }
@@ -673,6 +675,24 @@ mod tests {
         let swept = sweep(&planned, &prices_by_day(&c, &planned, day("2026-09-03")).unwrap(), &[bought("BTC")], &[], day("2026-09-02"), day("2026-09-03"), &super::super::fx::FxTable::default()).unwrap();
         assert!(swept.whole.iter().all(|(_, d)| d.partial && d.held_value.as_ref().is_some_and(Dec::is_zero)), "unpriced, not valued at either close");
         assert_eq!(swept.unpriced, super::super::unpriced::ByVenue::from([(1, ["BTC".to_string()].into())]), "and recorded as unpriced on its venue");
+    }
+
+    /// A venue whose candles are another unit's on some days (Binance's BCD before 2018-09-06, its PHB after the swap) is
+    /// never asked for that coin's history, though it touched it; the other venues still are.
+    #[test]
+    fn a_venue_whose_candles_are_other_units_is_not_asked() {
+        let c = install();
+        c.execute_batch("INSERT INTO exchanges VALUES (2, 'Exchanges::Kraken'), (3, 'Exchanges::Binance');
+                         INSERT INTO assets VALUES (20, 'bitcoin-diamond', NULL, 'BCD', NULL), (21, 'red-pulse', NULL, 'PHB', NULL);
+                         INSERT INTO tickers VALUES (5, 3, 'BCD', 20), (6, 3, 'PHB', 21);").unwrap();
+        let venues = |rows: &[Stored]| -> Vec<Vec<i64>> {
+            plan(&c, 1, rows, day("2018-01-01"), day("2021-06-02")).unwrap().fetches.iter()
+                .filter_map(|f| match f { Close::Venue(v) => Some(v.sources.iter().map(|(id, _)| *id).collect()), _ => None }).collect()
+        };
+        let bcd = [leg(2, "kraken", Kind::Deposit, "coin:bitcoin-diamond", "1", "2018-01-01 10:00:00"), leg(3, "binance", Kind::Deposit, "coin:bitcoin-diamond", "1", "2021-06-01 10:00:00")];
+        assert_eq!(venues(&bcd), [vec![2]]);
+        assert!(venues(&bcd[1..]).is_empty(), "no venue left to ask");
+        assert!(venues(&[leg(3, "binance", Kind::Deposit, "coin:red-pulse", "1", "2021-06-01 10:00:00")]).is_empty());
     }
 
     /// PLAN-venue-prices S3: a coin's venue history is asked of every venue that touched it, in first-touch order, with each
