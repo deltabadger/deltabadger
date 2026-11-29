@@ -443,6 +443,22 @@ mod tests {
         assert_eq!(notes(&summary), [("arrived", "BTG (Openverse Network)".to_string())], "by label: only the Openverse units arrived");
     }
 
+    /// Owner decision 2 (11-29): a Binance rebate of a coin whose only catalogue asset has no category (data-api's curated
+    /// delisted coins) is that coin, so the history prices it under its coin key; a symbol with two such assets is not.
+    #[test]
+    fn a_rebate_of_an_uncategorised_catalogue_coin_is_that_coin() {
+        let c = db(&format!("{CATALOGUE} INSERT INTO assets VALUES (40, 'wabi', 'WABI', 'Wabi', NULL), (41, 'maker_old', 'MKR', 'Maker (old)', NULL),
+                             (42, 'maker', 'MKR', 'Maker', NULL), (43, 'gvt-a', 'GVT', 'A', NULL), (44, 'gvt-b', 'GVT', 'B', NULL);"), "",
+                   &["1, 11, 'WABI', 0.0123, NULL, NULL, NULL, NULL, NULL, NULL, '2021-02-06 00:00:00'",
+                     "1, 11, 'MKR', 0.00000215, NULL, NULL, NULL, NULL, NULL, NULL, '2021-02-06 00:00:00'",
+                     "2, 11, 'GVT', 1, NULL, NULL, NULL, NULL, NULL, NULL, '2021-02-06 00:00:00'"]);
+        let (rows, _) = map(&c);
+        let coin = |id: i64| rows.iter().find(|r| r.id == id).unwrap().base.coin().map(str::to_string);
+        assert_eq!(coin(1).as_deref(), Some("wabi"));
+        assert_eq!(coin(2).as_deref(), Some("maker"), "Binance's MKR");
+        assert_eq!(coin(3), None, "two uncategorised assets: not guessed at");
+    }
+
     /// Codex r1: a valid link between unknown units at two accounts that print apart lands its lots under the
     /// deposit's label, so the destination's own rows find them.
     #[test]
