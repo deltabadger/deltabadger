@@ -588,7 +588,7 @@ bg:
         connect_exchange: 'Свържи борса'
         import_from: 'Импортирай транзакции от'
         search_exchange: 'Търсене на борса...'
-        setup_coingecko_html: 'За генериране на данъчен отчет са нужни исторически цени. Безплатният план на <b>CoinGecko</b> покрива до 2 години история. За по-стари транзакции преминете на <b>CoinGecko Analyst</b> или се свържете с <a href="https://deltabadger.com">deltabadger.com</a>, където пазарните данни са включени.'
+        setup_coingecko_html: 'За генериране на данъчен отчет са нужни исторически цени. Безплатният план на <b>CoinGecko</b> покрива до 2 години история. За по-стари транзакции преминете на <b>CoinGecko Analyst</b> или се свържете с <a href="https://deltabadger.com/bg/self-hosted">deltabadger.com</a>, където пазарните данни са включени.'
         export_modal:
             title: 'Генериране на отчет'
             tax_report: 'Данъчен отчет'

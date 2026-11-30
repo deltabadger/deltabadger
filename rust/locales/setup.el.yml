@@ -16,7 +16,7 @@ el:
                 intro: "Οι δείκτες χρειάζονται ζωντανά δεδομένα αγοράς. Συνδέστε το API δεδομένων του Deltabadger (μετοχές και κρυπτονομίσματα) ή έναν δωρεάν λογαριασμό CoinGecko (μόνο κρυπτονομίσματα)."
                 providers: "Πάροχοι δεδομένων αγοράς"
                 subscription:
-                    lead_html: "Μια συνδρομή <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> περιλαμβάνει:"
+                    lead_html: "Μια συνδρομή <a href=\"https://deltabadger.com/el/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> περιλαμβάνει:"
                     indexes_title: "Δείκτες μετοχών και κρυπτονομισμάτων"
                     indexes: "Οι δείκτες βασίζονται στην κεφαλαιοποίηση των στοιχείων τους και χρειάζονται ζωντανές ενημερώσεις."
                     history_title: "Ιστορικές τιμές"

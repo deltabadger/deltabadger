@@ -588,7 +588,7 @@ da:
         connect_exchange: 'Forbind børs'
         import_from: 'Importér transaktioner fra'
         search_exchange: 'Søg børs...'
-        setup_coingecko_html: 'For at generere en skatterapport kræves historiske priser. <b>CoinGecko</b>-gratisplanen dækker op til 2 års historik. For ældre transaktioner, opgrader til <b>CoinGecko Analyst</b> eller tilmeld dig <a href="https://deltabadger.com">deltabadger.com</a>, hvor markedsdata er inkluderet.'
+        setup_coingecko_html: 'For at generere en skatterapport kræves historiske priser. <b>CoinGecko</b>-gratisplanen dækker op til 2 års historik. For ældre transaktioner, opgrader til <b>CoinGecko Analyst</b> eller tilmeld dig <a href="https://deltabadger.com/da/self-hosted">deltabadger.com</a>, hvor markedsdata er inkluderet.'
         export_modal:
             title: 'Generér rapport'
             tax_report: 'Skatterapport'

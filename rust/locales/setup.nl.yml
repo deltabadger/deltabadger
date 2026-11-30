@@ -16,7 +16,7 @@ nl:
                 intro: "Indexen hebben live marktgegevens nodig. Koppel de Deltabadger-data-API (aandelen en crypto) of een gratis CoinGecko-account (alleen crypto)."
                 providers: "Aanbieders van marktgegevens"
                 subscription:
-                    lead_html: "Een <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a>-abonnement omvat:"
+                    lead_html: "Een <a href=\"https://deltabadger.com/nl/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a>-abonnement omvat:"
                     indexes_title: "Aandelen- en crypto-indexen"
                     indexes: "Indexen zijn gebaseerd op de marktkapitalisatie van hun assets en hebben live updates nodig."
                     history_title: "Historische prijzen"

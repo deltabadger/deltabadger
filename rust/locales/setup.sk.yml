@@ -16,7 +16,7 @@ sk:
                 intro: "Indexy potrebujú živé trhové dáta. Pripojte dátové API Deltabadger (akcie aj kryptomeny) alebo bezplatný účet CoinGecko (len kryptomeny)."
                 providers: "Poskytovatelia trhových dát"
                 subscription:
-                    lead_html: "Predplatné <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> zahŕňa:"
+                    lead_html: "Predplatné <a href=\"https://deltabadger.com/sk/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> zahŕňa:"
                     indexes_title: "Akciové a kryptomenové indexy"
                     indexes: "Indexy vychádzajú z trhovej kapitalizácie svojich aktív a potrebujú živé aktualizácie."
                     history_title: "Historické ceny"

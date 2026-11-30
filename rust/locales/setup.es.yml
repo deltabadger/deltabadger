@@ -16,7 +16,7 @@ es:
                 intro: "Los índices necesitan datos de mercado en tiempo real. Conecta la API de datos de Deltabadger (acciones y criptomonedas) o una cuenta gratuita de CoinGecko (solo criptomonedas)."
                 providers: "Proveedores de datos de mercado"
                 subscription:
-                    lead_html: "Una suscripción a <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> incluye:"
+                    lead_html: "Una suscripción a <a href=\"https://deltabadger.com/es/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> incluye:"
                     indexes_title: "Índices de acciones y criptomonedas"
                     indexes: "Los índices se basan en la capitalización de mercado de sus activos y necesitan actualizaciones en vivo."
                     history_title: "Precios históricos"

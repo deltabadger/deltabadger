@@ -16,7 +16,7 @@ bg:
                 intro: "Индексите се нуждаят от пазарни данни в реално време. Свържете API за данни на Deltabadger (акции и криптовалути) или безплатен акаунт в CoinGecko (само криптовалути)."
                 providers: "Доставчици на пазарни данни"
                 subscription:
-                    lead_html: "Абонаментът за <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> включва:"
+                    lead_html: "Абонаментът за <a href=\"https://deltabadger.com/bg/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> включва:"
                     indexes_title: "Индекси на акции и криптовалути"
                     indexes: "Индексите се основават на пазарната капитализация на активите си и изискват актуализации на живо."
                     history_title: "Исторически цени"
