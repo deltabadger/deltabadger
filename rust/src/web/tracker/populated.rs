@@ -511,9 +511,10 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
         crate::engine::log(&format!("[tracker] history gap for user {owner} not read: {}", crate::tracker::jobs::message(e))); vec![]
     });
     let stopped = if p.warm.is_none() { stopped_notice(c, ctx, owner)? } else { String::new() };
-    // While the ledger is updating, the tiles and positions this view last showed warm, marked (plan beta.15 item 2).
+    // While the ledger is updating, the tiles and positions this view last showed warm, marked (plan beta.15 item 2). Not
+    // while the balances withhold the money (unpriced, stale, unsynced, no rate): the page states that, as before.
     let view = shown::View::of(c, ctx, owner, scope, show_cash, den.as_ref())?;
-    let reshown = if p.warm.is_none() && p.updating && stopped.is_empty() { shown::get(&view) } else { None };
+    let reshown = if p.warm.is_none() && p.updating && stopped.is_empty() && withheld.is_none() { shown::get(&view, ctx.app.now()) } else { None };
     if reshown.is_some() { sync.push_str(&super::holdings::updating_label(ctx)); }
     let (filters, bar_end) = filters(c, ctx, owner, scope, show_cash, sync)?;
     let holdings_pane = holdings(c, ctx, &p, den.as_ref(), withheld)?;
@@ -528,7 +529,9 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
     }
     let (tiles, positions) = match reshown { Some(s) => (s.tiles, Some(s.positions)), None => (tiles(ctx, &p, den.as_ref(), withheld, !stopped.is_empty())?, None) };
     let (record, positions) = super::record::record(c, ctx, owner, scope, p.warm.as_ref().zip(p.ledger.as_deref()), den.as_ref(), shown, &gaps, &holdings_pane, !stopped.is_empty(), positions)?;
-    if p.warm.is_some() { shown::put(view, tiles.clone(), positions); }
+    // Re-shown no longer than the publication it was drawn from would have been read.
+    let expires = p.published.as_ref().and_then(|f| f.to_json()["expires"].as_str()?.parse().ok());
+    if let (true, Some(expires)) = (p.warm.is_some(), expires) { shown::put(view, tiles.clone(), positions, expires); }
     Ok(Built::Regions(Regions {
         pending: pending_report(c, ctx, owner, &settings)?,
         notice: duplicate + &stopped + &super::prices_notice::banner(c, ctx, owner, scope, &arrived)?,
@@ -547,6 +550,13 @@ mod shown {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::time::Instant;
+    use chrono::{DateTime, Utc};
+
+    /// The install a connection opens (one process may serve several, as tests do), as the path names the file.
+    pub(super) fn install(c: &Connection) -> String {
+        let path = c.path().unwrap_or_default();
+        std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
+    }
 
     /// A few views per owner (locales, scopes, currencies): the oldest goes past this.
     const PER_OWNER: usize = 8;
@@ -555,7 +565,7 @@ mod shown {
     #[derive(Clone, PartialEq, Eq, Hash)]
     pub(super) struct View { db: String, owner: i64, scope: String, show_cash: bool, hidden: bool, locale: String, zone: String, currency: Option<String>, producers: String }
     pub(super) struct Shown { pub tiles: String, pub positions: String }
-    struct Entry { shown: Shown, at: Instant }
+    struct Entry { shown: Shown, at: Instant, expires: DateTime<Utc> }
     static SHOWN: Mutex<Option<HashMap<View, Entry>>> = Mutex::new(None);
 
     impl View {
@@ -563,7 +573,7 @@ mod shown {
         pub(super) fn of(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, show_cash: bool, den: Option<&Denomination>) -> Result<View, WebError> {
             let user = ctx.user().ok_or_else(super::invalid)?;
             let producers = crate::sync::cache::capture_read(c, owner, &Scope::All).map_err(|_| super::invalid())?.producer_stamps().to_string();
-            Ok(View { db: c.path().unwrap_or_default().to_string(), owner, scope: format!("{scope:?}"), show_cash, hidden: user.hide_balances, locale: format!("{:?}", ctx.locale),
+            Ok(View { db: install(c), owner, scope: format!("{scope:?}"), show_cash, hidden: user.hide_balances, locale: format!("{:?}", ctx.locale),
                       zone: user.time_zone.clone(), currency: den.map(|d| d.currency.clone()), producers })
         }
     }
@@ -571,23 +581,24 @@ mod shown {
         let mut map = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
         f(map.get_or_insert_with(HashMap::new))
     }
-    pub(super) fn get(view: &View) -> Option<Shown> {
-        with(|m| m.get(view).map(|e| Shown { tiles: e.shown.tiles.clone(), positions: e.shown.positions.clone() }))
+    pub(super) fn get(view: &View, now: DateTime<Utc>) -> Option<Shown> {
+        with(|m| m.get(view).filter(|e| now < e.expires).map(|e| Shown { tiles: e.shown.tiles.clone(), positions: e.shown.positions.clone() }))
     }
-    pub(super) fn put(view: View, tiles: String, positions: String) {
+    pub(super) fn put(view: View, tiles: String, positions: String, expires: DateTime<Utc>) {
         with(|m| {
             let (db, owner) = (view.db.clone(), view.owner);
-            m.insert(view, Entry { shown: Shown { tiles, positions }, at: Instant::now() });
+            m.insert(view, Entry { shown: Shown { tiles, positions }, at: Instant::now(), expires });
             let mut own: Vec<(View, Instant)> = m.iter().filter(|(v, _)| v.db == db && v.owner == owner).map(|(v, e)| (v.clone(), e.at)).collect();
             own.sort_by_key(|(_, at)| *at);
             for (v, _) in own.iter().take(own.len().saturating_sub(PER_OWNER)) { m.remove(v); }
         })
     }
-    pub(super) fn forget(owner: i64) { with(|m| m.retain(|v, _| v.owner != owner)); }
+    pub(super) fn forget(c: &Connection, owner: i64) { let db = install(c); with(|m| m.retain(|v, _| v.owner != owner || v.db != db)); }
 }
 
-/// The history is replaced (a Merge, a Binance CSV rewrite): what the page showed of the owner is never re-shown.
-pub fn forget(owner: i64) { shown::forget(owner) }
+/// The history is replaced (a Merge, a Binance CSV rewrite): what the page showed of the owner on this install is never
+/// re-shown.
+pub fn forget(c: &Connection, owner: i64) { shown::forget(c, owner) }
 
 #[derive(Template)]
 #[template(path = "tracker/populated.html")]

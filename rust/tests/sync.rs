@@ -2761,3 +2761,56 @@ async fn n7_the_new_readers_walk_covers_the_handoff_time() {
     assert!(!h.asked.is_empty() && h.asked.len() % 11 == 0, "whole walks of R's, nothing through T: {:?}", h.asked);
     assert_eq!(h.asked[0], (None, None), "R walked from the start, not from its dropped page token");
 }
+
+/// A ledger slot that only hears: each run's wakes, kept. It ends failed, which the runner records without a credential.
+struct Heard { key: i64, wakes: Arc<std::sync::Mutex<Vec<Vec<Wake>>>> }
+impl Job for Heard {
+    fn spec(&self) -> deltabadger::jobs::Spec {
+        deltabadger::jobs::Spec { name: jobs::LEDGER_SYNC, scope: Some(self.key.to_string()), schedule: None, jitter: Jitter::NONE, retry: Retry::None, deadline: DEADLINE }
+    }
+    fn wants(&self, event: &EngineEvent) -> bool { matches!(event, EngineEvent::OrderRecorded { .. }) }
+    fn run<'a>(&'a self, _cx: Cx<'a>, wakes: Vec<Wake>) -> deltabadger::jobs::JobFuture<'a> {
+        Box::pin(async move { self.wakes.lock().unwrap().push(wakes); Outcome::Failed("heard".into()) })
+    }
+}
+
+/// Item 3 (Codex r1 #2): a key whose account another key reads forwards an order's wake to that reader as the order, never
+/// as a manual wake: with both slots registered (the reader hears the order itself too), the reader runs on orders alone,
+/// so an order-woken Binance reader still reads only the traded pairs.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_key_that_is_not_the_reader_forwards_an_order_as_the_order() {
+    let (dir, db, s) = install();
+    let (t, user, exchange) = (s.api_key_id, s.user_id, s.exchange_id);
+    let r = db.run(move |c, cipher| {
+        c.execute("INSERT INTO api_keys (user_id, exchange_id, key_type, key, secret, passphrase, status, created_at, updated_at) VALUES (?1, ?2, 2, ?3, ?4, ?5, 1, '2026-01-01', '2026-01-01')",
+                  rusqlite::params![user, exchange, cipher.encrypt("PKREAD"), cipher.encrypt("read-secret"), cipher.encrypt("paper")]).map_err(|e| e.to_string())?;
+        let r = c.last_insert_rowid();
+        let account = deltabadger::identity::Account::first(c, user, exchange).map_err(|e| e.to_string())?.ensure(c, clock().now()).map_err(|e| e.to_string())?.id.unwrap();
+        deltabadger::identity::key(c, cipher, clock().now())?;
+        c.execute("UPDATE exchange_accounts SET fingerprint = 'fa', account_id_enc = x'01' WHERE id = ?1", [account]).map_err(|e| e.to_string())?;
+        c.execute("INSERT INTO account_fingerprint_proofs (account_id, created_at) VALUES (?1, 'now')", [account]).map_err(|e| e.to_string())?;
+        // T is off: R reads the account.
+        deltabadger::identity::write_status(c, t, 0, "2026-09-01 00:00:00", false, false).map_err(|e| e.to_string())?;
+        Ok(r)
+    }).await.unwrap();
+    let heard = Arc::new(std::sync::Mutex::new(vec![]));
+    let jobs: Vec<Box<dyn Job>> = vec![Box::new(LedgerSync::new(PagedVenues(Paged::new(vec![])), t)), Box::new(Heard { key: r, wakes: heard.clone() })];
+    let clock = tokio_clock("2026-09-20T12:00:00Z");
+    let mut engine = deltabadger::engine::events::EngineEvents::default();
+    let rx = engine.subscribe();
+    let scheduler = deltabadger::jobs::Scheduler::new(Connection::open(dir.path().join("production.sqlite3")).unwrap(), seed::cipher(), jobs, Some(rx));
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let (ended, ()) = tokio::join!(scheduler.run(stopped, &clock), async {
+        tokio::time::sleep(MINUTE).await;
+        engine.send(EngineEvent::OrderRecorded { bot_id: 1, transaction_id: 1 });
+        tokio::time::sleep(10 * MINUTE).await;
+        stop.send(true).unwrap();
+    });
+    ended.unwrap();
+    let heard = heard.lock().unwrap();
+    // T's own scheduled run at the start hands R a manual run; the order's runs are the order's alone.
+    let order = |w: &Wake| matches!(w, Wake::Event(EngineEvent::OrderRecorded { .. }));
+    let after: Vec<&Vec<Wake>> = heard.iter().skip_while(|run| !run.iter().any(order)).collect();
+    assert!(after.iter().map(|run| run.len()).sum::<usize>() >= 2, "the reader heard the order and T's forward: {heard:?}");
+    assert!(after.iter().all(|run| run.iter().all(order)), "{heard:?}");
+}

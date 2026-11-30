@@ -311,7 +311,7 @@ impl<C: Connect> Job for LedgerSync<C> {
             let (credentials, version) = match key_credentials(&cx.db, self.key_id).await { Ok(c) => c, Err(SyncError(e)) => return crate::engine::model::Produced::new(Outcome::Failed(e),None) };
             // A run that did nothing, under the key's current version: the scheduler records it (a run with no version is
             // refused as a changed credential, and would be run again at once).
-            let entry = match reader_entry(&cx, key_id, LEDGER_SYNC).await { Ok(Some(entry)) => entry, Ok(None) => return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version)),
+            let entry = match reader_entry(&cx, key_id, LEDGER_SYNC, &wakes).await { Ok(Some(entry)) => entry, Ok(None) => return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version)),
                 Err(e) => return crate::engine::model::Produced::new(Outcome::Failed(e),None) };
             // A capture inside the job (each adapter re-reads its key) must be on the account captured here (#710 §6.4).
             let result=crate::sync::as_reader(entry, crate::sync::bound(version.account(), async {
@@ -326,14 +326,21 @@ impl<C: Connect> Job for LedgerSync<C> {
                 // generation row now, so the next handoff bumps it (rule N7).
                 crate::sync::settle_readers_of_key(&tx, key_id).map_err(|e| e.0)?;
                 if let Some(entry) = &entry { if !crate::sync::reader_holds(&tx, entry).map_err(|e| e.0)? { return Ok(None); } }
-                // Item 3, decided before the mark: an order-woken run of a healthy key reads only the traded pairs; a failed or
-                // unfinished import is always retried wide.
+                // Item 3, decided before the mark: an order-woken incremental run of a healthy Binance key reads only the traded
+                // pairs; a failed or unfinished import, a first one, and every other venue's read wide.
                 let state = crate::jobs::state::read(&tx, LEDGER_SYNC, Some(&key))?;
-                let narrow = events_only && state.incomplete_since.is_none() && !state.failing();
+                let narrow = events_only && state.incomplete_since.is_none() && !state.failing() && {
+                    let (venue, synced): (String, bool) = tx.query_row("SELECT e.type, k.last_synced_at IS NOT NULL FROM api_keys k JOIN exchanges e ON e.id = k.exchange_id WHERE k.id = ?1",
+                                                                       [key_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?;
+                    crate::venue::registry::row(&venue).and_then(|r| r.ledger) == Some(crate::venue::registry::LedgerSync::Binance) && synced
+                        && crate::sync::cache::ledger_produced_by(&tx, key_id, &captured).map_err(|e| format!("{e:?}"))?
+                };
                 crate::jobs::state::mark_incomplete(&tx, LEDGER_SYNC, Some(&key), at)?;
                 tx.commit().map_err(|e| e.to_string())?;
                 Ok(Some(narrow))
             }).await { Ok(Some(narrow)) => narrow, Ok(None) => return Outcome::NothingNew, Err(e) => return Outcome::Failed(e) };
+            // Said before anything is read: a press while this run is open is its own unless it reads narrow (jobs::Wakers::narrows).
+            cx.wakers.narrows(LEDGER_SYNC, Some(&self.key_id.to_string()), narrow);
             use crate::venue::registry::{self, LedgerSync};
             let done = match venue_of(&cx.db, self.key_id).await {
                 Err(e) => Err(e),
@@ -404,11 +411,11 @@ impl<C: Connect> Job for LedgerSync<C> {
 }
 
 /// Rule P7: the job's entry, in one read: whether `key` is its account's reader and in which generation (`Some(Some)`:
-/// the run is bound to it). A key whose account another key reads wakes that reader's `job` (a permission fallback or a
+/// the run is bound to it). A key whose account another key reads wakes that reader's `job` with its own wakes (`Wakers::forward`; a permission fallback or a
 /// fence moved it), and its own run does nothing (`None`). An account no key can read runs unbound (`Some(None)`), as
 /// before: the venue sync refuses a key that is not a reading key itself, and a named hand run syncs it whatever it is.
 /// Rule N1: a key that waits for its UID read (`sync::waits_for_read`) does nothing, its account no reader or not.
-async fn reader_entry(cx: &Cx<'_>, key: i64, job: &'static str) -> Result<Option<Option<crate::sync::Reader>>, String> {
+async fn reader_entry(cx: &Cx<'_>, key: i64, job: &'static str, wakes: &[Wake]) -> Result<Option<Option<crate::sync::Reader>>, String> {
     let (entry, reader, waits) = cx.db.run(move |c, _| {
         let entry = crate::sync::reader_entry(c, key).map_err(|e| e.0)?;
         let reader = match (&entry, crate::identity::Account::of_key(c, key).map_err(|e| e.to_string())?) {
@@ -420,7 +427,8 @@ async fn reader_entry(cx: &Cx<'_>, key: i64, job: &'static str) -> Result<Option
     }).await?;
     match (entry, reader) {
         (Some(entry), _) => Ok(Some(Some(entry))),
-        (None, Some(r)) => { cx.wakers.wake(job, Some(&r.to_string()), None); Ok(None) }
+        // The run's wakes go on as they came (Codex r1 #2): an order stays an order, so an order-woken reader reads narrow.
+        (None, Some(r)) => { cx.wakers.forward(job, Some(&r.to_string()), wakes); Ok(None) }
         (None, None) if waits => Ok(None),
         (None, None) => Ok(Some(None)),
     }
@@ -454,7 +462,7 @@ impl<C: Connect> Job for BalanceSync<C> {
                deadline: DEADLINE }
     }
     fn run<'a>(&'a self,cx:Cx<'a>,wakes:Vec<Wake>)->JobFuture<'a>{ Box::pin(async move{self.run_attributed(cx,wakes).await.value}) }
-    fn run_attributed<'a>(&'a self,cx:Cx<'a>,_wakes:Vec<Wake>)->AttributedJobFuture<'a>{
+    fn run_attributed<'a>(&'a self,cx:Cx<'a>,wakes:Vec<Wake>)->AttributedJobFuture<'a>{
         Box::pin(async move {
             // #710 Merge: a key moved beside its new account's reading key keeps its registered daily run; only the reading key
             // writes the account's balances and their provenance (the freshness check names it).
@@ -463,7 +471,7 @@ impl<C: Connect> Job for BalanceSync<C> {
             let gives_way = cx.db.run(move |c, _| superseded(c, key_id).map_err(|e| e.0)).await;
             let (credentials, version) = match key_credentials(&cx.db, self.key_id).await { Ok(c) => c, Err(SyncError(e)) => return crate::engine::model::Produced::new(Outcome::Failed(e),None) };
             // #710 7a rule P7: the account's reader captures its generation (N7); a key another key reads for does nothing.
-            let entry = match reader_entry(&cx, key_id, BALANCE_SYNC).await { Ok(Some(entry)) => entry, Ok(None) if matches!(gives_way, Ok(None)) => return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version)),
+            let entry = match reader_entry(&cx, key_id, BALANCE_SYNC, &wakes).await { Ok(Some(entry)) => entry, Ok(None) if matches!(gives_way, Ok(None)) => return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version)),
                 Ok(None) => None, Err(e) => return crate::engine::model::Produced::new(Outcome::Failed(e),None) };
             match gives_way {
                 Ok(None) => {}
@@ -562,11 +570,27 @@ impl<C: Connect> Job for BalanceSync<C> {
 /// The jobs of an install, for the scheduler's start: per reading Alpaca, Binance, Binance.US, KuCoin, Bitvavo or MEXC key (`ApiKey.reading`,
 /// what 2.x's nightly jobs iterate) one ledger job and one balance job, every ledger job before every balance job, so jobs due together run in 2.x's order. New scopes are registered by the same constructors on their first wake.
 pub fn register<C: Connect + Clone + 'static>(c: &Connection, venues: &C, prices: Rc<dyn PriceSource>) -> Result<Vec<Box<dyn Job>>, SyncError> {
+    seed_wide(c, chrono::Utc::now()).map_err(SyncError)?;
     let mut jobs: Vec<Box<dyn Job>> = vec![];
     for key in ledger_reading_keys(c)? { jobs.push(Box::new(LedgerSync::new(venues.clone(), key))); }
     for key in balance_reading_keys(c)? { jobs.push(Box::new(BalanceSync::new(venues.clone(), prices.clone(), key))); }
     jobs.push(Box::new(ScopeFactory { venues: venues.clone(), prices }));
     Ok(jobs)
+}
+
+/// Item 3 (Codex r1 #3), once per install, at the start before any ledger sync runs (so before any can read narrow): every
+/// ledger sync before the wide record read wide, so each key's last ledger success is its last wide one, kept for Merge and
+/// 2.x order recovery. A wide record already there is kept. The unscoped `ledger_sync_wide` row marks it done.
+pub fn seed_wide(c: &Connection, now: chrono::DateTime<chrono::Utc>) -> Result<(), String> {
+    use crate::jobs::state;
+    if state::find(c, LEDGER_SYNC_WIDE, None)?.is_some() { return Ok(()); }
+    let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
+    for (name, s) in state::all(&tx)? {
+        let (Some(key), Some(at)) = (name.strip_prefix("ledger_sync:"), s.last_success_at) else { continue };
+        if state::find(&tx, LEDGER_SYNC_WIDE, Some(key))?.is_none() { state::record_success(&tx, LEDGER_SYNC_WIDE, Some(key), at)?; }
+    }
+    state::record_run(&tx, LEDGER_SYNC_WIDE, None, now)?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 struct ScopeFactory<C: Connect> { venues:C, prices:Rc<dyn PriceSource> }

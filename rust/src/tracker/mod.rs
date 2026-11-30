@@ -58,7 +58,7 @@ pub mod cache;
 #[doc(hidden)]
 pub fn invalidate_user(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result<()> {
     c.execute("DELETE FROM app_configs WHERE key=?1", [cache::key(owner)])?;
-    crate::web::tracker::populated::forget(owner);
+    crate::web::tracker::populated::forget(c, owner);
     invalidate_derived(c, owner)
 }
 

@@ -137,3 +137,68 @@ async fn another_view_has_no_snapshot() {
     fx.c().execute("UPDATE users SET display_currency=?1 WHERE id=?2", rusqlite::params![currency, fx.owner()]).unwrap();
     snapshot_shown(&warm, &get(&fx, &app, "/tracker").await.body);
 }
+
+/// The current balances withhold the money (here: unpriced): the page states that, as today, and never re-shows the
+/// figures the balances no longer vouch for.
+#[tokio::test(flavor = "current_thread")]
+async fn balances_that_withhold_are_not_covered_by_the_snapshot() {
+    let fx = alpaca_synced("0.02").await;
+    assert_eq!(run(&fx).await, Outcome::Done);
+    let app = app(&fx);
+    get(&fx, &app, "/tracker").await;
+    importing(&fx);
+    fx.exec("UPDATE exchange_account_balances SET usd_value=NULL, usd_price=NULL");
+    let body = get(&fx, &app, "/tracker").await.body;
+    assert!(!body.contains(MARKER), "{body}");
+    assert!(positions(&body).contains(SPINNER), "{body}");
+}
+
+/// The app of `fx` on a clock the test moves.
+fn app_on(fx: &Fx, clock: std::sync::Arc<common::web::TestClock>) -> deltabadger::web::App {
+    let app = common::web::app(fx._dir.path(), common::web::SECRET, clock);
+    for (key, value) in [("market_data_provider", "deltabadger"), ("market_data_url", "http://127.0.0.1:1"), ("market_data_token", "synthetic-token")] {
+        deltabadger::app_config::set(&fx.c(), &app.cipher, key, value, app.now()).unwrap();
+    }
+    app
+}
+fn set_expiry(fx: &Fx, expires: chrono::DateTime<chrono::Utc>) {
+    let key = deltabadger::tracker::cache::key(fx.owner());
+    let mut v: serde_json::Value = serde_json::from_str(&fx.cache().0).unwrap();
+    v["expires"] = serde_json::json!(expires.to_rfc3339());
+    deltabadger::app_config::set_plain(&fx.c(), &key, &v.to_string(), at()).unwrap();
+}
+
+/// A snapshot is only as good as the publication it was drawn from: past that publication's expiry it is not re-shown,
+/// though a later publication is still updating.
+#[tokio::test(flavor = "current_thread")]
+async fn a_snapshot_past_its_publications_expiry_is_cold() {
+    let fx = alpaca_synced("0.02").await;
+    assert_eq!(run(&fx).await, Outcome::Done);
+    let clock = common::web::TestClock::at(AT);
+    let app = app_on(&fx, clock.clone());
+    set_expiry(&fx, at() + chrono::Duration::hours(1));
+    let warm = get(&fx, &app, "/tracker").await.body;
+    assert!(!positions(&warm).contains(SPINNER), "warm under the short-lived publication: {warm}");
+    set_expiry(&fx, at() + chrono::Duration::days(30));
+    importing(&fx);
+    snapshot_shown(&warm, &get(&fx, &app, "/tracker").await.body);
+    clock.set(at() + chrono::Duration::hours(2));
+    cold(&get(&fx, &app, "/tracker").await.body);
+}
+
+/// Forgetting an owner's snapshots is per install: another install's user of the same id keeps theirs.
+#[tokio::test(flavor = "current_thread")]
+async fn forgetting_is_per_install() {
+    let (one, two) = (alpaca_synced("0.02").await, alpaca_synced("0.02").await);
+    assert_eq!(one.owner(), two.owner(), "the same user id on both installs");
+    let mut warm = vec![];
+    for fx in [&one, &two] {
+        assert_eq!(run(fx).await, Outcome::Done);
+        warm.push(get(fx, &app(fx), "/tracker").await.body);
+    }
+    deltabadger::tracker::invalidate_user(&one.c(), one.owner()).unwrap();
+    assert_eq!(run(&one).await, Outcome::Done);
+    for fx in [&one, &two] { importing(fx); }
+    cold(&get(&one, &app(&one), "/tracker").await.body);
+    snapshot_shown(&warm[1], &get(&two, &app(&two), "/tracker").await.body);
+}
