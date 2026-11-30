@@ -15,7 +15,7 @@
 //! parameters. A stop or a deadline lands between two units, and no transaction holds the write lock for more than one
 //! unit.
 //!
-//! The same writes also exist as synchronous units (`write_assets`, `write_tokenized`, `write_indices`, `write_tickers`) on a
+//! The same writes also exist as synchronous units (`write_assets`, `write_tokenized`, `write_tickers`) on a
 //! connection the caller already holds in a transaction: no BEGIN, no pacing, no fence, no guard. The publishers above run
 //! their chunks through the same statements.
 use super::{Db, CHUNK};
@@ -886,14 +886,6 @@ pub type Attest = Option<(String, DateTime<Utc>)>;
 pub async fn import_indices(db: &Db, rows: Vec<Vec<Sql>>, now: DateTime<Utc>, attest: Attest) -> R<()> {
     let t = format_time(now);
     publish(db, "indices", chunks(&rows), move |c, rows: Vec<Vec<Sql>>| upsert_indices(c, rows, &t, &attest)).await
-}
-
-/// `import_indices` as one synchronous write unit in the caller's transaction: the same chunks, in order. Unattested: the
-/// bootstrap seed runs before Rust's migrations create `rust_index_rankings`, and no seeded row was ranked by this engine.
-pub fn write_indices(c: &Connection, rows: Vec<Vec<Sql>>, now: DateTime<Utc>) -> R<()> {
-    let t = format_time(now);
-    for rows in chunks(&rows) { upsert_indices(c, rows, &t, &None)?; }
-    Ok(())
 }
 
 /// One chunk of the index upserts.

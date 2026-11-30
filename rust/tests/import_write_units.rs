@@ -1,4 +1,4 @@
-//! The synchronous write units of jobs/import.rs (write_assets, write_tokenized, write_indices, write_tickers), which the
+//! The synchronous write units of jobs/import.rs (write_assets, write_tokenized, write_tickers), which the
 //! bootstrap will run inside its one transaction (PLAN-B1 §4, r1.5, r2.6). Each unit writes nothing of its own: rolled
 //! back, the database is as before. And each writes exactly what its async publisher writes, ids included.
 mod common;
@@ -87,11 +87,6 @@ fn assets_payload() -> Vec<Value> {
     rows.push(json!({ "external_id": "ondo-x-ondo-tokenized", "symbol": "OX", "name": "OX", "category": "Cryptocurrency", "instrument_type": "coin" }));
     rows
 }
-fn indices_payload() -> Vec<Value> {
-    vec![json!({ "external_id": "layer-1", "source": "coingecko", "name": "L1", "top_coins": ["bitcoin"], "market_cap": "123.45" }),
-         json!({ "external_id": "meme-token", "source": "coingecko", "name": "Meme", "weights": {"a": 1} }),
-         json!({ "external_id": "layer-1", "source": "coingecko", "name": "Layer 1" })]
-}
 fn pair(ext: &str, quote_ext: &str, ticker: &str, base: &str, quote: &str) -> Value {
     json!({ "ticker": ticker, "base": base, "quote": quote, "base_external_id": ext, "quote_external_id": quote_ext, "base_decimals": 8,
             "quote_decimals": 2, "price_decimals": 1, "minimum_base_size": "0.0001", "minimum_quote_size": "0.5", "maximum_base_size": null,
@@ -126,7 +121,6 @@ fn each_unit_rolled_back_leaves_the_database_as_it_was() {
     let (_d, c) = install();
     rolls_back(&c, |tx| import::write_assets(tx, import::plan_assets(&assets_payload(), "").unwrap(), at(NOW)).unwrap());
     rolls_back(&c, |tx| import::write_tokenized(tx).unwrap());
-    rolls_back(&c, |tx| import::write_indices(tx, import::plan_indices(&indices_payload()).unwrap(), at(NOW)).unwrap());
     rolls_back(&c, |tx| for (venue, rows, sweep) in files() {
         let plan = import::plan_tickers_with(tx, venue, &rows, None, sweep).unwrap();
         import::write_tickers(tx, venue, plan, at(NOW)).unwrap();
@@ -156,15 +150,6 @@ async fn write_tokenized_writes_what_mark_tokenized_writes() {
     import::mark_tokenized(&Db::new(a, common::seed::cipher())).await.unwrap();
     let (_db, b) = install();
     committed(&b, |tx| import::write_tokenized(tx).unwrap());
-    assert_same(&reopen(&da), &b);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn write_indices_writes_what_import_indices_writes() {
-    let (da, a) = install();
-    import::import_indices(&Db::new(a, common::seed::cipher()), import::plan_indices(&indices_payload()).unwrap(), at(NOW), None).await.unwrap();
-    let (_db, b) = install();
-    committed(&b, |tx| import::write_indices(tx, import::plan_indices(&indices_payload()).unwrap(), at(NOW)).unwrap());
     assert_same(&reopen(&da), &b);
 }
 
