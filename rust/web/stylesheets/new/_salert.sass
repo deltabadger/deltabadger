@@ -77,6 +77,9 @@
     pointer-events: none
   &[data-dragging]
     transition: none
+  // A toast still at work, let go after a drag: back to its place with an overshoot.
+  &[data-spring]
+    transition: transform .5s cubic-bezier(.34,1.56,.64,1), opacity .25s, height .3s cubic-bezier(.2,.9,.3,1)
   &[data-back] .toast__body
     opacity: 0
   // The tax report's bar: the ring shows it.

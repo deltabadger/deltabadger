@@ -8,8 +8,10 @@ use std::time::Instant;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase { Tickers, Assets, Indices }
 
-/// Seconds per unit before a step measures its own: a venue's tickers, then one CoinGecko request (a Demo key's 30 a minute).
-pub const VENUE_SECS: f64 = 15.0;
+/// Seconds per unit before a step measures its own: a venue's tickers on CoinGecko (its catalogue, then a crawl of the
+/// venue's pages at the key's rate: 13 venues took 19 minutes on a Demo key, 2026-11-30), then one CoinGecko request (a
+/// Demo key's 30 a minute).
+pub const VENUE_SECS: f64 = 90.0;
 pub const REQUEST_SECS: f64 = 2.0;
 /// CoinGecko categories a first pass asks before the list says how many (447 with a description in 2026-11, the 4
 /// stablecoin ones left out).
@@ -78,7 +80,8 @@ impl Run {
                 // The unit under way: its time so far counts against the next one.
                 Some(at) => {
                     let into = t - s.last.unwrap_or(at);
-                    if into > unit * 2.0 + 30.0 { late = true; }
+                    // Late: the unit under way well past the pace (a venue's crawl varies a lot), and never before two minutes.
+                    if into > (unit * 3.0).max(120.0) { late = true; }
                     (expected - into.max(0.0)).max(unit.min(5.0))
                 }
                 None => expected,
@@ -116,9 +119,9 @@ mod tests {
         let s = |secs: u64| at + Duration::from_secs(secs);
         let mut run = Run::new(at, &[(Phase::Tickers, 10, VENUE_SECS), (Phase::Assets, 4, REQUEST_SECS), (Phase::Indices, 2 + CATEGORIES_PRIOR, REQUEST_SECS)]);
         let first = run.snapshot(at);
-        assert!((first.remaining - (150.0 + 8.0 + 894.0)).abs() < 1e-6, "the priors: {first:?}");
+        assert!((first.remaining - (10.0 * VENUE_SECS + 8.0 + 894.0)).abs() < 1e-6, "the priors: {first:?}");
         assert_eq!(first.fraction, 0.0);
-        // Venues twice as slow as the prior: 30 s each; the rest is re-estimated from them.
+        // Venues at 30 s each, faster than the prior: the rest is re-estimated from them.
         run.enter(Phase::Tickers, at);
         for i in 1..=4 { run.tick(Phase::Tickers, s(30 * i)); }
         let venues = run.snapshot(s(120));
