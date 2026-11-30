@@ -62,12 +62,16 @@ pub(crate) fn guarded<T>(c: &Connection, app: &App, owner: i64,
 fn write(c: &Connection, ctx: &Ctx, owner: i64,
     change: impl FnOnce(&Connection, i64, &str) -> Result<Prepared, WebError>,
 ) -> Result<Response, WebError> {
-    match guarded(c, &ctx.app, owner, |c, owner, now| change(c, owner, now).map(|p| Step::Commit(p.response, p.jobs)))? {
-        Guarded::Done(response) => Ok(response),
-        Guarded::NoOwner => Ok(StatusCode::NOT_FOUND.into_response()),
+    Ok(answer(ctx, guarded(c, &ctx.app, owner, |c, owner, now| change(c, owner, now).map(|p| Step::Commit(p.response, p.jobs)))?))
+}
+
+fn answer(ctx: &Ctx, out: Guarded<Response>) -> Response {
+    match out {
+        Guarded::Done(response) => response,
+        Guarded::NoOwner => StatusCode::NOT_FOUND.into_response(),
         Guarded::Refused(reason) => {
             let message = super::i18n::text(ctx.locale, "engine.write_refused", &[("reason",super::i18n::Arg::Text(&reason))]);
-            Ok((StatusCode::UNPROCESSABLE_ENTITY, [(header::CONTENT_TYPE,"text/plain; charset=utf-8")], message).into_response())
+            (StatusCode::UNPROCESSABLE_ENTITY, [(header::CONTENT_TYPE,"text/plain; charset=utf-8")], message).into_response()
         }
     }
 }
@@ -146,7 +150,17 @@ pub async fn fund_classifications(State(app): State<App>, Extension(ctx): Extens
 
 /// What a sync reads (TrackerController#sync, BotApi::Tracker::Sync): refused when a reading key is on a venue whose ledger
 /// this build does not read (its venues' names); else the venues and the two jobs per reading key.
-pub(crate) enum SyncPlan { Unsupported(Vec<String>), Keys { names: Vec<String>, jobs: Vec<(&'static str, String)> } }
+pub(crate) enum SyncPlan { Unsupported(Vec<String>), Keys { names: Vec<String>, keys: Vec<i64> } }
+
+/// 2.x's sync jobs were `limits_concurrency to: 1, on_conflict: :discard`: a press while one ran started nothing. Of the
+/// ledger and balance syncs a press asks for (per key, in that order), the ones whose slot was not running when the press
+/// arrived (`seen`) and has not begun a run since, checked again here inside the press's transaction. They are woken after
+/// the commit (`App::wake_claimed`), which drops one that began a run in between: that run reads the committed press.
+pub(crate) fn claims(app: &App, seen: &crate::jobs::Snapshot, keys: &[i64]) -> Vec<(i64, &'static str, crate::jobs::Claim)> {
+    keys.iter().flat_map(|key| [crate::sync::jobs::LEDGER_SYNC, crate::sync::jobs::BALANCE_SYNC].map(|job| (*key, job)))
+        .filter_map(|(key, job)| seen.claim(job, Some(&key.to_string())).filter(|claim| app.claim_holds(claim)).map(|claim| (key, job, claim)))
+        .collect()
+}
 
 pub(crate) fn sync_plan(c: &Connection, owner: i64) -> Result<SyncPlan, WebError> {
     // This build syncs the ledger of the venues whose registry row has one (`sync::ledger_venues`) only. Never announce
@@ -161,29 +175,36 @@ pub(crate) fn sync_plan(c: &Connection, owner: i64) -> Result<SyncPlan, WebError
     }
     if !unsupported.is_empty() { return Ok(SyncPlan::Unsupported(unsupported)); }
     let keys = crate::sync::ledger_reading_keys(c).map_err(|_| WebError::Config("tracker reading keys unavailable".into()))?;
-    let mut names = vec![];
-    let mut jobs = vec![];
+    let (mut names, mut owned) = (vec![], vec![]);
     for key in keys {
         // Named by its account (#710 slice 6).
         let name: Option<String> = crate::identity::with_key_account("k",|account|c.query_row(&format!("SELECT {} FROM api_keys k JOIN exchanges e ON e.id=k.exchange_id WHERE k.id=?1 AND k.user_id=?2",crate::identity::plain_label_sql("e.name",account)),(key,owner),|r|r.get(0)).optional())?;
         let Some(name) = name else { continue };
         names.push(name);
-        for job in [crate::sync::jobs::LEDGER_SYNC,crate::sync::jobs::BALANCE_SYNC] { jobs.push((job,key.to_string())); }
+        owned.push(key);
     }
-    Ok(SyncPlan::Keys { names, jobs })
+    Ok(SyncPlan::Keys { names, keys: owned })
 }
 
 pub async fn sync(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> Result<Response, WebError> {
     let Some(owner) = ctx.user().map(|u| u.id) else { return Ok(auth::unauthenticated(&ctx)); };
-    app.db(move |c| write(c,&ctx,owner,|c,owner,_| {
-        let (names, jobs) = match sync_plan(c, owner)? {
-            SyncPlan::Unsupported(_) => return Ok(Prepared { response:layout::refused(&ctx,"tracker sync for a venue other than Alpaca, Kraken, Binance, Binance.US, KuCoin, Bitvavo, Gemini, Bitget, MEXC, Hyperliquid, Bybit, Bitrue, Coinbase and BingX"),jobs:vec![] }),
-            SyncPlan::Keys { names, jobs } => (names, jobs),
-        };
-        // The import toast comes from the runner's wakes (web::sync_status), on every page of the owner's, this one included.
-        let _ = names;
-        Ok(Prepared { response:StatusCode::NO_CONTENT.into_response(),jobs })
-    })).await
+    let seen = app.job_snapshot();
+    app.db(move |c| {
+        let mut claimed = vec![];
+        let out = guarded(c, &ctx.app, owner, |c, owner, _| {
+            let (names, keys) = match sync_plan(c, owner)? {
+                SyncPlan::Unsupported(_) => return Ok(Step::Commit(layout::refused(&ctx,"tracker sync for a venue other than Alpaca, Kraken, Binance, Binance.US, KuCoin, Bitvavo, Gemini, Bitget, MEXC, Hyperliquid, Bybit, Bitrue, Coinbase and BingX"),vec![])),
+                SyncPlan::Keys { names, keys } => (names, keys),
+            };
+            claimed = claims(&ctx.app, &seen, &keys);
+            // A key whose import is running (or began since this press) is not asked again: that import ends as it would have.
+            // The import toast comes from the runner's wakes (web::sync_status), on every page of the owner's, this one included.
+            let _ = (names, keys);
+            Ok(Step::Commit(StatusCode::NO_CONTENT.into_response(),vec![]))
+        })?;
+        if matches!(out, Guarded::Done(_)) { for (_, _, claim) in claimed { ctx.app.wake_claimed(claim); } }
+        Ok(answer(&ctx, out))
+    }).await
 }
 
 /// TrackerController#export. 2.x saves `export_type` before it reads, so this GET writes: the same write as

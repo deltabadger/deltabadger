@@ -14,14 +14,16 @@ const HEADERS: &[(&str, &str)] = &[("origin", "http://localhost:3000"), ("accept
 const TOOLS: [&str; 6] = ["list_account_transactions", "export_transactions_csv", "set_transfer_link", "set_transaction_price", "sync_tracker", "list_indices"];
 
 fn install() -> (tempfile::TempDir, Connection, i64, App, Browser) { let (dir, c, owner, app, b, _) = install_clocked(); (dir, c, owner, app, b) }
-fn install_clocked() -> (tempfile::TempDir, Connection, i64, App, Browser, Arc<TestClock>) {
+fn install_clocked() -> (tempfile::TempDir, Connection, i64, App, Browser, Arc<TestClock>) { install_with(true) }
+/// `wakers`: attach idle wakers (else the caller attaches its scheduler's).
+fn install_with(wakers: bool) -> (tempfile::TempDir, Connection, i64, App, Browser, Arc<TestClock>) {
     let (dir, opened, seeded) = common::install_alpaca();
     let c = opened.primary;
     c.execute("UPDATE users SET confirmed_at=created_at, setup_completed=1, time_zone='UTC'", []).unwrap();
     let hash: String = c.query_row("SELECT encrypted_password FROM users WHERE id=?1", [seeded.user_id], |r| r.get(0)).unwrap();
     let clock = TestClock::at("2026-09-10T12:00:30.123456Z");
     let app = web::app(dir.path(), web::SECRET, clock.clone());
-    app.attach_jobs(deltabadger::jobs::Wakers::default()).unwrap();
+    if wakers { app.attach_jobs(deltabadger::jobs::Wakers::default()).unwrap(); }
     let token = csrf::new_token();
     let data = session::SessionData { user: Some((seeded.user_id, hash.chars().take(29).collect())), csrf: Some(token.clone()), ..Default::default() };
     let browser = Browser { cookie: Some(session::seal(&app.keys.session, &data, app.now())), page: Some(format!("<meta name=\"csrf-token\" content=\"{}\">", csrf::masked(&token))) };
@@ -483,4 +485,42 @@ async fn a_cfee_row_shows_its_fills_price() {
     let alone = cfee(&c, owner, "ETH", "0.01", "2026-09-10 00:00:00");
     let answer = patch(&app, &mut b, alone, "").await;
     assert!(!answer.body.contains("--fills"), "{}", answer.body);
+}
+
+/// A ledger sync that runs until released.
+struct Held { key: i64, entered: Arc<tokio::sync::Notify>, release: Arc<tokio::sync::Notify> }
+impl deltabadger::jobs::Job for Held {
+    fn spec(&self) -> deltabadger::jobs::Spec {
+        deltabadger::jobs::Spec { name: deltabadger::sync::jobs::LEDGER_SYNC, scope: Some(self.key.to_string()), schedule: None, jitter: deltabadger::jobs::schedule::Jitter::NONE, retry: deltabadger::jobs::Retry::None, deadline: std::time::Duration::from_secs(30) }
+    }
+    fn run<'a>(&'a self, _cx: deltabadger::jobs::Cx<'a>, _wakes: Vec<deltabadger::jobs::Wake>) -> deltabadger::jobs::JobFuture<'a> {
+        Box::pin(async move { self.entered.notify_one(); self.release.notified().await; deltabadger::jobs::Outcome::Failed("held".into()) })
+    }
+}
+
+/// 2.x's sync jobs (`on_conflict: :discard`): a REST or MCP sync while the key's import runs answers as ever, with every
+/// exchange, and queues no second import; the idle balance sync is still woken.
+#[tokio::test(flavor = "current_thread")]
+async fn a_sync_while_the_import_runs_answers_as_ever_and_queues_no_second_import() {
+    let (dir, c, owner, app, _b, clock) = install_with(false);
+    let key: i64 = c.query_row("SELECT id FROM api_keys WHERE user_id=?1", [owner], |r| r.get(0)).unwrap();
+    let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let s = deltabadger::jobs::Scheduler::new(Connection::open(dir.path().join("production.sqlite3")).unwrap(), app.cipher.clone(),
+        vec![Box::new(Held { key, entered: entered.clone(), release: release.clone() })], None);
+    let w = s.wakers();
+    app.attach_jobs(w.clone()).unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let requests = async {
+        w.wake(deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), None);
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified()).await.unwrap();
+        let (status, body) = rest(&app, "POST", "/api/v1/tracker/sync", None).await;
+        assert_eq!((status, &body["data"]["exchanges"]), (202, &json!(["Alpaca"])));
+        assert!(!text(&mcp(&app, "sync_tracker", json!({})).await).1);
+        let balance = ("balance_sync".to_string(), Some(key.to_string()));
+        assert_eq!(w.pending(), [balance.clone(), balance], "the idle balance sync (both wakes merge into one run), no ledger import");
+        release.notify_one();
+        stop.send(true).unwrap();
+    };
+    let ((), run) = tokio::join!(requests, s.run(stopped, clock.as_ref()));
+    run.unwrap();
 }

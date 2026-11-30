@@ -484,3 +484,47 @@ async fn a_late_resolved_scope_is_listed() {
     drive(s, &clock("2026-10-02T12:00:00Z"), std::time::Duration::from_secs(1), async {}).await;
     assert_eq!(wakers.listing().iter().map(|l| (l.name, l.scope.clone())).collect::<Vec<_>>(), [("scoped", Some("12".to_string()))]);
 }
+
+/// 2.x's sync jobs were `limits_concurrency to: 1, on_conflict: :discard`: a claimed wake (a tracker sync press) never queues
+/// a second run of a slot that was running when the press arrived, or that began a run since.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_claimed_wake_is_dropped_while_its_slot_runs_or_once_a_run_began_since_the_snapshot() {
+    let (_d, c) = db();
+    let (ledger, runs, hook) = fake("ledger", None, Retry::None, vec![]);
+    let (other, other_runs, _) = fake("other", None, Retry::None, vec![]);
+    let s = Scheduler::new(c, seed::cipher(), vec![Box::new(ledger), Box::new(other)], None);
+    let w = s.wakers();
+    let before = w.snapshot();
+    let (inside, early) = (w.clone(), before.clone());
+    let refused = Rc::new(RefCell::new(None));
+    let seen = refused.clone();
+    *hook.borrow_mut() = Some(Box::new(move || {
+        *seen.borrow_mut() = Some((inside.snapshot().claim("ledger", None), inside.wake_claimed(early.claim("ledger", None).unwrap())));
+    }));
+    w.wake("ledger", None, None);
+    w.wake("other", None, None);
+    drive(s, &clock("2026-10-02T12:00:00Z"), std::time::Duration::from_secs(5), async {}).await;
+    assert_eq!(*refused.borrow(), Some((None, false)), "while it runs: no claim, and an earlier claim is dropped");
+    assert_eq!((runs.borrow().len(), other_runs.borrow().len()), (1, 1), "the ledger ran once");
+    assert!(!w.wake_claimed(before.claim("ledger", None).unwrap()), "a run began since that snapshot: it covered the press");
+    assert!(w.wake_claimed(w.snapshot().claim("ledger", None).unwrap()), "a press after it starts one");
+    let unrelated = w.snapshot().claim("ledger", None).unwrap();
+    assert!(w.holds(&unrelated));
+    assert_eq!(w.pending(), [("ledger".to_string(), None)]);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn another_slots_run_leaves_a_claim_standing_and_a_stop_mid_run_frees_the_slot() {
+    let (_d, c) = db();
+    let (other, _, _) = fake("other", None, Retry::None, vec![]);
+    let (mut hang, _, _) = fake("hang", None, Retry::None, vec![]);
+    hang.hang = true;
+    let s = Scheduler::new(c, seed::cipher(), vec![Box::new(other), Box::new(hang)], None);
+    let w = s.wakers();
+    let before = w.snapshot();
+    w.wake("other", None, None);
+    w.wake("hang", None, None);
+    drive(s, &clock("2026-10-02T12:00:00Z"), std::time::Duration::from_secs(5), async {}).await;
+    assert!(w.holds(&before.claim("ledger", None).unwrap()), "other slots' runs do not touch it");
+    assert!(w.snapshot().claim("hang", None).is_some(), "stopped mid-run: no longer running");
+}
