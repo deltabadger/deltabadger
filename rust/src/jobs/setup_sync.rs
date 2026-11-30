@@ -107,11 +107,11 @@ impl<T: Transport + 'static> Job for SeedAndSync<T> {
             let (config, request, (venues, crypto)) = match config { Ok((b, r, u)) => (Ok(b), r, u), Err(e) => (Err(e), None, (0, 0)) };
             // The Index view's bar (jobs::progress): the steps before the indices are listed, in this run's units.
             use super::progress::{self, Phase};
-            let owned = match &config {
+            let owned: Option<progress::Owned> = match &config {
                 Ok(Branch::CoinGecko) => progress::begin(&[(Phase::Tickers, venues, progress::VENUE_SECS), (Phase::Assets, crypto.div_ceil(250), progress::REQUEST_SECS),
                                                            (Phase::Indices, 2 + progress::CATEGORIES_PRIOR, progress::REQUEST_SECS)]),
                 Ok(Branch::DataApi(_)) => progress::begin(&[(Phase::Tickers, venues, DATA_API_VENUE_SECS), (Phase::Assets, 1, DATA_API_STEP_SECS), (Phase::Indices, 1, DATA_API_STEP_SECS)]),
-                _ => false,
+                _ => None,
             };
             let mut keep_request = false;
             let failure = match config {
@@ -145,7 +145,7 @@ impl<T: Transport + 'static> Job for SeedAndSync<T> {
                 Ok(Branch::Neither) => Some("no market-data provider is configured: nothing to sync".to_string()),
                 Err(e) => Some(e),
             };
-            if owned { progress::end(); }
+            drop(owned);
             if let Some(reason) = &failure { crate::engine::log(&format!("[setup] Sync failed: {reason}")); }
             // mark_sync_completed (only from in_progress), or mark_sync_failed (always), then the broadcast.
             let (failed, ended) = (failure.is_some(), cx.clock.now());

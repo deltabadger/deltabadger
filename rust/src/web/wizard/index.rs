@@ -375,9 +375,12 @@ fn exchange_page(c: &Connection, ctx: &Ctx, csrf: &str, config: Option<&Value>) 
     let category = settings.get("index_category_id").and_then(Value::as_str).filter(|id| !crate::v2::blank(id));
     let types: Option<Vec<String>> = match (settings.get("index_type").and_then(Value::as_str), category) {
         (Some("category"), Some(id)) => {
-            // The row the provider ranked, before a stale one of the same id (an old seed's, a previous provider's).
-            let available: Option<Option<String>> = c.query_row("SELECT available_exchanges FROM indices i WHERE external_id = ?1 \
-                ORDER BY EXISTS (SELECT 1 FROM rust_index_rankings r WHERE r.index_id = i.id) DESC, id LIMIT 1", [id], |r| r.get(0)).optional()?;
+            // The row the provider configured now ranked, before a stale one of the same id (an old seed's, a previous provider's).
+            let ranked = attested(c)?;
+            let mut rows = c.prepare("SELECT id, available_exchanges FROM indices WHERE external_id = ?1 ORDER BY id")?
+                .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+            rows.sort_by_key(|(row, _)| !ranked.contains(row));
+            let available: Option<Option<String>> = rows.into_iter().next().map(|(_, available)| available);
             let keys: Vec<String> = available.flatten().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|v| v.as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default();
             (!keys.is_empty()).then_some(keys)
         }

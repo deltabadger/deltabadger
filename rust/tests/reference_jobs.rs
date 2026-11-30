@@ -1752,13 +1752,20 @@ async fn a_keys_first_pass_asks_every_category_goes_on_after_a_429_and_then_mark
     t.reply(CATS_KEY, 200, list);
     assert_eq!(cg_run(&d, &t, "2026-10-04T12:00:00Z").await, Outcome::NothingNew);
     assert_eq!(asked(&t), ["ping", "categories"], "ready: the slot's slice is done, Top Coins current");
+    // A new key's first pass with one category failing: retried (Transient), not ready.
+    deltabadger::app_config::set(&reopen(&d), &seed::cipher(), "coingecko_api_key", "cg-other-key", at("2026-10-04T12:30:00Z")).unwrap();
+    let t = cg_transport();
+    t.reply(CATS_KEY, 200, json!([category("alpha", "A"), category("beta", "B")])).reply(&cat_key("alpha"), 200, members(&[("coin-a", 3.0), ("coin-b", 2.0), ("coin-c", 1.0)]))
+     .reply(&cat_key("beta"), 503, json!({}));
+    assert!(matches!(cg_run(&d, &t, "2026-10-04T13:00:00Z").await, Outcome::Transient(_)), "a failed category during the first pass is retried");
+    assert!(!ready(&d));
 }
 
 /// D-INDEX-SYNC-FIRST on data-api: a complete pull (an empty list included) marks the catalogue ready; an answer that
 /// says nothing of the list does not.
 #[tokio::test(flavor = "current_thread")]
 async fn a_complete_data_api_pull_marks_the_catalogue_ready_and_a_malformed_one_does_not() {
-    for (body, ready) in [(json!({ "data": [] }), true), (json!({}), false), (json!({ "data": null }), false)] {
+    for (body, ready) in [(json!({ "data": [] }), true), (json!({}), false), (json!({ "data": null }), false), (json!({ "data": [{}] }), false)] {
         let (d, c) = db();
         let t = ScriptedTransport::default();
         t.reply("GET /api/v2/indices", 200, body.clone());

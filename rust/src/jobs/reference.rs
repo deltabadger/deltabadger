@@ -311,8 +311,8 @@ async fn indices<T: Transport>(api: &DataApi<T>, cx: &Cx<'_>) -> Outcome {
                 if crate::engine::provider::fingerprint(tx)?.as_deref()!=Some(&captured) {return Err(crate::engine::EngineError::Data("index configuration changed during refresh".into()));}
                 if let Some(listed) = &listed { super::categories::apply_catalogue(tx, "data-api", listed, now)?; }
                 crate::engine::provider::record(tx,&captured,now)?;
-                // A complete pull: this provider's catalogue is synced (the Index view lists it).
-                crate::app_config::set_plain(tx, super::categories::READY, &captured, now).map_err(crate::engine::EngineError::Data)?;
+                // A complete, validated pull: this provider's catalogue is synced (the Index view lists it).
+                if listed.is_some() { crate::app_config::set_plain(tx, super::categories::READY, &captured, now).map_err(crate::engine::EngineError::Data)?; }
                 crate::engine::index::mark_resync_all(tx,now).map(|_|())
             }).map_err(|_|"index configuration changed during refresh; refresh again".to_string())
         }).await {Ok(())=>{cx.wakers.wake_engine();Outcome::Done},Err(e)=>Outcome::Failed(e)},
@@ -344,13 +344,12 @@ pub async fn coingecko_indices(cg: &Clients, cx: &Cx<'_>) -> Outcome {
     // A first pass outside the setup run (a retry, the schedule) shows its own bar.
     let fp = captured.clone();
     let first = cx.db.run(move |c, _| Ok(crate::app_config::get_plain(c, super::categories::READY)?.as_deref() != Some(fp.as_str()))).await.unwrap_or(false);
-    let owned = first && progress::begin(&[(progress::Phase::Indices, 2 + progress::CATEGORIES_PRIOR, progress::REQUEST_SECS)]);
+    let _owned = if first { progress::begin(&[(progress::Phase::Indices, 2 + progress::CATEGORIES_PRIOR, progress::REQUEST_SECS)]) } else { None };
     progress::enter(progress::Phase::Indices);
     let mut tally = super::categories::Tally::default();
     tally.add(top_coins(&*client, &captured, cx).await);
     progress::tick(progress::Phase::Indices);
     if tally.rate_limited.is_none() { super::categories::pass(&*client, &captured, cx, &mut tally).await; }
-    if owned { progress::end(); }
     tally.outcome()
 }
 

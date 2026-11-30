@@ -432,7 +432,8 @@ async fn steps(api: &dyn Api, fingerprint: &str, cx: &Cx<'_>, tally: &mut Tally)
             Ok(rows) => rows,
             Err(m) => {
                 crate::engine::log(&format!("[Index Sync] Failed to sync category {}: {m}", d.id));
-                if d.followed { tally.transient.push(format!("CoinGecko category {}: {m}", d.id)); }
+                // A followed one, or any during the first pass (the Index view waits for it): retried in 15 minutes.
+                if d.followed || first { tally.transient.push(format!("CoinGecko category {}: {m}", d.id)); }
                 slice_open += usize::from(d.slice);
                 continue;
             }
