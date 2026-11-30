@@ -1879,6 +1879,130 @@ async fn a_binance_ledger_job_leaves_the_tracker_ledger_current() {
     }
 }
 
+// ---- an order-woken Binance sync reads only the account's traded pairs (item 3) ----
+
+/// A Binance key with a stored AUSDT trade (id 5), a bot order on CUSDT (no trade of it stored) and a held coin X whose
+/// XUSDT was never traded. `synced`: a watermark this credential produced and a healthy ledger_sync.
+struct Traded { dir: tempfile::TempDir, server: wiremock::MockServer, key: i64, seen: Cell<usize>, _lock: deltabadger::lease::EngineLock }
+
+async fn traded(synced: bool) -> Traded {
+    use wiremock::{matchers::{method, path, path_regex}, Mock, MockServer, ResponseTemplate};
+    let (dir, o, s) = common::install();
+    let c = o.primary;
+    c.execute("UPDATE exchanges SET type = 'Exchanges::Binance', name = 'Binance' WHERE id = ?1", [s.exchange_id]).unwrap();
+    let lock = deltabadger::lease::lock(&deltabadger::store::Paths::from_env(&|_| None, dir.path()), chrono::Utc::now()).unwrap();
+    deltabadger::lease::claim(&lock, &c, &seed::cipher(), "binance-traded-test", chrono::Utc::now()).unwrap();
+    let asset = |symbol: &str| {
+        c.execute("INSERT INTO assets (external_id, symbol, name, category, created_at, updated_at) VALUES (?1, ?1, ?1, 'Cryptocurrency', '2026-01-01', '2026-01-01')", [symbol]).unwrap();
+        c.last_insert_rowid()
+    };
+    let (coin, usdt) = (asset("C"), asset("USDT"));
+    c.execute("INSERT INTO tickers (exchange_id, ticker, base, quote, base_asset_id, quote_asset_id, base_decimals, quote_decimals, price_decimals, minimum_base_size, \
+               minimum_quote_size, trading_enabled, available, created_at, updated_at) VALUES (?1, 'CUSDT', 'C', 'USDT', ?2, ?3, 8, 2, 2, '0.00000001', '1', 1, 1, '2026-01-01', '2026-01-01')",
+              rusqlite::params![s.exchange_id, coin, usdt]).unwrap();
+    c.execute("INSERT INTO bots (user_id, exchange_id, type, status, settings, transient_data, created_at, updated_at) VALUES (?1, ?2, 'Bots::DcaSingleAsset', 1, '{}', '{}', '2026-01-01', '2026-01-01')",
+              [s.user_id, s.exchange_id]).unwrap();
+    let bot = c.last_insert_rowid();
+    c.execute("INSERT INTO transactions (bot_id, exchange_id, base, quote, base_asset_id, quote_asset_id, external_id, status, side, created_at, updated_at) \
+               VALUES (?1, ?2, 'C', 'USDT', ?3, ?4, 'o-1', 0, 0, '2026-09-19 12:00:00', '2026-09-19 12:00:00')", rusqlite::params![bot, s.exchange_id, coin, usdt]).unwrap();
+    c.execute("INSERT INTO account_transactions (user_id, exchange_id, api_key_id, tx_id, entry_type, base_currency, base_amount, quote_currency, quote_amount, transacted_at, created_at, updated_at) \
+               VALUES (?1, ?2, ?3, 'AUSDT-1-5', 0, 'A', 1, 'USDT', 10, '2026-09-01 00:00:00', '2026-09-01', '2026-09-01')", rusqlite::params![s.user_id, s.exchange_id, s.api_key_id]).unwrap();
+    if synced {
+        let producer = deltabadger::engine::model::credential_version_by_id(&c, s.api_key_id).unwrap().unwrap();
+        let tx = c.unchecked_transaction().unwrap();
+        sync::cache::record_ledger(&deltabadger::engine::model::check_credential_result(&tx, &Some(producer.clone())).unwrap(), s.api_key_id, &producer, clock().now()).unwrap();
+        tx.commit().unwrap();
+        c.execute("UPDATE api_keys SET last_synced_at = '2026-09-19 00:00:00' WHERE id = ?1", [s.api_key_id]).unwrap();
+        deltabadger::jobs::state::record_success(&c, jobs::LEDGER_SYNC, Some(&s.api_key_id.to_string()), "2026-09-19T02:00:00Z".parse().unwrap()).unwrap();
+    }
+    let server = MockServer::start().await;
+    let reply = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+    let pair = |name: &str, base: &str| json!({ "symbol": name, "status": "TRADING", "baseAsset": base, "quoteAsset": "USDT" });
+    Mock::given(method("GET")).and(path("/api/v3/exchangeInfo")).respond_with(reply(json!({ "symbols": [pair("AUSDT", "A"), pair("CUSDT", "C"), pair("XUSDT", "X")] }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/api/v3/account")).respond_with(reply(json!({ "balances": [{ "asset": "X", "free": "1", "locked": "0" }] }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/sapi/v1/convert/tradeFlow")).respond_with(reply(json!({ "list": [], "moreData": false }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/sapi/v1/fiat/payments")).respond_with(reply(json!({ "data": [], "total": 0 }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/sapi/v1/asset/dribblet")).respond_with(reply(json!({ "total": 0, "userAssetDribblets": [] }))).mount(&server).await;
+    Mock::given(method("GET")).and(path_regex("^/sapi/v1/(asset/assetDividend|simple-earn/.*)$")).respond_with(reply(json!({ "rows": [], "total": 0 }))).mount(&server).await;
+    Mock::given(method("GET")).and(path_regex("^/(sapi/v1/capital/(deposit/hisrec|withdraw/history)|api/v3/myTrades)$")).respond_with(reply(json!([]))).mount(&server).await;
+    Traded { dir, server, key: s.api_key_id, seen: Cell::new(0), _lock: lock }
+}
+
+fn order() -> Wake { Wake::Event(EngineEvent::OrderRecorded { bot_id: 1, transaction_id: 1 }) }
+
+impl Traded {
+    /// One run of the key's ledger job on `wakes`, its success recorded as the runner records it: the outcome, and the pairs
+    /// whose trades it read with the id each read from.
+    async fn run(&self, wakes: Vec<Wake>) -> (Outcome, Vec<(String, String)>) {
+        let db = Db::new(Connection::open(self.dir.path().join("production.sqlite3")).unwrap(), seed::cipher());
+        let fixed = clock();
+        let outcome = jobs::run_within_deadline(&LedgerSync::new(LocalBinance(self.server.uri()), self.key), cx(&db, &fixed), wakes).await;
+        if outcome == Outcome::Done {
+            let key = self.key.to_string();
+            db.run(move |c, _| deltabadger::jobs::state::record_success(c, jobs::LEDGER_SYNC, Some(&key), clock().now())).await.unwrap();
+        }
+        let requests = self.server.received_requests().await.unwrap();
+        let mut read: Vec<(String, String)> = requests[self.seen.replace(requests.len())..].iter().filter(|r| r.url.path() == "/api/v3/myTrades").map(|r| {
+            let q = |k: &str| r.url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.to_string()).unwrap_or_default();
+            (q("symbol"), q("fromId"))
+        }).collect();
+        read.sort();
+        (outcome, read)
+    }
+    fn state(&self, job: &str) -> deltabadger::jobs::state::JobState {
+        deltabadger::jobs::state::read(&Connection::open(self.dir.path().join("production.sqlite3")).unwrap(), job, Some(&self.key.to_string())).unwrap()
+    }
+}
+
+fn pairs(read: &[(&str, &str)]) -> Vec<(String, String)> { read.iter().map(|(s, f)| (s.to_string(), f.to_string())).collect() }
+const NARROW: [(&str, &str); 2] = [("AUSDT", "6"), ("CUSDT", "0")];
+const WIDE: [(&str, &str); 3] = [("AUSDT", "6"), ("CUSDT", "0"), ("XUSDT", "0")];
+
+/// An order wakes the sync: it reads the pairs with stored trades (from past the largest id stored) and the pairs of the
+/// account's bot orders, never a held coin's untraded pair; its Done leaves the wide record alone. The nightly run reads
+/// that pair too, and records a wide completion.
+#[tokio::test(flavor = "current_thread")]
+async fn an_order_woken_binance_sync_reads_only_the_traded_pairs_and_the_nightly_one_reads_every_held_coins() {
+    let t = traded(true).await;
+    assert_eq!(t.run(vec![order()]).await, (Outcome::Done, pairs(&NARROW)));
+    assert_eq!(t.state(jobs::LEDGER_SYNC).last_success_at, Some(clock().now()));
+    assert_eq!(t.state("ledger_sync_wide").last_success_at, None, "a narrow Done is no wide completion");
+    assert_eq!(t.run(vec![Wake::Schedule]).await, (Outcome::Done, pairs(&WIDE)));
+    assert_eq!(t.state("ledger_sync_wide").last_success_at, Some(clock().now()), "a wide Done is");
+}
+
+/// A sold position's settlement wakes the sync as an order does: narrow.
+#[tokio::test(flavor = "current_thread")]
+async fn a_settled_sale_wakes_a_narrow_binance_sync() {
+    let t = traded(true).await;
+    assert_eq!(t.run(vec![Wake::Event(EngineEvent::SaleSettled { bot_id: 1 })]).await, (Outcome::Done, pairs(&NARROW)));
+}
+
+/// A run any other wake joined (the button, a key save, a Merge) reads wide, as does a first import an order woke.
+#[tokio::test(flavor = "current_thread")]
+async fn a_mixed_wake_or_a_first_import_reads_every_held_coins_pairs() {
+    let t = traded(true).await;
+    assert_eq!(t.run(vec![order(), Wake::Manual(None)]).await, (Outcome::Done, pairs(&WIDE)), "a mixed batch is wide");
+    assert!(t.state("ledger_sync_wide").last_success_at.is_some());
+    let t = traded(false).await;
+    let (outcome, read) = t.run(vec![order()]).await;
+    assert_eq!(outcome, Outcome::Done);
+    assert!(read.iter().any(|(s, _)| s == "XUSDT"), "a first import never narrows: {read:?}");
+    assert!(t.state("ledger_sync_wide").last_success_at.is_some(), "and is a wide completion");
+}
+
+/// A wide import that failed, or never finished, is retried wide even when an order is what wakes it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_order_after_a_failed_or_unfinished_sync_reads_wide() {
+    let t = traded(true).await;
+    let key = t.key.to_string();
+    deltabadger::jobs::state::record_error(&Connection::open(t.dir.path().join("production.sqlite3")).unwrap(), jobs::LEDGER_SYNC, Some(&key), "2026-09-19T03:00:00Z".parse().unwrap(), "boom").unwrap();
+    assert_eq!(t.run(vec![order()]).await, (Outcome::Done, pairs(&WIDE)), "an error after the last success");
+    let t = traded(true).await;
+    deltabadger::jobs::state::mark_incomplete(&Connection::open(t.dir.path().join("production.sqlite3")).unwrap(), jobs::LEDGER_SYNC, Some(&t.key.to_string()), "2026-09-19T03:00:00Z".parse().unwrap()).unwrap();
+    assert_eq!(t.run(vec![order()]).await, (Outcome::Done, pairs(&WIDE)), "an import left incomplete");
+}
+
 /// Utilities::Currency.exchange_rate holds a fiat rate 12 hours for every later reader. Through the live scheduler's own
 /// path (each run builds its market-data client afresh), a balance sync a minute after another uses the first run's rate
 /// and does not ask for the rates again.

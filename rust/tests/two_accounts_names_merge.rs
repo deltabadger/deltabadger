@@ -1034,7 +1034,7 @@ fn dump(c: &Connection) -> Vec<String> {
     for t in tables {
         // What the syncs a Merge wakes write (their times, their stamps) is not what a refusal must leave alone.
         let sql = match t.as_str() {
-            "app_configs" => "SELECT * FROM app_configs WHERE key NOT LIKE 'rust_job.ledger_sync:%' AND key NOT LIKE 'rust_job.ledger_origin:%' AND key NOT LIKE 'rust_job.balance_origin:%'".to_string(),
+            "app_configs" => "SELECT * FROM app_configs WHERE key NOT LIKE 'rust_job.ledger_sync:%' AND key NOT LIKE 'rust_job.ledger_sync_wide:%' AND key NOT LIKE 'rust_job.ledger_origin:%' AND key NOT LIKE 'rust_job.balance_origin:%'".to_string(),
             "api_keys" => "SELECT id, key, secret, status, key_type, exchange_id, user_id FROM api_keys".to_string(),
             _ => format!("SELECT * FROM \"{t}\""),
         };
@@ -2188,6 +2188,21 @@ fn l6_an_unresolved_asset_difference_is_no_duplicate() {
     unresolved(c, two.keys[1], &["XTOKEN"]);
     assert!(standing(c, &two).is_empty());
     assert!(!matches!(merge_stale(c, &two, two.id(1)), Ok(Some(_))));
+}
+
+/// Item 3: an order-woken sync read only the account's traded pairs: its completion is not fresh enough to merge on; only a
+/// wide one is.
+#[test]
+fn l6_a_narrow_sync_is_not_fresh_enough_to_merge_on() {
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
+    common::two_accounts::fresh(c, two.seeded.user_id, two.seeded.exchange_id, &now_text(-60));
+    let old = chrono::Utc::now() - chrono::Duration::seconds(3600);
+    for key in &two.keys {
+        let wide = deltabadger::jobs::state::JobState { last_run_at: Some(old), last_success_at: Some(old), ..Default::default() };
+        deltabadger::jobs::state::write(c, "ledger_sync_wide", Some(&key.to_string()), &wide, old).unwrap();
+    }
+    assert!(!matches!(merge_stale(c, &two, two.id(1)), Ok(Some(_))), "the last wide sync is an hour old");
 }
 
 /// Live check: a key replaced with no fresh sync since is not enough to merge on.

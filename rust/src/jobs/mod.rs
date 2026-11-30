@@ -237,8 +237,10 @@ pub struct Wakers(Arc<Shared>);
 type Pending = (String, Option<String>, Wake, bool);
 type SlotId = (String, Option<String>);
 
+/// `starts`: the runs of each slot that answer a press (every run but an events-only one); `events_only`: the running slot's
+/// run was woken by engine events alone (an order-woken ledger sync reads only the account's traded pairs, item 3).
 #[derive(Default)]
-struct Queue { pending: Vec<Pending>, running: Option<SlotId>, starts: std::collections::HashMap<SlotId, u64> }
+struct Queue { pending: Vec<Pending>, running: Option<SlotId>, events_only: bool, starts: std::collections::HashMap<SlotId, u64> }
 
 #[derive(Default)]
 struct Shared { pending: Mutex<Queue>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>>, watch: std::sync::OnceLock<Watch> }
@@ -251,16 +253,17 @@ const WATCHED: [&str; 2] = ["ledger_sync", "tracker_ledger"];
 /// What the runner was doing when a tracker sync arrived: 2.x's sync jobs were `limits_concurrency to: 1, on_conflict:
 /// :discard`, a press while one ran started nothing. Memory only, as the wakes are.
 #[derive(Clone, Debug, Default)]
-pub struct Snapshot { running: Option<SlotId>, starts: std::collections::HashMap<SlotId, u64> }
+pub struct Snapshot { running: Option<SlotId>, events_only: bool, starts: std::collections::HashMap<SlotId, u64> }
 
-/// A sync a press may start: its slot was not running when the press arrived.
+/// A sync a press may start: its slot was not running when the press arrived, or ran on engine events alone (that run does
+/// not cover the press: one run follows it).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claim { slot: SlotId, starts: u64 }
 
 impl Snapshot {
     pub fn claim(&self, job: &str, scope: Option<&str>) -> Option<Claim> {
         let slot = (job.to_string(), scope.map(String::from));
-        if self.running.as_ref() == Some(&slot) { return None; }
+        if self.running.as_ref() == Some(&slot) && !self.events_only { return None; }
         Some(Claim { starts: self.starts.get(&slot).copied().unwrap_or(0), slot })
     }
 }
@@ -305,12 +308,13 @@ impl Wakers {
 
     fn queue(&self) -> std::sync::MutexGuard<'_, Queue> { self.0.pending.lock().unwrap_or_else(PoisonError::into_inner) }
 
-    pub fn snapshot(&self) -> Snapshot { let q = self.queue(); Snapshot { running: q.running.clone(), starts: q.starts.clone() } }
+    pub fn snapshot(&self) -> Snapshot { let q = self.queue(); Snapshot { running: q.running.clone(), events_only: q.events_only, starts: q.starts.clone() } }
 
-    /// Whether `claim` still holds: its slot is not running and no run of it began since the snapshot (that run covers it).
+    /// Whether `claim` still holds: its slot is not running a run that covers it, and no such run of it began since the
+    /// snapshot (that run covers it). A run woken by engine events alone covers no press.
     pub fn holds(&self, claim: &Claim) -> bool { Self::held(&self.queue(), claim) }
     fn held(q: &Queue, claim: &Claim) -> bool {
-        q.running.as_ref() != Some(&claim.slot) && q.starts.get(&claim.slot).copied().unwrap_or(0) == claim.starts
+        (q.running.as_ref() != Some(&claim.slot) || q.events_only) && q.starts.get(&claim.slot).copied().unwrap_or(0) == claim.starts
     }
 
     /// Wakes the claimed slot, as `wake`, if the claim still holds; else drops it. One check and push, under one lock.
@@ -325,17 +329,20 @@ impl Wakers {
         true
     }
 
-    /// The runner takes `slot` in hand: it is running, one more run of it has begun, and the claimed wakes waiting for it
-    /// are this run's (they came before it read anything). Other wakes wait for the next run, as before.
-    fn start(&self, slot: SlotId) -> Vec<Wake> {
+    /// The runner takes `slot` in hand, its run woken by `earlier`: it is running, the claimed wakes waiting for it are this
+    /// run's (they came before it read anything), and one more run of it that answers a press has begun unless every wake is
+    /// an engine event. Other wakes wait for the next run, as before.
+    fn start(&self, slot: SlotId, earlier: &[Wake]) -> Vec<Wake> {
         let mut q = self.queue();
-        *q.starts.entry(slot.clone()).or_default() += 1;
         let (mine, rest): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut q.pending).into_iter().partition(|(n, s, _, claimed)| *claimed && n == &slot.0 && s == &slot.1);
         q.pending = rest;
+        let mine: Vec<Wake> = mine.into_iter().map(|p| p.2).collect();
+        q.events_only = !(earlier.is_empty() && mine.is_empty()) && earlier.iter().chain(&mine).all(|w| matches!(w, Wake::Event(_)));
+        if !q.events_only { *q.starts.entry(slot.clone()).or_default() += 1; }
         q.running = Some(slot);
-        mine.into_iter().map(|p| p.2).collect()
+        mine
     }
-    fn finish(&self) { self.queue().running = None; }
+    fn finish(&self) { let mut q = self.queue(); q.running = None; q.events_only = false; }
 
     /// The wakes not yet delivered, by job name and scope (for tests: what a request asked the runner to do).
     #[doc(hidden)]
@@ -551,7 +558,8 @@ impl Scheduler {
         wakes.append(&mut s.pending);
         s.pending_since = None;
         let (name, scope, deadline) = (s.spec.name, s.spec.scope.clone(), s.spec.deadline);
-        wakes.extend(self.wakers.start((name.to_string(), scope.clone())));
+        let claimed = self.wakers.start((name.to_string(), scope.clone()), &wakes);
+        wakes.extend(claimed);
         let completion_owner = self.db.completion_owner(name, scope.as_deref()).await;
         let run=tokio::time::timeout(deadline,self.slots[i].job.run_attributed(Cx{db:self.db.clone(),clock,wakers:self.wakers.clone()},wakes.clone()));
         let outcome = tokio::select! {
@@ -675,10 +683,27 @@ mod claimed {
         w.wake("ledger_sync", Some("1"), Some(3));
         assert!(w.wake_claimed(w.snapshot().claim("balance_sync", Some("1")).unwrap()));
         // Pushed after the runner collected, before it started the run: folded into that run.
-        assert_eq!(w.start(("ledger_sync".into(), Some("1".into()))), vec![Wake::Manual(None)]);
+        assert_eq!(w.start(("ledger_sync".into(), Some("1".into())), &[]), vec![Wake::Manual(None)]);
         assert_eq!(w.pending(), [("ledger_sync".to_string(), Some("1".to_string())), ("balance_sync".to_string(), Some("1".to_string()))]);
         assert!(!w.holds(&claim));
         w.finish();
         assert!(w.snapshot().claim("ledger_sync", Some("1")).is_some());
+    }
+
+    /// Item 3: a run woken by engine events alone covers no press: a press while it runs, or after it began, queues a run.
+    #[test]
+    fn a_run_on_events_alone_covers_no_press() {
+        let w = Wakers::default();
+        let order = Wake::Event(EngineEvent::OrderRecorded { bot_id: 1, transaction_id: 1 });
+        let before = w.snapshot().claim("ledger_sync", Some("1")).unwrap();
+        assert!(w.start(("ledger_sync".into(), Some("1".into())), std::slice::from_ref(&order)).is_empty());
+        assert!(w.holds(&before), "a run that began on an order since the press does not cover it");
+        let during = w.snapshot().claim("ledger_sync", Some("1")).expect("a press while it runs may queue a run");
+        assert!(w.wake_claimed(during));
+        assert_eq!(w.pending(), [("ledger_sync".to_string(), Some("1".to_string()))]);
+        w.finish();
+        assert_eq!(w.start(("ledger_sync".into(), Some("1".into())), &[order, Wake::Manual(None)]), vec![Wake::Manual(None)]);
+        assert!(w.snapshot().claim("ledger_sync", Some("1")).is_none(), "a run any other wake joined covers a press");
+        assert!(!w.holds(&before));
     }
 }

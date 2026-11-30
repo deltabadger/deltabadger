@@ -140,8 +140,10 @@ fn invalidation_and_marker_roll_back_with_failed_insert_and_zero_insert_retry_is
     let before=state(c);
     c.execute_batch("CREATE TEMP TRIGGER fail_invalidation BEFORE DELETE ON app_configs BEGIN SELECT RAISE(ABORT,'simulated crash'); END").unwrap();
     assert!(write(c,&key,&rows).is_err());assert_eq!(state(c),before);c.execute_batch("DROP TRIGGER fail_invalidation").unwrap();
-    assert_eq!(write(c,&key,&rows).unwrap().imported,2);assert!(app_config::get_plain(c,&deltabadger::tracker::cache::key(key.user_id)).unwrap().is_none());
-    assert!(app_config::get_plain(c,&deltabadger::tracker::cache::sales_key(key.user_id)).unwrap().is_none(),"the bot sales go with the ledger entry");
+    // Live rows keep the published walk (its fingerprint moved: strict readers read it Cold; the page shows it updating).
+    assert_eq!(write(c,&key,&rows).unwrap().imported,2);assert_eq!(app_config::get_plain(c,&deltabadger::tracker::cache::key(key.user_id)).unwrap().as_deref(),Some("stale"));
+    assert!(app_config::get_plain(c,&deltabadger::tracker::cache::sales_key(key.user_id)).unwrap().is_none(),"the bot sales go");
+    assert!(app_config::get_plain(c,&deltabadger::tracker::backfill::history_key(key.user_id)).unwrap().is_none(),"the chart's history goes");
     for table in ["portfolio_snapshots","exchange_account_snapshots"] {assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),0);}
     let after=state(c);assert_eq!(write(c,&key,&rows).unwrap().imported,0);assert_eq!(state(c),after);
 }
@@ -730,11 +732,13 @@ fn repair_crash_commits_whole_buckets_with_journal_and_cache_invalidation() {
         c.execute("INSERT INTO portfolio_snapshots(user_id,date,created_at,updated_at) VALUES (?1,'2099-01-01','2099-01-01','2099-01-01')",[key.user_id]).unwrap();
         let m=plan(c,&key,&fetched);assert_eq!(m.batches.len(),2);
         repair::apply_batch(c,&common::seed::cipher(),&key,&m,&m.digest(),&fetched,0).unwrap();
-        app_config::set_plain(c,&cache,"stale",now()).unwrap();let before=state(c);
+        // The live writer keeps the published walk and drops what is derived from the rows (the chart's history).
+        let history=deltabadger::tracker::backfill::history_key(key.user_id);
+        app_config::set_plain(c,&cache,"stale",now()).unwrap();app_config::set_plain(c,&history,"stale",now()).unwrap();let before=state(c);
         c.execute_batch(trigger).unwrap();assert!(repair::apply_batch(c,&common::seed::cipher(),&key,&m,&m.digest(),&fetched,1).is_err());assert_eq!(state(c),before);
         c.execute_batch("DROP TRIGGER crash").unwrap();let reopened=Connection::open(dir.path().join("production.sqlite3")).unwrap();
         assert_eq!(apply(&reopened,&key,&m,&fetched).unwrap(),2);assert_eq!(count(c),3);
-        assert!(app_config::get_plain(c,&cache).unwrap().is_none());let after=state(c);assert_eq!(apply(c,&key,&m,&fetched).unwrap(),0);assert_eq!(state(c),after);
+        assert!(app_config::get_plain(c,&cache).unwrap().is_some() && app_config::get_plain(c,&history).unwrap().is_none());let after=state(c);assert_eq!(apply(c,&key,&m,&fetched).unwrap(),0);assert_eq!(state(c),after);
     }
 }
 

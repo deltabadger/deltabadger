@@ -140,7 +140,10 @@ fn queue() -> Connection {
                      CREATE TABLE solid_queue_failed_executions (id INTEGER PRIMARY KEY, job_id INTEGER, created_at TEXT);").unwrap();
     q
 }
-fn synced(c: &Connection, key: i64, at: DateTime<Utc>) { deltabadger::jobs::state::record_success(c, deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), at).unwrap(); }
+fn synced(c: &Connection, key: i64, at: DateTime<Utc>) {
+    // A wide sync (every pair the account held): what 2.x order recovery waits for.
+    for job in [deltabadger::sync::jobs::LEDGER_SYNC, deltabadger::sync::jobs::LEDGER_SYNC_WIDE] { deltabadger::jobs::state::record_success(c, job, Some(&key.to_string()), at).unwrap(); }
+}
 fn lines(c: &Connection, bot: i64) -> Vec<(String, Value)> {
     let mut s = c.prepare("SELECT event, details FROM bot_activity_logs WHERE bot_id = ?1 AND event LIKE 'v2_order_%' ORDER BY id").unwrap();
     s.query_map([bot], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().map(|r| { let (e, d) = r.unwrap(); (e, serde_json::from_str(&d).unwrap()) }).collect()

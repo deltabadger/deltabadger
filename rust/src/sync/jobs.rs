@@ -18,6 +18,9 @@ use std::time::Duration;
 
 pub const API_KEY_VALIDATOR: &str = "api_key_validator";
 pub const LEDGER_SYNC: &str = "ledger_sync";
+/// The state row of a key's last wide ledger sync (every run but an order-woken Binance one, which reads only the account's
+/// traded pairs): scope = key, only `last_success_at` is written. Merge's freshness and 2.x order recovery read it.
+pub const LEDGER_SYNC_WIDE: &str = "ledger_sync_wide";
 pub const BALANCE_SYNC: &str = "balance_sync";
 /// A ledger sync's own deadline (2f R1 lets it declare one): a first sync reads an account's whole history, a page
 /// of 100 per request. Past it the runner drops the run at an await; nothing is half written, and the next run
@@ -293,7 +296,9 @@ impl<C: Connect> Job for LedgerSync<C> {
     fn wants(&self, event: &EngineEvent) -> bool { matches!(event, EngineEvent::OrderRecorded { .. } | EngineEvent::SaleSettled { .. }) }
     /// Whatever woke it (the schedule, a manual wake, any number of orders), a run is one sync of this key.
     fn run<'a>(&'a self,cx:Cx<'a>,wakes:Vec<Wake>)->JobFuture<'a>{ Box::pin(async move{self.run_attributed(cx,wakes).await.value}) }
-    fn run_attributed<'a>(&'a self,cx:Cx<'a>,_wakes:Vec<Wake>)->AttributedJobFuture<'a>{
+    fn run_attributed<'a>(&'a self,cx:Cx<'a>,wakes:Vec<Wake>)->AttributedJobFuture<'a>{
+        // Item 3: a run only orders woke (no schedule, button, key save or Merge among its wakes).
+        let events_only = !wakes.is_empty() && wakes.iter().all(|w| matches!(w, Wake::Event(EngineEvent::OrderRecorded { .. } | EngineEvent::SaleSettled { .. })));
         Box::pin(async move {
             let key_id = self.key_id;
             let _owner = match cx.db.run(move |c, _| c.query_row("SELECT user_id FROM api_keys WHERE id=?1", [key_id], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())).await {
@@ -314,17 +319,21 @@ impl<C: Connect> Job for LedgerSync<C> {
             let at = cx.clock.now();
             // Marked only under the captured version (#710 §6.4): a run whose key moved account is discarded before it marks.
             let captured = version.clone();
-            match cx.db.run(move |c, _| {
+            let narrow = match cx.db.run(move |c, _| {
                 let tx = crate::engine::model::immediate(c).map_err(|e| format!("{e:?}"))?;
-                if !crate::engine::model::key_is_current(&tx, &captured).map_err(|e| format!("{e:?}"))? { return Ok(false); }
+                if !crate::engine::model::key_is_current(&tx, &captured).map_err(|e| format!("{e:?}"))? { return Ok(None); }
                 // The account's reader as stored is settled first: an account whose reader no handoff ever recorded gets its
                 // generation row now, so the next handoff bumps it (rule N7).
                 crate::sync::settle_readers_of_key(&tx, key_id).map_err(|e| e.0)?;
-                if let Some(entry) = &entry { if !crate::sync::reader_holds(&tx, entry).map_err(|e| e.0)? { return Ok(false); } }
+                if let Some(entry) = &entry { if !crate::sync::reader_holds(&tx, entry).map_err(|e| e.0)? { return Ok(None); } }
+                // Item 3, decided before the mark: an order-woken run of a healthy key reads only the traded pairs; a failed or
+                // unfinished import is always retried wide.
+                let state = crate::jobs::state::read(&tx, LEDGER_SYNC, Some(&key))?;
+                let narrow = events_only && state.incomplete_since.is_none() && !state.failing();
                 crate::jobs::state::mark_incomplete(&tx, LEDGER_SYNC, Some(&key), at)?;
                 tx.commit().map_err(|e| e.to_string())?;
-                Ok(true)
-            }).await { Ok(true) => {}, Ok(false) => return Outcome::NothingNew, Err(e) => return Outcome::Failed(e) }
+                Ok(Some(narrow))
+            }).await { Ok(Some(narrow)) => narrow, Ok(None) => return Outcome::NothingNew, Err(e) => return Outcome::Failed(e) };
             use crate::venue::registry::{self, LedgerSync};
             let done = match venue_of(&cx.db, self.key_id).await {
                 Err(e) => Err(e),
@@ -332,7 +341,7 @@ impl<C: Connect> Job for LedgerSync<C> {
                     Some(LedgerSync::Binance) =>
                         crate::sync::binance_ledger::sync_captured(&cx.db, self.venues.binance_transport(&credentials, proxy.as_deref()),
                                                                    &self.venues.binance_base(&venue).unwrap_or_default(), self.key_id, &credentials, cx.clock,
-                                                                   self.venues.binance_pacing(), &version).await,
+                                                                   self.venues.binance_pacing(), &version, narrow).await,
                     Some(LedgerSync::Kucoin) =>
                         crate::sync::kucoin_ledger::sync(&cx.db, self.venues.kucoin_transport(&credentials, proxy.as_deref()), self.key_id, &credentials, cx.clock,
                                                          crate::sync::kucoin_ledger::THROTTLE_WAIT).await,
@@ -363,12 +372,20 @@ impl<C: Connect> Job for LedgerSync<C> {
                     Some(LedgerSync::Alpaca) | None => ledger::sync_captured(&cx.db, &self.venues.connect(&credentials), self.key_id, &credentials, cx.clock, self.limits, &version).await,
                 },
             };
+            let narrowed = matches!(&done, Ok(Ok(out)) if out.narrowed);
             let outcome = outcome(done, |out| out.complete);
             // #710: a complete import may enter or end its exchange's duplicate standing (identity::reconsider).
             if outcome == Outcome::Done {
                 let (key, at) = (self.key_id, cx.clock.now());
                 if let Err(e) = cx.db.run(move |c, _| crate::identity::reconsider_for_key(c, key, at).map_err(|e| e.to_string())).await {
                     crate::engine::log(&format!("[sync] standing of key {key} not reconsidered: {e}"));
+                }
+                // Item 3: a wide completion, recorded apart under the captured version, for Merge and 2.x order recovery.
+                if !narrowed {
+                    let scope = key.to_string();
+                    if let Err(SyncError(e)) = crate::sync::commit_for(&cx.db, &version, move |c| crate::jobs::state::record_success(c, LEDGER_SYNC_WIDE, Some(&scope), at).map_err(SyncError)).await {
+                        crate::engine::log(&format!("[sync] wide ledger sync of key {key} not recorded: {e}"));
+                    }
                 }
             }
             // S-7.7: an import that stopped at its page cap goes on as soon as the runner is free, as 2.x's one job reads the

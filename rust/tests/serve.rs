@@ -1460,6 +1460,14 @@ async fn a_real_browser_signs_in_and_sees_the_app_with_live_streams() -> Result<
                                      { "index_type": "category", "index_category_id": "layer-1", "num_coins": 3, "allocation_flattening": 0.0, "weight": 0.3344 }]));
     unbalanced.status = 2;
     let unbalanced = seed::insert_bot(c, &seeded, &unbalanced);
+    // D-LAZY-ORDERS-FEED: a bot with five pages of history (activity lines only: this install places no order), for FEED_BOT.
+    let mut quiet = seed::BotSpec::weekly(5.0, "2026-09-01 10:00:00");
+    quiet.status = 2;
+    let feed = seed::insert_bot(c, &seeded, &quiet);
+    for line in 0..45 {
+        c.execute("INSERT INTO bot_activity_logs (bot_id, event, level, message, details, created_at) VALUES (?1, 'started', 0, 'started', '{}', ?2)",
+                  (feed, format!("2026-09-0{} {:02}:00:00", 2 + line / 24, line % 24)))?;
+    }
     // Appended key by key ("0" is invalid, the separator waits for its digits), and a saved amount edited: a separator put
     // between its digits ("15" into "1.5") is a finished amount and saves, one added at its end ("12" into "12.5") waits.
     let (sell, quote) = ("bots_dca_multi_asset_sell_amount", "bots_dca_multi_asset_quote_amount");
@@ -1516,7 +1524,7 @@ async fn a_real_browser_signs_in_and_sees_the_app_with_live_streams() -> Result<
     let log = tempfile::tempfile()?;
     let mut check = Child(Command::new("bun").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../script/rust/browser_check.mjs"))
         .env("BASE_URL",format!("http://{address}")).env("EMAIL","o@example.com").env("PASSWORD","Correct-horse-9")
-        .env("BOT_ID",bot.to_string()).env("UNPORTED_VENUE",unported.to_string()).env("TYPING",typing.to_string()).env("INDEX_WIZARD",index_wizard.to_string()).env("GROUP_SHEET",json!({ "bot": grouped, "group": "top-coins", "unbalanced": unbalanced }).to_string()).stdout(log.try_clone()?).stderr(log.try_clone()?).spawn()?);
+        .env("BOT_ID",bot.to_string()).env("UNPORTED_VENUE",unported.to_string()).env("TYPING",typing.to_string()).env("INDEX_WIZARD",index_wizard.to_string()).env("GROUP_SHEET",json!({ "bot": grouped, "group": "top-coins", "unbalanced": unbalanced }).to_string()).env("FEED_BOT",json!({ "bot": feed, "pages": 5, "rows": 45 }).to_string()).stdout(log.try_clone()?).stderr(log.try_clone()?).spawn()?);
     let deadline = Instant::now() + Duration::from_secs(150);
     let status = loop {
         if let Some(status) = check.0.try_wait()? { break status; }
@@ -2344,6 +2352,56 @@ async fn no_text_from_the_database_is_markup_in_the_orders_feed() {
     assert_eq!(second.status, 200, "{next}: {}", second.body);
     assert_escaped("the rest", &second.body);
     assert!(escaped(&first.body) + escaped(&second.body) >= 14, "every row prints the text: {} and {}", escaped(&first.body), escaped(&second.body));
+}
+
+/// D-LAZY-ORDERS-FEED (Rust's own; 2.x loads eagerly): the bot page's `orders_pagination` frame and every next-page frame
+/// the feed writes wait until they are scrolled into view, so a long history is not read ten rows at a time on its own.
+/// Followed to its end, the chain of next-page frames reads each row once, ties between a transaction and an activity
+/// line at one instant (one of them across a page break) included, and stops.
+#[tokio::test(flavor = "current_thread")]
+async fn the_orders_feed_loads_lazily_and_its_cursor_chain_reads_every_row_once() {
+    let (_dir, opened, seeded, app, mut browser, [bot, _]) = two_plain_bots().await;
+    let c = &opened.primary;
+    let order = |at: &str| {
+        c.execute("INSERT INTO transactions (bot_id, exchange_id, status, external_status, side, transaction_type, base, quote, base_asset_id, quote_asset_id, price, amount, amount_exec, \
+                   quote_amount, quote_amount_exec, bot_interval, bot_quote_amount, error_messages, created_at, updated_at) \
+                   VALUES (?1, ?2, 0, 2, 0, 'REGULAR', 'BTC', 'USD', ?3, ?4, '100', '0.6', '0.6', '60', '60', 'week', 60, '[]', ?5, ?5)", (bot, seeded.exchange_id, seeded.btc, seeded.quote, at)).unwrap();
+    };
+    // Newest first: one lone order, then twelve instants each holding an activity line and an order (25 items), so the
+    // first page breaks between the tenth item (an activity line) and the order of its own instant.
+    order("2026-09-08 12:00:00");
+    for hour in 0..12 {
+        let at = format!("2026-09-07 {:02}:00:00", 11 - hour);
+        c.execute("INSERT INTO bot_activity_logs (bot_id, event, level, message, details, created_at) VALUES (?1, 'started', 0, 'started', '{}', ?2)", (bot, &at)).unwrap();
+        order(&at);
+    }
+    let src = |body: &str| -> Option<String> {
+        let frame = body.split("<turbo-frame id=\"orders_pagination\"").nth(1)?.split('>').next()?.to_string();
+        assert!(frame.contains(" loading=\"lazy\""), "the next-page frame waits to be seen: {frame}");
+        Some(frame.split("src=\"").nth(1)?.split('"').next()?.replace("&amp;", "&"))
+    };
+    let page = browser.get(&app, &format!("/bots/{bot}")).await;
+    assert_eq!(page.status, 200);
+    let mut next = src(&page.body).expect("the bot page carries the feed's frame");
+    let rows = regex::Regex::new(r#"<tr[^>]* id="((?:timeline_)?transaction_\d+|bot_activity_log_\d+)""#).unwrap();
+    let (mut seen, mut cursors, mut requests) = (Vec::<String>::new(), vec![next.clone()], 0);
+    loop {
+        let feed = browser.send(&app, "GET", &next, None, web::Csrf::None, &[("turbo-frame", "orders_pagination")]).await;
+        requests += 1;
+        assert_eq!(feed.status, 200, "{next}: {}", feed.body);
+        for row in rows.captures_iter(&feed.body) {
+            assert!(!seen.contains(&row[1].to_string()), "{} read twice (at {next})", &row[1]);
+            seen.push(row[1].to_string());
+        }
+        let Some(after) = src(&feed.body) else { break };
+        assert!(!cursors.contains(&after), "the cursor {after} came back");
+        cursors.push(after.clone());
+        next = after;
+        assert!(requests < 10, "the chain does not end: {cursors:?}");
+    }
+    assert_eq!(requests, 3, "{cursors:?}");
+    let items: std::collections::BTreeSet<_> = seen.iter().map(|id| id.trim_start_matches("timeline_")).collect();
+    assert_eq!(items.len(), 25, "every order and activity line once: {seen:?}");
 }
 
 /// A number in a row that this build does not read refuses the pages that would print or add it

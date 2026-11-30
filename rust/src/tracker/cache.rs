@@ -141,7 +141,9 @@ impl Fingerprint {
 }
 /// Every scope of a warm entry, with the publication it came from.
 #[derive(Clone, Debug)]
-pub enum Published { Cold, Failed(&'static str), Warm { whole:Box<Summary>, venues:Vec<(i64,Summary)>, from:Fingerprint } }
+/// `Updating` (only from `read_page`): a publication that passes every check but that its rows or prices moved or an import
+/// is under way; no figure is read from it.
+pub enum Published { Cold, Failed(&'static str), Warm { whole:Box<Summary>, venues:Vec<(i64,Summary)>, from:Fingerprint }, Updating }
 impl Published {
     /// The scope a page reads: the whole portfolio, or one account's (empty when it has none).
     pub fn scoped(self,scope:&super::Scope)->State {
@@ -150,7 +152,7 @@ impl Published {
     /// `scoped` by account id (None: the whole portfolio).
     pub fn account(self,account:Option<i64>)->State {
         match self {
-            Published::Cold=>State::Cold,
+            Published::Cold|Published::Updating=>State::Cold,
             Published::Failed(m)=>State::Failed(m),
             Published::Warm{whole,venues,..}=>State::Warm(match account {
                 None=>whole,
@@ -174,25 +176,39 @@ pub fn read(c:&Connection,owner:i64,account:Option<i64>,now:DateTime<Utc>)->Resu
 /// The entry stored under `key`, parsed, when it is one the current inputs made: schema, owner, expiry, `version()`, producers
 /// and `ledger_is_current` all hold. None is Cold. The ledger entry and the bot sales row are both read through it.
 fn validated(c:&Connection,key:&str,schema:u64,owner:i64,now:DateTime<Utc>,limit:usize)->Result<Option<Value>,FiguresError> {
-    let Some(raw)=app_config::get_plain(c,key).map_err(FiguresError::Data)? else {return Ok(None)};
-    if raw.len()>limit {crate::engine::log(&format!("[tracker] cache cold: {key} exceeds {limit}-byte limit"));return Ok(None)}
-    let Ok(v)=serde_json::from_str::<Value>(&raw) else {return Ok(None)};
-    if v["schema"].as_u64()!=Some(schema) || v["owner"].as_i64()!=Some(owner) {return Ok(None)}
-    let Some(expires)=v["expires"].as_str().and_then(|s|s.parse::<DateTime<Utc>>().ok()) else {return Ok(None)};
-    if now>=expires {return Ok(None)}
+    Ok(match checked(c,key,schema,owner,now,limit)? { Checked::Valid(v)=>Some(v), _=>None })
+}
+/// `validated`, telling an entry that is only being updated apart: every check holds but the history or prices moved
+/// and/or a reading key's import is under way (`sync::cache::Ledger::Importing`).
+enum Checked { Valid(Value), Updating(Value), Cold }
+fn checked(c:&Connection,key:&str,schema:u64,owner:i64,now:DateTime<Utc>,limit:usize)->Result<Checked,FiguresError> {
+    let Some(raw)=app_config::get_plain(c,key).map_err(FiguresError::Data)? else {return Ok(Checked::Cold)};
+    if raw.len()>limit {crate::engine::log(&format!("[tracker] cache cold: {key} exceeds {limit}-byte limit"));return Ok(Checked::Cold)}
+    let Ok(v)=serde_json::from_str::<Value>(&raw) else {return Ok(Checked::Cold)};
+    if v["schema"].as_u64()!=Some(schema) || v["owner"].as_i64()!=Some(owner) {return Ok(Checked::Cold)}
+    let Some(expires)=v["expires"].as_str().and_then(|s|s.parse::<DateTime<Utc>>().ok()) else {return Ok(Checked::Cold)};
+    if now>=expires {return Ok(Checked::Cold)}
     let current=version(c,owner)?;
-    if v["history"].as_str()!=Some(current.history.as_str()) || v["prices"].as_i64()!=Some(current.prices) {return Ok(None)}
-    if !crate::engine::model::stamp_set_current_for(&v["producers"],&current.producers) {return Ok(None)}
+    let moved=v["history"].as_str()!=Some(current.history.as_str()) || v["prices"].as_i64()!=Some(current.prices);
+    if !crate::engine::model::stamp_set_current_for(&v["producers"],&current.producers) {return Ok(Checked::Cold)}
     let origin=crate::sync::cache::capture_read(c,owner,&crate::tracker::Scope::All).map_err(|_|FiguresError::Data("ledger cache provenance unavailable".into()))?;
-    if !origin.ledger_is_current(c).map_err(|_|FiguresError::Data("ledger cache producer unavailable".into()))? {return Ok(None)}
-    Ok(Some(v))
+    use crate::sync::cache::Ledger;
+    Ok(match (origin.ledger_state(c).map_err(|_|FiguresError::Data("ledger cache producer unavailable".into()))?,moved) {
+        (Ledger::Stale,_)=>Checked::Cold,
+        (Ledger::Current,false)=>Checked::Valid(v),
+        _=>Checked::Updating(v),
+    })
 }
 /// `read` before the scope is picked: one parse, every scope, and the publication's fingerprint.
-pub fn read_published(c:&Connection,owner:i64,now:DateTime<Utc>)->Result<Published,FiguresError> {
-    if c.is_autocommit(){let tx=c.unchecked_transaction()?;let out=read_published(&tx,owner,now)?;tx.commit()?;return Ok(out)}
-    let Some(v)=validated(c,&key(owner),SCHEMA,owner,now,MAX_PAYLOAD)? else {return Ok(Published::Cold)};
+pub fn read_published(c:&Connection,owner:i64,now:DateTime<Utc>)->Result<Published,FiguresError> { published(c,owner,now,false) }
+/// `read_published` for the tracker page alone: an entry that is only being updated (`checked`) and would read Warm reads
+/// `Published::Updating`, which the page answers with the figures it last showed. Every other reader stays strict.
+pub fn read_page(c:&Connection,owner:i64,now:DateTime<Utc>)->Result<Published,FiguresError> { published(c,owner,now,true) }
+fn published(c:&Connection,owner:i64,now:DateTime<Utc>,page:bool)->Result<Published,FiguresError> {
+    if c.is_autocommit(){let tx=c.unchecked_transaction()?;let out=published(&tx,owner,now,page)?;tx.commit()?;return Ok(out)}
+    let (v,updating)=match checked(c,&key(owner),SCHEMA,owner,now,MAX_PAYLOAD)? { Checked::Valid(v)=>(v,false), Checked::Updating(v) if page=>(v,true), _=>return Ok(Published::Cold) };
     if !v.as_object().is_some_and(|o|o.contains_key("whole") && o.contains_key("venues")) {return Ok(Published::Cold)}
-    if v["whole"].is_null() && v["venues"].is_null() {return Ok(Published::Failed(UNAVAILABLE))}
+    if v["whole"].is_null() && v["venues"].is_null() {return Ok(if updating {Published::Cold} else {Published::Failed(UNAVAILABLE)})}
     type Scopes=(Summary,Vec<(i64,Summary)>);
     let decoded=(||->Result<Scopes,FiguresError>{
         let whole=decode(&v["whole"])?;
@@ -205,6 +221,7 @@ pub fn read_published(c:&Connection,owner:i64,now:DateTime<Utc>)->Result<Publish
         Ok((whole,venues))
     })();
     match decoded {
+        Ok(_) if updating=>Ok(Published::Updating),
         Ok((whole,venues))=>Ok(Published::Warm{whole:Box::new(whole),venues,from:Fingerprint::of(&v)}),
         Err(_)=>Ok(Published::Cold),
     }

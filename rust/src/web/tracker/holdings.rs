@@ -66,6 +66,10 @@ pub fn synced_label(ctx:&Ctx,synced:Option<chrono::DateTime<chrono::Utc>>,stale:
     let text=i18n::t(ctx.locale,"tracker.synced_ago",&[("ago",Arg::Text(&ago))]);
     format!("        <span class=\"label tracker-sync {}\">\n          <i class=\"tracker-sync__dot\"></i>{text}\n        </span>\n",if stale{"tracker-sync--stale"}else{""})
 }
+/// Beside the sync label while the page re-shows its last figures (the ledger is updating): the amber stale label.
+pub fn updating_label(ctx:&Ctx)->String{
+    format!("        <span class=\"label tracker-sync tracker-sync--stale\">\n          <i class=\"tracker-sync__dot\"></i>{}\n        </span>\n",ctx.t("tracker.updating"))
+}
 pub fn prepare(c:&Connection,ctx:&Ctx,owner:i64,fx:&super::fx::Prepared)->Result<Presentation,WebError>{
     let scope=super::scope::read(c,ctx,owner)?.map_err(|_|invalid())?;
     let settings:Option<String>=c.query_row("SELECT tracker_settings FROM users WHERE id=?1",[owner],|r|r.get(0))?;

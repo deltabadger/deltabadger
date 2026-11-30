@@ -294,7 +294,9 @@ fn judged(c: &Connection, o: &Obligation, now: DateTime<Utc>, linked: &mut Linke
     let readable = match reading_key(c, &account)? {
         Some(key) => {
             let state = crate::jobs::state::read(c, crate::sync::jobs::LEDGER_SYNC, Some(&key.to_string())).map_err(EngineError::Data)?;
-            state.incomplete_since.is_none() && state.last_success_at.is_some_and(|t| t >= search_to + Duration::seconds(SETTLE))
+            // Item 3: only a wide sync read every pair the window's trade may be on (an order-woken one reads the traded pairs).
+            let wide = crate::jobs::state::read(c, crate::sync::jobs::LEDGER_SYNC_WIDE, Some(&key.to_string())).map_err(EngineError::Data)?;
+            state.incomplete_since.is_none() && wide.last_success_at.is_some_and(|t| t >= search_to + Duration::seconds(SETTLE))
         }
         None => false,
     };
