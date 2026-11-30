@@ -31,7 +31,7 @@
 
     <div class="flash-stack" data-controller="flash-stack">
       <div id="flash" data-turbo-permanent>
-        {{ flash|safe }}
+        {{ flash|safe }}{{ shell.sync_status|safe }}
         {% if shell.syncing %}{{ v.stream_from("settings_sync")|safe }}
 <div id="flash-syncing" class="salert salert--syncing" role="alert">
   {{ v.t("setup.syncing_message")|safe }}

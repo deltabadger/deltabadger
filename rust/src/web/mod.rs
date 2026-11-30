@@ -45,6 +45,7 @@ pub mod setup;
 pub mod password;
 pub mod registration;
 pub mod shell;
+pub mod sync_status;
 pub mod timezone;
 pub mod tooltip;
 pub mod tracker;
@@ -554,7 +555,8 @@ impl App {
         if let Some(observer)=observer.as_mut(){observer(producer);}Ok(())
     }
 
-    pub fn attach_jobs(&self,wakers:crate::jobs::Wakers)->Result<(),WebError>{if let Some(wake)=self.engine.get(){wakers.attach_engine(wake.clone());}self.settings_jobs.set(wakers).map_err(|_|WebError::Config("job scheduler already attached".into()))}
+    pub fn attach_jobs(&self,wakers:crate::jobs::Wakers)->Result<(),WebError>{if let Some(wake)=self.engine.get(){wakers.attach_engine(wake.clone());}
+        self.settings_jobs.set(wakers).map_err(|_|WebError::Config("job scheduler already attached".into()))}
     pub fn job_wakers(&self)->Result<crate::jobs::Wakers,WebError>{self.settings_jobs.get().cloned().ok_or_else(||WebError::Config("job scheduler unavailable".into()))}
     pub fn now(&self) -> DateTime<Utc> { self.clock.now() }
 

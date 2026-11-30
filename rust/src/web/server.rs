@@ -134,6 +134,8 @@ impl AsyncWrite for Counted {
 ///
 /// Every request carries its peer's address (`ConnectInfo`), which the rate limiter keys on.
 pub async fn serve_on(listener: TcpListener, app: App, limits: Limits) -> Result<(), WebError> {
+    // The import toast follows the runner (web::sync_status), with the app as served.
+    if let Ok(wakers) = app.job_wakers() { let watched = app.clone(); wakers.on_change(move |job, scope| super::sync_status::watch(&watched, job, scope)); }
     let router = router_with(app, limits.body_read_timeout);
     let places = Arc::new(Semaphore::new(limits.max_connections));
     // Dropped with this future (`supervisor::serve` drops it when the engine returns): every open connection then

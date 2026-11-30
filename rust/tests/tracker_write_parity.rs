@@ -139,10 +139,8 @@ fn rust_effects(c: &Connection, name: &str, key_before: Option<String>) {
         assert_eq!(count("SELECT count(*) FROM exchange_account_imports"), 1, "{name}: the export's account is recorded");
     }
     assert_eq!(count("SELECT count(*) FROM import_rows"), 0, "{name}");
-    // D-SYNC-DONE-TOAST: only a sync records what its toast waits on (sync_alpaca's, its one key).
-    let toasts = count("SELECT count(*) FROM app_configs WHERE key LIKE 'rust\\_sync\\_toast.%' ESCAPE '\\'");
-    if name == "sync_alpaca" { assert_eq!(toasts, 1, "{name}"); }
-    if !name.starts_with("sync_") { assert_eq!(toasts, 0, "{name}"); }
+    // D-SYNC-STATUS-STREAM: the import toast stores nothing (web::sync_status derives it).
+    assert_eq!(count("SELECT count(*) FROM app_configs WHERE key LIKE 'rust\\_sync\\_toast.%' ESCAPE '\\'"), 0, "{name}");
 }
 
 /// A12-1: the tracker's tax report create (`tax_*`) and download (`download_*`) against 2.x's answers, rows, enqueued
@@ -356,13 +354,22 @@ async fn compare_one(root: &str, name: &str, identity_key: bool) {
             assert_eq!(tax_files(&dir.path().join("tmp")), tax_files(&source.join("tmp_before")), "{name}: no file moved");
             continue;
         }
+        // D-SYNC-STATUS-STREAM (Jan, 11-29): the sync button answers 204, and the import toast comes on the owner's
+        // `sync_status` stream (web::sync_status) to every page of theirs, this one included; 2.x appended it here.
+        let moved = name == "sync_alpaca" || name == "sync_read_only";
+        if moved {
+            assert_eq!(expected["status"], 200, "{name}");
+            assert!(expected["body"].as_str().unwrap().contains("id=\"sync-progress\""), "{name}: 2.x's toast");
+            assert_eq!((answer.status, answer.body.as_str()), (204, ""), "{name}: no toast in the answer");
+            assert!(wakes.iter().any(|(job, _)| job == "ledger_sync"), "{name}: the import is asked for: {wakes:?}");
+        }
         // D-TRACKER-SETTINGS-422: a settings save the user validation refuses answers 422, as fund_classifications does;
         // 2.x ignores update's false return and answers 200.
         let status = if name.starts_with("settings_validation_") && name != "settings_validation_valid_context" {
             assert_eq!(expected["status"], 200, "{name}: 2.x now refuses the save: drop D-TRACKER-SETTINGS-422"); 422
         } else { expected["status"].as_u64().unwrap() };
-        assert_eq!(u64::from(answer.status),status,"{name}");
-        if expected.get("exception").is_none() { {
+        if !moved { assert_eq!(u64::from(answer.status),status,"{name}"); }
+        if moved {} else if expected.get("exception").is_none() { {
             for path in common::html::masked_values(&answer.body).assets {
                 assert!(deltabadger::web::assets::find(&path).is_some(),"missing embedded asset {path}");
             }
@@ -387,6 +394,8 @@ async fn compare_one(root: &str, name: &str, identity_key: bool) {
             for header in ["x-frame-options","x-xss-protection","x-content-type-options","x-permitted-cross-domain-policies","referrer-policy"] { assert_eq!(answer.header(header),None); }
         }
         for header in ["content-type","cache-control","x-frame-options","x-xss-protection","x-content-type-options","x-permitted-cross-domain-policies","referrer-policy"] {
+            // A 204 carries no body, so no content type (D-SYNC-STATUS-STREAM).
+            if moved && header == "content-type" { continue; }
             if expected.get("exception").is_none() { assert_eq!(answer.header(header),expected["headers"][header].as_str(),"{name}: {header}"); }
         }
         if name.starts_with("export_") || name.starts_with("download_") { assert_eq!(answer.header("content-disposition"),expected["headers"]["content-disposition"].as_str(),"{name}: disposition"); }

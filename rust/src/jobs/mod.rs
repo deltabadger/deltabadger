@@ -120,12 +120,8 @@ impl Db {
         self.settled().await;
         // A tax report past its deadline ends `failed`, its owner read from its row (PLAN-A12 r1 #1).
         if name == crate::tax::job::JOB { crate::tax::job::deadline(self).await; return; }
-        // Retry a failed preliminary lookup only after all outstanding work has ended.
-        // A captured owner survives deletion of that key by the completed database unit.
-        let owner = match captured { Some(owner) => Some(owner), None => self.completion_owner(name, scope).await };
-        let Some(owner) = owner else { return; };
-        if let Err(e) = self.run(move |c, _| crate::sync::jobs::progress::clear(c, owner)).await { log(&format!("[tracker] import progress of user {owner} not cleared: {e}")); }
-        self.notifications.sync_done(owner);
+        // An import's toast follows the runner (web::sync_status): nothing else to end here.
+        let _ = (captured, scope);
     }
 
     pub fn longest_write_hold(&self) -> Duration { Duration::from_micros(self.longest_hold_us.load(std::sync::atomic::Ordering::Relaxed)) }
@@ -240,7 +236,12 @@ pub struct Wakers(Arc<Shared>);
 type Pending = (String, Option<String>, Wake);
 
 #[derive(Default)]
-struct Shared { pending: Mutex<Vec<Pending>>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>> }
+struct Shared { pending: Mutex<Vec<Pending>>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>>, watch: std::sync::OnceLock<Watch> }
+
+/// Told the name and scope of a watched job (`WATCHED`) whose wake was queued, or whose slot started, ended or was woken.
+type Watch = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
+/// The jobs a page's import toast follows (web::sync_status): a ledger import and the tracker walk after it.
+const WATCHED: [&str; 2] = ["ledger_sync", "tracker_ledger"];
 
 /// A slot as the scheduler last published it (A25's admin page): read-only, a copy.
 #[derive(Clone, Debug, PartialEq)]
@@ -269,6 +270,15 @@ impl Wakers {
     pub fn wake(&self, job: &str, scope: Option<&str>, key: Option<i64>) {
         self.0.pending.lock().unwrap_or_else(PoisonError::into_inner).push((job.to_string(), scope.map(String::from), Wake::Manual(key)));
         self.0.notify.notify_one(); // a permit is kept while the runner is busy: no wake is lost
+        self.watched(job, scope);
+    }
+
+    /// The import toast's hook (web::sync_status): set once, by the web.
+    pub fn on_change(&self, watch: impl Fn(&str, Option<&str>) + Send + Sync + 'static) { let _ = self.0.watch.set(Arc::new(watch)); }
+    /// Whether the import toast's hook is set (a served app).
+    pub fn watching(&self) -> bool { self.0.watch.get().is_some() }
+    fn watched(&self, job: &str, scope: Option<&str>) {
+        if let Some(watch) = self.0.watch.get().filter(|_| WATCHED.contains(&job)) { watch(job, scope); }
     }
 
     /// The wakes not yet delivered, by job name and scope (for tests: what a request asked the runner to do).
@@ -455,8 +465,13 @@ impl Scheduler {
         let listed = self.slots.iter().enumerate().map(|(i, s)| Listed {
             name: s.spec.name, scope: s.spec.scope.clone(), schedule: s.spec.schedule, scheduled: s.scheduled, retry_at: s.retry_at,
             woken: s.pending_since.is_some(), running: running == Some(i), manual: s.job.manual(),
-        }).collect();
-        *self.wakers.0.listing.lock().unwrap_or_else(PoisonError::into_inner) = listed;
+        }).collect::<Vec<_>>();
+        let before = std::mem::replace(&mut *self.wakers.0.listing.lock().unwrap_or_else(PoisonError::into_inner), listed.clone());
+        // A watched slot that started, ended or was woken: told after the listing says so (and after the run's state is recorded).
+        for l in listed.iter().filter(|l| WATCHED.contains(&l.name)) {
+            let was = before.iter().find(|b| b.name == l.name && b.scope == l.scope).map(|b| (b.running, b.woken));
+            if was != Some((l.running, l.woken)) { self.wakers.watched(l.name, l.scope.as_deref()); }
+        }
     }
 
     fn route(&mut self, e: &EngineEvent, now: DateTime<Utc>) {

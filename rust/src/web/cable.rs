@@ -539,6 +539,11 @@ async fn command(app: &App, user_id: i64, socket: &mut WebSocket, subscriptions:
                     None => send(socket, refused).await,
                     Some(own_bot) => {
                         mailbox.listen(&stream);
+                        // The import toast's state now, ordered with every change sent on it (web::sync_status).
+                        if stream == super::sync_status::stream(user_id) {
+                            let on: Arc<str> = stream.as_str().into();
+                            super::sync_status::subscribed(app, user_id, |html| mailbox.post(&on, &Arc::<str>::from(html))).await;
+                        }
                         if own_bot || stream == format!("user_{user_id}:bot_updates") {
                             // A page that subscribes again, after its connection dropped a publication, ends with the
                             // current figures.

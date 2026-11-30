@@ -144,6 +144,7 @@ fn walk(node: ego_tree::NodeRef<'_, Node>, depth: usize, lines: &mut Vec<String>
 /// either side, it also takes out this build's `flash-stack` controller.
 #[allow(dead_code)]
 pub fn flash_toasts_as_rust(v2: &str) -> String {
+    let v2 = &sync_status_as_v2(v2);
     let close = regex::Regex::new(r#"(?s)\n([ ]*)<button[^>]*class="modal__close" data-action="removals#remove">.*?</button>\s*"#).unwrap();
     let loader = regex::Regex::new(r#"\n([ ]*)<div class="loader--syncing"></div>\s*"#).unwrap();
     let v2 = v2.replace(" data-controller=\"removals\" role=\"alert\"", " role=\"alert\"").replace("class=\"flash-stack\" data-controller=\"flash-stack\"", "class=\"flash-stack\"");
@@ -154,10 +155,19 @@ pub fn flash_toasts_as_rust(v2: &str) -> String {
 }
 
 pub fn normalize(body: &str) -> Vec<String> {
-    let body = login_icon_as_v2(body);
+    let body = sync_status_as_v2(body);
+    let body = login_icon_as_v2(&body);
     let mut lines = Vec::new();
     walk(Html::parse_document(&body).tree.root(), 0, &mut lines);
     lines
+}
+
+/// Named divergence D-SYNC-STATUS-STREAM (Jan, 11-29): every signed-in page follows the import toast's stream
+/// (`user_<id>:sync_status`, web::sync_status), which 2.x has not; taken out, so the rest of the page is still compared.
+#[allow(dead_code)]
+pub fn sync_status_as_v2(body: &str) -> String {
+    let source = regex::Regex::new(r#"<turbo-cable-stream-source channel="Turbo::StreamsChannel" signed-stream-name="([^"]*)"></turbo-cable-stream-source>"#).unwrap();
+    source.replace_all(body, |c: &regex::Captures| if signed_name(&c[1]).ends_with(":sync_status]") { String::new() } else { c[0].to_string() }).into_owned()
 }
 
 /// Named divergence D-LOGIN-APP-ICON: the login page (and every other sign-in, sign-up, password, confirmation, two-factor

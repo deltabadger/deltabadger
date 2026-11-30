@@ -1097,7 +1097,7 @@ pub(crate) fn remove<T>(c: &Connection, inner: &App, user: i64, id: i64, expecte
   if let Err(refusal)=eligibility::guard(&tx,&inner.cipher,None){return Ok(Some(Err(refusal.reason())));}
   // #710: the account's reading key now reads its balances again, so its duplicate standing may re-enter on them.
   let reader=match crate::identity::AccountRow::of(&tx,&account)? {Some(a)=>crate::sync::cache::reading_key(&tx,&a)?,None=>None};
-  let out=then(&tx)?;tx.commit()?;crate::venue::ibkr::forget(id);inner.wake_engine();
+  let out=then(&tx)?;tx.commit()?;crate::venue::ibkr::forget(id);inner.wake_engine();crate::web::sync_status::soon(inner,user);
   if let (Some(k),Ok(jobs))=(reader,inner.job_wakers()){for job in [crate::sync::jobs::BALANCE_SYNC,crate::sync::jobs::LEDGER_SYNC] {jobs.wake(job,Some(&k.to_string()),None);}}
   Ok(Some(Ok(out)))
 }
