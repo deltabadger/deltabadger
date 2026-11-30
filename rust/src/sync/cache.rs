@@ -103,7 +103,32 @@ pub fn stopped(c: &Connection, user: i64) -> Result<Vec<Stopped>, EngineError> {
     for account in accounts(c, user, &Scope::All, false, true)? {
         let Some(id) = reading_key(c, &account)? else { continue };
         let s = state::read(c, "ledger_sync", Some(&id.to_string())).map_err(EngineError::Data)?;
-        if let Some(since) = s.incomplete_since.filter(|since| s.failing() && s.last_error_at.is_some_and(|e| e >= *since && s.last_run_at.is_none_or(|run| e >= run))) { out.push(Stopped { account, since }); }
+        if let Some(since) = halted(&s) { out.push(Stopped { account, since }); }
+    }
+    Ok(out)
+}
+
+/// When a reader's import went incomplete, if its latest run failed since then (`stopped`).
+fn halted(s: &state::JobState) -> Option<DateTime<Utc>> {
+    s.incomplete_since.filter(|since| s.failing() && s.last_error_at.is_some_and(|e| e >= *since && s.last_run_at.is_none_or(|run| e >= run)))
+}
+
+/// The user's accounts whose history import is under way, for the import toast (web::sync_status): its reader's ledger
+/// run is incomplete and not stopped, or the runner holds, has woken or is asked for it (`busy(job, scope)`); or it
+/// imported since the last tracker walk and that walk is still to come (the page shows the numbers only after it).
+pub fn importing(c: &Connection, user: i64, busy: &dyn Fn(&str, &str) -> bool) -> Result<Vec<AccountRow>, EngineError> {
+    let owner = user.to_string();
+    let walk = state::read(c, "tracker_ledger", Some(&owner)).map_err(EngineError::Data)?;
+    // A failed walk that runs again still owes the numbers: only a walk that succeeded since showed them.
+    let (walked, walking) = (walk.last_success_at, busy("tracker_ledger", &owner));
+    let mut out = vec![];
+    for account in accounts(c, user, &Scope::All, false, true)? {
+        let Some(id) = reading_key(c, &account)? else { continue };
+        let key = id.to_string();
+        let s = state::read(c, "ledger_sync", Some(&key)).map_err(EngineError::Data)?;
+        let running = s.incomplete_since.is_some() && halted(&s).is_none();
+        let landed = walking && s.last_success_at.is_some_and(|t| walked.is_none_or(|w| t > w));
+        if running || busy("ledger_sync", &key) || landed { out.push(account); }
     }
     Ok(out)
 }

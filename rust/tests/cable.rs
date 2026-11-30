@@ -814,17 +814,34 @@ async fn completion_notifications_reach_only_the_owners_cable_stream() {
         command(socket, "subscribe", &identifier(&app, stream)).await;
         assert_eq!(next_event(socket).await["type"], "confirm_subscription");
     }
-    app.job_notifications().sync_done(OWNER);
+    app.job_notifications().imported(OWNER);
     app.job_notifications().ledger_done(OWNER);
     app.hub.broadcast("user_1:sync", "end");
     app.hub.broadcast("user_2:sync", "foreign-end");
     let fixture: Value = serde_json::from_str(include_str!("fixtures/tracker_completion.json")).unwrap();
-    assert_eq!(next_event(&mut owner).await["message"], fixture["records"]["sync_1_success"][0][1]);
+    // The import toast is web::sync_status's (its own stream): the tracker's stream carries only its refreshes.
+    assert_eq!(next_event(&mut owner).await["message"], fixture["records"]["ledger_1"][0][1]);
     assert_eq!(next_event(&mut owner).await["message"], fixture["records"]["ledger_1"][0][1]);
     assert_eq!(next_event(&mut owner).await["message"], "end", "exactly one of each");
     assert_eq!(next_event(&mut second).await["message"], "foreign-end");
     owner.close(None).await.unwrap();
     second.close(None).await.unwrap();
+}
+
+/// The import toast (web::sync_status): a page that subscribes to its owner's stream is sent the state then (nothing under
+/// way: its toast, if a page still shows one, goes); another user's stream is refused.
+#[tokio::test(flavor = "current_thread")]
+async fn a_page_following_the_import_toast_gets_its_state_on_subscribing() {
+    let (_dir, app, address) = served().await;
+    let (mut owner, _) = open(address, "http://localhost:3000").await.unwrap();
+    next(&mut owner).await;
+    command(&mut owner, "subscribe", &identifier(&app, "user_1:sync_status")).await;
+    let events = [next_event(&mut owner).await, next_event(&mut owner).await];
+    assert!(events.iter().any(|e| e["type"] == "confirm_subscription"), "{events:?}");
+    assert!(events.iter().any(|e| e["message"] == r#"<turbo-stream action="remove" target="sync-progress"></turbo-stream>"#), "{events:?}");
+    command(&mut owner, "subscribe", &identifier(&app, "user_2:sync_status")).await;
+    assert_eq!(next_event(&mut owner).await["type"], "reject_subscription");
+    owner.close(None).await.unwrap();
 }
 
 /// A page shown again posts /broadcasts/wake_dispatcher under its own locale; the working bots' status bars it brings

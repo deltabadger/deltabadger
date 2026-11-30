@@ -35,14 +35,19 @@ async fn sync_renders_the_real_progress_fragment() {
     c.execute("UPDATE users SET confirmed_at=created_at,setup_completed=1",[]).unwrap();
     let hash: String = c.query_row("SELECT encrypted_password FROM users WHERE id=?1",[s.user_id],|r|r.get(0)).unwrap();
     let app = web::app(dir.path(),web::SECRET,TestClock::at("2026-09-10T12:00:30.123456Z"));
+    let wakers = deltabadger::jobs::Wakers::default();
+    app.attach_jobs(wakers.clone()).unwrap();
     let mut b = browser(&app,s.user_id,&hash);
     let response = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
-    assert_eq!(response.status,200);
-    assert_eq!(response.header("content-type"),Some("text/vnd.turbo-stream.html; charset=utf-8"));
-    assert!(response.body.starts_with("<turbo-stream action=\"append\" target=\"flash\"><template>"));
-    assert!(response.body.contains("id=\"sync-progress\""));
-    assert!(response.body.contains("Alpaca"));
-    assert!(!response.body.contains("test-key"));
+    // D-SYNC-STATUS-STREAM: no toast in the answer; the owner's sync_status stream shows it (web::sync_status), naming the
+    // account whose import was just asked for.
+    assert_eq!((response.status, response.body.as_str()),(204, ""));
+    let pending = wakers.pending();
+    let busy = |job: &str, scope: &str| pending.iter().any(|(j, sc)| j == job && sc.as_deref() == Some(scope));
+    let accounts = deltabadger::sync::cache::importing(&c, s.user_id, &busy).unwrap();
+    assert_eq!(accounts.len(), 1);
+    let toast = deltabadger::web::sync_status::message("en", &["Alpaca".into()], false);
+    assert!(toast.contains("id=\"sync-progress\"") && toast.contains("Alpaca") && !toast.contains("test-key"));
 }
 
 /// Plan Kraken sync K2: a reading Kraken key's tracker sync is announced and wakes its ledger and balance jobs.
@@ -64,11 +69,14 @@ async fn sync_wakes_both_jobs_of_a_reading_kraken_key() {
     ];
     let scheduler = jobs::Scheduler::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(),app.cipher.clone(),probes,None);
     app.attach_jobs(scheduler.wakers()).unwrap();
+    // D-SYNC-STATUS-STREAM: what the runner reports to the import toast (web::sync_status).
+    let reports = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let into = reports.clone();
+    scheduler.wakers().on_change(move |job, scope| into.lock().unwrap().push((job.to_string(), scope.map(str::to_string))));
     let (stop,stopped) = tokio::sync::watch::channel(false);
     let requests = async {
         let response = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
-        assert_eq!(response.status,200);
-        assert!(response.body.contains("id=\"sync-progress\"") && response.body.contains("Kraken"));
+        assert_eq!(response.status,204);
         let mut jobs = vec![];
         for _ in 0..2 { jobs.push(tokio::time::timeout(std::time::Duration::from_secs(2),heard.recv()).await.unwrap().unwrap()); }
         jobs.sort();
@@ -77,6 +85,11 @@ async fn sync_wakes_both_jobs_of_a_reading_kraken_key() {
     };
     let ((),run) = tokio::join!(requests,scheduler.run(stopped,clock.as_ref()));
     run.unwrap();
+    // The wake, the slot woken or started, and its end: the toast follows each; balance syncs are not reported.
+    let reports = reports.lock().unwrap();
+    let ledger = reports.iter().filter(|(job, scope)| job == "ledger_sync" && scope.as_deref() == Some(&key.to_string())).count();
+    assert!(ledger >= 3, "{reports:?}");
+    assert!(!reports.iter().any(|(job, _)| job == "balance_sync"), "{reports:?}");
 }
 
 // Exercise the real attributed jobs through a local, empty-account protocol adapter.
@@ -144,7 +157,7 @@ async fn sync_selects_owned_reading_keys_and_wakes_both_jobs_only_after_guard_an
         assert_eq!(b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await.status,422);
         assert!(tokio::time::timeout(std::time::Duration::from_millis(40),heard.recv()).await.is_err());
         c.execute("DELETE FROM bots",[]).unwrap();
-        assert_eq!(b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await.status,200);
+        assert_eq!(b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await.status,204);
         let mut jobs = vec![];
         for _ in 0..2 { jobs.push(tokio::time::timeout(std::time::Duration::from_secs(2),heard.recv()).await.unwrap().unwrap()); }
         jobs.sort();
@@ -172,7 +185,6 @@ fn gate(key: i64) -> (Gate, std::sync::Arc<std::sync::atomic::AtomicUsize>, std:
 fn balance(key: i64, heard: &tokio::sync::mpsc::UnboundedSender<(&'static str,i64)>) -> Box<dyn Job> {
     Box::new(Probe { name:deltabadger::sync::jobs::BALANCE_SYNC,key,inner:Box::new(deltabadger::sync::jobs::BalanceSync::new(ProbeVenue,std::rc::Rc::new(deltabadger::sync::balances::NoPrices),key)),heard:heard.clone() })
 }
-fn toast_row(c: &rusqlite::Connection, owner: i64) -> Option<String> { deltabadger::app_config::get_plain(c,&format!("rust_sync_toast.{owner}")).unwrap() }
 
 /// 2.x's sync jobs were `limits_concurrency to: 1, on_conflict: :discard`: a press while the key's import runs queues no
 /// second import (before, the runner kept the press's wake and ran the whole import again).
@@ -193,12 +205,11 @@ async fn a_press_while_the_import_runs_queues_no_second_import() {
     let (stop,stopped) = tokio::sync::watch::channel(false);
     let requests = async {
         let first = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
-        assert!(first.status == 200 && first.body.contains("id=\"sync-progress\""));
+        // D-SYNC-STATUS-STREAM: the toast is the owner's sync_status stream's (web::sync_status), never in the answer.
+        assert_eq!((first.status, first.body.as_str()), (204, ""));
         tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();
-        let row = toast_row(&c,s.user_id);
         let second = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
-        assert_eq!((second.status, second.body.as_str()), (204, ""), "nothing to announce: the import in hand is this press's too");
-        assert_eq!(toast_row(&c,s.user_id), row, "the toast still waits on the first press's import");
+        assert_eq!((second.status, second.body.as_str()), (204, ""), "nothing to ask: the import in hand is this press's too");
         release.notify_one();
         assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(2),heard.recv()).await.unwrap(), Some(("balance_sync",key)));
         // A second import, had the press queued one, runs after the balance sync.
@@ -211,8 +222,7 @@ async fn a_press_while_the_import_runs_queues_no_second_import() {
     assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1, "the import ran once");
 }
 
-/// Two exchanges, one importing: a press syncs the idle one (and the busy key's balances), and its toast names and waits on
-/// that one only.
+/// Two exchanges, one importing: a press syncs the idle one (and the busy key's balances) and leaves the running import alone.
 #[tokio::test(flavor="current_thread")]
 async fn a_press_syncs_the_idle_exchange_and_leaves_the_running_import_alone() {
     let (dir,opened,s) = common::install_alpaca();
@@ -237,9 +247,7 @@ async fn a_press_syncs_the_idle_exchange_and_leaves_the_running_import_alone() {
         wakers.wake(deltabadger::sync::jobs::LEDGER_SYNC,Some(&busy.to_string()),None); // the nightly import, say
         tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();
         let press = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
-        assert_eq!(press.status,200);
-        assert!(press.body.contains("Kraken") && !press.body.contains("Alpaca"), "{}", press.body);
-        assert_eq!(toast_row(&c,s.user_id), Some(format!("[{idle}]")));
+        assert_eq!((press.status, press.body.as_str()), (204, ""));
         release.notify_one();
         let mut jobs = vec![];
         for _ in 0..3 { jobs.push(tokio::time::timeout(std::time::Duration::from_secs(2),heard.recv()).await.unwrap().unwrap()); }

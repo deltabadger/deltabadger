@@ -17,6 +17,8 @@ impl Ctx {
 pub struct Shell {
     /// AppConfig.setup_sync_in_progress?
     pub syncing: bool,
+    /// The import toast's stream (web::sync_status), which every signed-in page follows.
+    pub sync_status: String,
     /// BotHelper#bot_menu_count: the user's bots that are neither deleted nor archived.
     pub bot_count: i64,
     /// `single_bot_mode?`: the user's one bot that is not deleted, when there is exactly one.
@@ -66,6 +68,7 @@ impl Shell {
         if crate::sync::cache::stale(c, user.id, &crate::tracker::Scope::All)? { arcs.clear(); }
         Ok(Shell {
             syncing: app_config(c, &app.cipher, "setup_sync_status")?.as_deref() == Some("in_progress"),
+            sync_status: super::cable::stream_source(&app.keys.streams, &super::sync_status::stream(user.id)),
             bot_count: bots.iter().filter(|(_, status)| *status != 7).count() as i64,
             single_bot, arcs,
             single_bot_path: single_bot.map(|id| format!("/bots/{id}")).unwrap_or_default(),

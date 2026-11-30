@@ -197,17 +197,10 @@ pub async fn sync(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> Res
                 SyncPlan::Keys { names, keys } => (names, keys),
             };
             claimed = claims(&ctx.app, &seen, &keys);
-            // A key whose import is running (or began since this press) is neither announced nor waited on: that import ends as it would have.
-            let (names, keys): (Vec<String>, Vec<i64>) = names.into_iter().zip(keys).filter(|(_, key)| claimed.iter().any(|(k, job, _)| k == key && *job == crate::sync::jobs::LEDGER_SYNC)).unzip();
-            if names.is_empty() { return Ok(Step::Commit(StatusCode::NO_CONTENT.into_response(),vec![])); }
-            // D-SYNC-DONE-TOAST: what the toast waits on (sync::jobs::progress).
-            crate::sync::jobs::progress::started(c,owner,&keys,ctx.now).map_err(|e| WebError::Engine(crate::engine::EngineError::Data(e)))?;
-            let exchange = [("exchange",super::i18n::Arg::Text(&names.join(", ")))];
-            let text = super::i18n::t(ctx.locale,"tracker.importing_from",&exchange);
-            // D-SYNC-DONE-TOAST: what the toast turns into once the import succeeds (Notifications::sync_done, flash_stack_controller.js).
-            let done = super::i18n::t(ctx.locale,"tracker.imported_from",&exchange);
-            let content = format!("  <div id=\"sync-progress\" class=\"flash__message salert salert--syncing\" data-done=\"{done}\">\n    {text}\n  </div>\n");
-            Ok(Step::Commit(([(header::CONTENT_TYPE,super::turbo::CONTENT_TYPE)],super::turbo::stream("append","flash",&content)).into_response(),vec![]))
+            // A key whose import is running (or began since this press) is not asked again: that import ends as it would have.
+            // The import toast comes from the runner's wakes (web::sync_status), on every page of the owner's, this one included.
+            let _ = (names, keys);
+            Ok(Step::Commit(StatusCode::NO_CONTENT.into_response(),vec![]))
         })?;
         if matches!(out, Guarded::Done(_)) { for (_, _, claim) in claimed { ctx.app.wake_claimed(claim); } }
         Ok(answer(&ctx, out))

@@ -120,12 +120,8 @@ impl Db {
         self.settled().await;
         // A tax report past its deadline ends `failed`, its owner read from its row (PLAN-A12 r1 #1).
         if name == crate::tax::job::JOB { crate::tax::job::deadline(self).await; return; }
-        // Retry a failed preliminary lookup only after all outstanding work has ended.
-        // A captured owner survives deletion of that key by the completed database unit.
-        let owner = match captured { Some(owner) => Some(owner), None => self.completion_owner(name, scope).await };
-        let Some(owner) = owner else { return; };
-        if let Err(e) = self.run(move |c, _| crate::sync::jobs::progress::clear(c, owner)).await { log(&format!("[tracker] import progress of user {owner} not cleared: {e}")); }
-        self.notifications.sync_done(owner);
+        // An import's toast follows the runner (web::sync_status): nothing else to end here.
+        let _ = (captured, scope);
     }
 
     pub fn longest_write_hold(&self) -> Duration { Duration::from_micros(self.longest_hold_us.load(std::sync::atomic::Ordering::Relaxed)) }
@@ -245,7 +241,12 @@ type SlotId = (String, Option<String>);
 struct Queue { pending: Vec<Pending>, running: Option<SlotId>, starts: std::collections::HashMap<SlotId, u64> }
 
 #[derive(Default)]
-struct Shared { pending: Mutex<Queue>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>> }
+struct Shared { pending: Mutex<Queue>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>>, watch: std::sync::OnceLock<Watch> }
+
+/// Told the name and scope of a watched job (`WATCHED`) whose wake was queued, or whose slot started, ended or was woken.
+type Watch = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
+/// The jobs a page's import toast follows (web::sync_status): a ledger import and the tracker walk after it.
+const WATCHED: [&str; 2] = ["ledger_sync", "tracker_ledger"];
 
 /// What the runner was doing when a tracker sync arrived: 2.x's sync jobs were `limits_concurrency to: 1, on_conflict:
 /// :discard`, a press while one ran started nothing. Memory only, as the wakes are.
@@ -291,6 +292,15 @@ impl Wakers {
     pub fn wake(&self, job: &str, scope: Option<&str>, key: Option<i64>) {
         self.queue().pending.push((job.to_string(), scope.map(String::from), Wake::Manual(key), false));
         self.0.notify.notify_one(); // a permit is kept while the runner is busy: no wake is lost
+        self.watched(job, scope);
+    }
+
+    /// The import toast's hook (web::sync_status): set once, by the web.
+    pub fn on_change(&self, watch: impl Fn(&str, Option<&str>) + Send + Sync + 'static) { let _ = self.0.watch.set(Arc::new(watch)); }
+    /// Whether the import toast's hook is set (a served app).
+    pub fn watching(&self) -> bool { self.0.watch.get().is_some() }
+    fn watched(&self, job: &str, scope: Option<&str>) {
+        if let Some(watch) = self.0.watch.get().filter(|_| WATCHED.contains(&job)) { watch(job, scope); }
     }
 
     fn queue(&self) -> std::sync::MutexGuard<'_, Queue> { self.0.pending.lock().unwrap_or_else(PoisonError::into_inner) }
@@ -307,9 +317,11 @@ impl Wakers {
     pub fn wake_claimed(&self, claim: Claim) -> bool {
         let mut q = self.queue();
         if !Self::held(&q, &claim) { return false; }
-        q.pending.push((claim.slot.0, claim.slot.1, Wake::Manual(None), true));
+        let (job, scope) = claim.slot;
+        q.pending.push((job.clone(), scope.clone(), Wake::Manual(None), true));
         drop(q);
         self.0.notify.notify_one();
+        self.watched(&job, scope.as_deref());
         true
     }
 
@@ -509,8 +521,18 @@ impl Scheduler {
         let listed = self.slots.iter().enumerate().map(|(i, s)| Listed {
             name: s.spec.name, scope: s.spec.scope.clone(), schedule: s.spec.schedule, scheduled: s.scheduled, retry_at: s.retry_at,
             woken: s.pending_since.is_some(), running: running == Some(i), manual: s.job.manual(),
-        }).collect();
-        *self.wakers.0.listing.lock().unwrap_or_else(PoisonError::into_inner) = listed;
+        }).collect::<Vec<_>>();
+        let mut shown = self.wakers.0.listing.lock().unwrap_or_else(PoisonError::into_inner);
+        // A watched slot that started, ended or was woken: told after the listing says so (and after the run's state is
+        // recorded). Slots are only ever added, so a slot keeps its index; a new idle one changed nothing.
+        let changed: Vec<usize> = if self.wakers.0.watch.get().is_none() { vec![] } else {
+            listed.iter().enumerate().filter(|(i, l)| WATCHED.contains(&l.name)
+                && shown.get(*i).map_or(l.running || l.woken, |b| (b.running, b.woken) != (l.running, l.woken))).map(|(i, _)| i).collect()
+        };
+        *shown = listed;
+        let told: Vec<(&'static str, Option<String>)> = changed.into_iter().map(|i| (shown[i].name, shown[i].scope.clone())).collect();
+        drop(shown);
+        for (name, scope) in told { self.wakers.watched(name, scope.as_deref()); }
     }
 
     fn route(&mut self, e: &EngineEvent, now: DateTime<Utc>) {

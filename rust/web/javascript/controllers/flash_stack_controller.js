@@ -16,11 +16,12 @@ let seq = 0
 // on that refresh's load waits here, outside any one of them.
 // Only a page visit begun after that refresh, and rendered, shows its numbers: a load of one already under way (Turbo then
 // skips the refresh) or of a frame (an account switch: no page render) asks again.
-let refreshing = 0, visited = "", pending = null
+// `shown`: when a refresh rendered with nothing waiting on it yet (the toast's end, on its own stream, came after it).
+let refreshing = 0, visited = "", pending = null, shown = 0
 addEventListener("turbo:visit", () => { if (refreshing) visited = "started" })
 addEventListener("turbo:before-render", () => { if (visited === "started") visited = "rendered" })
 addEventListener("turbo:load", () => {
-  if (!pending) return
+  if (!pending) { if (refreshing && visited === "rendered") shown = Date.now(); return }
   // After Turbo has finished the visit that loaded (it forgets its current visit after this event).
   if (visited !== "rendered") return setTimeout(() => { if (pending && visited !== "started") window.Turbo?.visit(location.href, { action: "replace" }) })
   refreshing = 0
@@ -61,7 +62,7 @@ export default class extends Controller {
   // page refresh sent just before it has rendered the new numbers (Turbo debounces and fetches that refresh).
   streamed = (e) => {
     const stream = e.target
-    if (stream.getAttribute("action") === "refresh") { refreshing = Date.now(); visited = ""; return }
+    if (stream.getAttribute("action") === "refresh") { refreshing = Date.now(); visited = ""; shown = 0; return }
     if (stream.getAttribute("action") !== "remove") return
     const t = document.getElementById(stream.getAttribute("target"))
     if (!t?.matches(".salert") || !this.element.contains(t)) return
@@ -80,10 +81,12 @@ export default class extends Controller {
       else this.dismiss(t, false, true)
     }
     e.detail.render = () => {
-      if (!(Date.now() - refreshing < 15000) || !stream.hasAttribute("data-done")) return end()
+      if (!(Date.now() - refreshing < 15000) || !stream.hasAttribute("data-done") || shown >= refreshing) return end()
       // A refresh that never renders cannot vouch for the numbers: the toast goes, without its success message.
       const timer = setTimeout(() => { if (pending === wait) { pending = null; end(false) } }, 15000)
       const wait = pending = () => { clearTimeout(timer); end() }
+      // The refresh was skipped (a visit already under way when it came) and nothing is loading now: ask for the page.
+      if (visited !== "started") window.Turbo?.visit(location.href, { action: "replace" })
     }
   }
 

@@ -36,20 +36,11 @@ impl Notifications {
     pub fn balances_changed(&self, key_id: i64) {
         (self.balances)(key_id);
     }
-    pub fn sync_done(&self, owner: i64) {
-        self.publish(
-            owner,
-            "<turbo-stream action=\"remove\" target=\"sync-progress\"></turbo-stream>",
-        );
-    }
-    /// D-SYNC-DONE-TOAST: the page refreshes and the import's toast turns into its success message (flash_stack_controller.js,
-    /// once that refresh has rendered), in one message: a refresh that replaces the page resubscribes, and a second message
-    /// sent meanwhile would be lost. A page without that controller still removes the toast.
+    /// The tracker walk published new numbers: the tracker refreshes, and the import toast that ends next turns into its
+    /// success message (web::sync_status, sent after this refresh; flash_stack_controller.js waits for it to render).
     pub fn imported(&self, owner: i64) {
-        self.publish(
-            owner,
-            "<turbo-stream action=\"refresh\"></turbo-stream><turbo-stream action=\"remove\" target=\"sync-progress\" data-done></turbo-stream>",
-        );
+        published().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(owner);
+        self.ledger_done(owner);
     }
     pub fn ledger_done(&self, owner: i64) {
         self.publish(owner, "<turbo-stream action=\"refresh\"></turbo-stream>");
@@ -72,6 +63,14 @@ impl Notifications {
         }
     }
 }
+/// The owners whose tracker walk published since their import toast last showed (`imported`).
+fn published() -> &'static std::sync::Mutex<std::collections::BTreeSet<i64>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<i64>>> = std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+/// Whether `owner`'s walk published since the last call (the toast that ends says "imported").
+pub fn take_published(owner: i64) -> bool { published().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&owner) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,7 +83,7 @@ mod tests {
             log: Arc::new(move |s| captured.lock().unwrap().push(s.to_owned())),
             balances: Arc::new(|_| {}),
         };
-        notifications.sync_done(42);
+        notifications.imported(42);
         notifications.ledger_done(42);
         assert_eq!(
             *logs.lock().unwrap(),
