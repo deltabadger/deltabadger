@@ -21,6 +21,7 @@ asset_colors
 basket
 below_minimum
 binance_identity
+binance_info_memory
 binance_order_links
 binance_writer
 bingx
