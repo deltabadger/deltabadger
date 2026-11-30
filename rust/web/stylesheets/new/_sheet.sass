@@ -221,6 +221,8 @@
     text-align: left
     text-decoration: none
     cursor: default
+    // A button sizes to its content: held to the sidebar's width so the label's stack is cropped there.
+    max-width: 100%
     // The marker, centred on the label's first line.
     &::before
         content: ""
@@ -253,12 +255,20 @@
             display: none
         padding: 0
 
+// The chosen tickers as one stack; from 768px up the sidebar crops it. The crop box reaches 0.5rem past the pills on every
+// side (padding, cancelled by the margin), so their shadows are never cut, only a stack wider than the sidebar.
 .sheet__label--tickers
     display: flex
     align-items: center
     gap: 0.75rem
     .ticker-group
         display: flex
+        flex: none
+    @media (min-width: 768px)
+        min-width: 0
+        margin: -0.5rem
+        padding: 0.5rem
+        overflow: hidden
 .sheet__more-count
     font-size: 1.5rem
     color: var(--stone)
@@ -835,6 +845,20 @@ turbo-frame.sitem
     grid-template-columns: 11.25rem 1fr auto
     .wizard-assets__action
         padding-right: 2rem
+// An index's row: its stack spans exactly a ticker's and a logo's room (the cell, its right padding, the name cell's left
+// padding and the logo: 100% + 3.75rem), never cropped, and its name starts where an asset's does. Five pills, about the
+// sidebar's density: the first as wide as its symbol, the four behind it sharing what is left.
+.sheet__pane .wizard-assets__row--index
+    > .modal--search__cell:first-child
+        overflow: visible
+    .ticker-group
+        width: calc(100% + 3.75rem)
+    .ticker--small:not(:first-child)
+        flex: 1 0 8rem
+        max-width: none
+.wizard-assets__logo-room
+    flex: none
+    width: 2.5rem
 
 // The wizard's search (every step's: the assets, the quote, the Index view), its own and nothing of the search modal's: the
 // zoom icon or the Asset / Index switch (D-INDEX-IN-ASSETS; at the basket's cap the switch alone), then a bare input as tall
@@ -874,10 +898,6 @@ turbo-frame.sitem
         outline: none
     &::placeholder
         color: var(--concrete)
-.sheet__pane--flush .index-view > .wizard-search
-    position: sticky
-    top: 0
-    z-index: 2
 
 // The Index view's list: one row per index, the name and its members on the first line, the description under them.
 .index-rows

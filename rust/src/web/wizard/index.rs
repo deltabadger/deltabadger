@@ -221,6 +221,8 @@ pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>,
     let widget = match provider { Some(provider) if !configured && admin => Some(crate::web::settings::keys::market_data(c, app, ctx, &csrf, false, None, Some(provider))?), _ => None };
     let providers = crate::web::settings::sections::market_data_providers(ctx, "modal_content", |key| ctx.path(&format!("{INDEX_VIEW}&provider={key}")));
     let tiles = if configured { offered(c, app, config)? } else { vec![] };
+    // Next here posts what the Asset view's does: the same warning when it would go nowhere.
+    let error = match error { Some(error) => Some(error), None => super::assets::no_common_warning(c, app, ctx, config)? };
     let chosen = chips(c, &chosen_ids(config))?;
     let held = super::grouped::held(c, ctx, config)?;
     let content = AssetsView { v: ctx, switch: super::kind_switch(ctx, true)?, error, configured, admin, widget, providers, action: ctx.path(PICK), csrf: &csrf, tiles,
@@ -228,7 +230,7 @@ pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>,
                                next_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/advance"), next_label: ctx.t("button.next") }.render()?;
     let venue = super::assets::venue_in_force(c, config)?;
     let track = if index_chosen(config) {
-        index_track(ctx, &csrf, config, At::Assets, &index_name(c, config, ctx.locale)?, exchange_name(c, venue)?)?
+        index_track(c, ctx, &csrf, config, At::Assets, exchange_name(c, venue)?)?
     } else {
         let order = super::StepOrder::new(super::BotType::Single, super::current_variant(config));
         let ids = chosen_ids(config);
@@ -319,7 +321,7 @@ fn exchange_page(c: &Connection, ctx: &Ctx, csrf: &str, config: Option<&Value>) 
     let table = super::exchanges::Table { action: ctx.path(EXCHANGE), csrf: csrf.to_string(), param_name: EXCHANGE_FIELD.into(), venues: vec![],
                                           unavailable_note: ctx.t("bot.hyperliquid_trading_unavailable") };
     let content = super::exchanges::venue_pane(ctx, table, venues, &super::exchanges::connected(c, ctx.user().map_or(0, |user| user.id), &[0])?)?;
-    Ok((index_track(ctx, csrf, config, At::Exchange, &index_name(c, config, ctx.locale)?, None)?, content))
+    Ok((index_track(c, ctx, csrf, config, At::Exchange, None)?, content))
 }
 
 async fn exchange_render(app: &App, ctx: &Ctx, status: StatusCode) -> Result<Response, WebError> {
@@ -429,7 +431,7 @@ fn quote_page(c: &Connection, ctx: &Ctx, csrf: &str, config: Option<&Value>) -> 
         rows.push(QuoteRow { item, pills: all, more });
     }
     let content = QuoteStep { search: search_box("asset-picker", &ctx.path(QUOTE_NEW), "USD")?, create_url: ctx.path(&format!("{QUOTE}{}", super::bound_query(config))), csrf: csrf.to_string(), rows }.render()?;
-    Ok((index_track(ctx, csrf, config, At::Quote, &index_name(c, config, ctx.locale)?, venue.map(|venue| venue.name))?, content))
+    Ok((index_track(c, ctx, csrf, config, At::Quote, venue.map(|venue| venue.name))?, content))
 }
 
 async fn quote_render(app: &App, ctx: &Ctx, status: StatusCode, flash_now: Vec<(&'static str, String)>) -> Result<Response, WebError> {
