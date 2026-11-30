@@ -6,10 +6,9 @@ pl:
             assets_syncing: "Synchronizujemy aktywa tej giełdy – sprawdź ponownie za chwilę."
             index_sync:
                 syncing: "Synchronizacja…"
-                starting: "Uruchamianie…"
-                minutes_left: "Zostało około %{minutes} min"
-                under_a_minute: "Została mniej niż minuta"
-                late: "Trwa dłużej niż zwykle"
+                minutes_left: "Synchronizacja… zostało około %{minutes} min"
+                under_a_minute: "Synchronizacja… została mniej niż minuta"
+                late: "Synchronizacja… trwa dłużej niż zwykle"
                 stopped: "Synchronizacja zatrzymała się przed końcem."
                 next_try: "Synchronizacja zatrzymała się przed końcem. Następna próba o %{time}."
                 sync_now: "Synchronizuj teraz"

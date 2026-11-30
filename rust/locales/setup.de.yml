@@ -6,10 +6,9 @@ de:
             assets_syncing: "Wir synchronisieren gerade die Assets dieser Börse – schau gleich noch einmal vorbei."
             index_sync:
                 syncing: "Synchronisiere…"
-                starting: "Wird gestartet…"
-                minutes_left: "Noch etwa %{minutes} Min."
-                under_a_minute: "Weniger als eine Minute"
-                late: "Dauert länger als erwartet"
+                minutes_left: "Synchronisiere… noch etwa %{minutes} Min."
+                under_a_minute: "Synchronisiere… weniger als eine Minute"
+                late: "Synchronisiere… dauert länger als erwartet"
                 stopped: "Die Synchronisierung wurde vor dem Ende gestoppt."
                 next_try: "Die Synchronisierung wurde vor dem Ende gestoppt. Nächster Versuch um %{time}."
                 sync_now: "Jetzt synchronisieren"

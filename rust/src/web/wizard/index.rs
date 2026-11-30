@@ -249,7 +249,7 @@ fn syncing(c: &Connection, app: &App, ctx: &Ctx) -> Result<Option<Syncing>, WebE
     // A request just made (the save that connected the provider), before the runner lists its wake.
     let asked: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM app_configs WHERE key = ?1 AND updated_at >= ?2)",
         rusqlite::params![setup_sync::REQUEST, crate::codec::format_time(ctx.now - chrono::Duration::minutes(2))], |r| r.get(0))?;
-    if busy || pending || asked { return Ok(Some(Syncing { mark, bar: None, line: ctx.t("bot.setup.index_sync.starting"), stopped: false, url })) }
+    if busy || pending || asked { return Ok(Some(Syncing { mark, bar: None, line: ctx.t("bot.setup.index_sync.syncing"), stopped: false, url })) }
     let next = listed.iter().find(|l| l.name == reference::INDICES && l.scope.is_none()).and_then(|l| l.retry_at.or(l.scheduled));
     let zone = ctx.user().map_or("UTC", |user| user.time_zone.as_str());
     let line = match next {

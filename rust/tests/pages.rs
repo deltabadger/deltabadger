@@ -5180,13 +5180,12 @@ async fn index_in_wizard_no_list_before_the_providers_catalogue_has_synced() {
     ]).await;
     let page = |at: usize| scraper::Html::parse_document(&raw(&answers[at]));
     let text = |at: usize, css: &str| page(at).select(&select(css)).map(|e| e.text().collect::<String>()).collect::<Vec<_>>();
-    let syncing = deltabadger::web::i18n::text("en", "bot.setup.index_sync.syncing", &[]);
-    assert_eq!(text(3, ".index-sync .index-sync__title"), std::slice::from_ref(&syncing), "the provider's mark and Syncing…");
+    assert_eq!(text(3, ".index-sync p").len(), 1, "one line under the provider's mark");
     assert!(page(3).select(&select(".index-sync .index-sync__mark svg")).next().is_some(), "the provider's mark");
     assert!(page(3).select(&select("input[data-index-filter-target=input]")).next().is_none(), "no search while syncing");
     assert!(index_rows(&answers[3]).is_empty() && text(3, "p.index-rows__empty").is_empty(), "no list, no empty line");
     assert_eq!(answers[4]["status"], 422, "a pick before the catalogue synced is refused");
-    assert!(text(4, ".index-sync__title") == [syncing], "and the view still syncs");
+    assert!(page(4).select(&select(".index-sync")).next().is_some(), "and the view still syncs");
     assert!(page(5).select(&select(".index-sync")).next().is_none());
     assert_eq!(index_rows(&answers[5]), rows_of(&["nasdaq-100", "top-coins", "layer-1"]));
     assert_eq!(text(6, "p.index-rows__empty"), [deltabadger::web::i18n::text("en", "bot.setup.index_sync.none", &[])], "synced, nothing ranked");

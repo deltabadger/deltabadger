@@ -6,10 +6,9 @@ es:
             assets_syncing: "Estamos sincronizando los activos de este exchange: vuelve a comprobarlo en un momento."
             index_sync:
                 syncing: "Sincronizando…"
-                starting: "Iniciando…"
-                minutes_left: "Quedan unos %{minutes} min"
-                under_a_minute: "Queda menos de un minuto"
-                late: "Está tardando más de lo esperado"
+                minutes_left: "Sincronizando… quedan unos %{minutes} min"
+                under_a_minute: "Sincronizando… queda menos de un minuto"
+                late: "Sincronizando… está tardando más de lo esperado"
                 stopped: "La sincronización se detuvo antes de terminar."
                 next_try: "La sincronización se detuvo antes de terminar. Próximo intento a las %{time}."
                 sync_now: "Sincronizar ahora"

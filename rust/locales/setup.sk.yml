@@ -6,10 +6,9 @@ sk:
             assets_syncing: "Synchronizujeme aktíva tejto burzy – skús to o chvíľu znova."
             index_sync:
                 syncing: "Synchronizácia…"
-                starting: "Spúšťanie…"
-                minutes_left: "Zostáva asi %{minutes} min"
-                under_a_minute: "Zostáva menej ako minúta"
-                late: "Trvá to dlhšie, ako sa čakalo"
+                minutes_left: "Synchronizácia… zostáva asi %{minutes} min"
+                under_a_minute: "Synchronizácia… zostáva menej ako minúta"
+                late: "Synchronizácia… trvá to dlhšie, ako sa čakalo"
                 stopped: "Synchronizácia sa zastavila pred dokončením."
                 next_try: "Synchronizácia sa zastavila pred dokončením. Ďalší pokus o %{time}."
                 sync_now: "Synchronizovať"

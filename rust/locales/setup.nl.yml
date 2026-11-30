@@ -6,10 +6,9 @@ nl:
             assets_syncing: "We synchroniseren de assets van deze exchange — kom zo even terug."
             index_sync:
                 syncing: "Synchroniseren…"
-                starting: "Starten…"
-                minutes_left: "Nog ongeveer %{minutes} min"
-                under_a_minute: "Nog minder dan een minuut"
-                late: "Duurt langer dan verwacht"
+                minutes_left: "Synchroniseren… nog ongeveer %{minutes} min"
+                under_a_minute: "Synchroniseren… nog minder dan een minuut"
+                late: "Synchroniseren… duurt langer dan verwacht"
                 stopped: "De synchronisatie is gestopt voordat ze klaar was."
                 next_try: "De synchronisatie is gestopt voordat ze klaar was. Volgende poging om %{time}."
                 sync_now: "Nu synchroniseren"

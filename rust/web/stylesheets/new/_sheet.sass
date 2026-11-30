@@ -971,15 +971,22 @@ turbo-frame.sitem
 .sheet__pane .index-view__connect
     flex: 1
     min-height: 0
-// D-INDEX-SYNC-FIRST: the provider's mark, a thin bar and "Syncing…", centred, while its catalogue syncs.
+// D-INDEX-SYNC-FIRST: the provider's mark, a thin bar and one line, centred both ways in the pane's space under the switch,
+// while its catalogue syncs (the view fills the pane, as the key step's does).
+.sheet__pane .index-view:has(.index-sync)
+    box-sizing: border-box
+    min-height: 100%
+    > .wizard-assets
+        flex: 1
 .index-sync
+    flex: 1
     display: flex
     flex-direction: column
     align-items: center
     justify-content: center
     text-align: center
     gap: 1rem
-    padding: 5rem 2rem
+    padding: 2rem 2rem 6rem
     &__mark
         display: flex
         align-items: center
@@ -1010,12 +1017,8 @@ turbo-frame.sitem
                 animation: none
                 width: 100%
                 opacity: 0.4
-    &__title
-        margin: 0.5rem 0 0
-        font-size: 1.5rem
-        font-weight: 600
     &__line
-        margin: 0
+        margin: 0.5rem 0 0
         color: var(--stone)
 @keyframes index-sync-wait
     from

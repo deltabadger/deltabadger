@@ -6,10 +6,9 @@ sv:
             assets_syncing: "Vi synkroniserar tillgångarna för den här börsen – kom tillbaka om en stund."
             index_sync:
                 syncing: "Synkroniserar…"
-                starting: "Startar…"
-                minutes_left: "Cirka %{minutes} min kvar"
-                under_a_minute: "Mindre än en minut kvar"
-                late: "Det tar längre tid än väntat"
+                minutes_left: "Synkroniserar… cirka %{minutes} min kvar"
+                under_a_minute: "Synkroniserar… mindre än en minut kvar"
+                late: "Synkroniserar… det tar längre tid än väntat"
                 stopped: "Synkroniseringen stoppade innan den var klar."
                 next_try: "Synkroniseringen stoppade innan den var klar. Nästa försök kl. %{time}."
                 sync_now: "Synkronisera nu"

@@ -6,10 +6,9 @@ da:
             assets_syncing: "Vi synkroniserer aktiverne for denne børs – kig forbi igen om et øjeblik."
             index_sync:
                 syncing: "Synkroniserer…"
-                starting: "Starter…"
-                minutes_left: "Ca. %{minutes} min tilbage"
-                under_a_minute: "Mindre end et minut tilbage"
-                late: "Det tager længere tid end forventet"
+                minutes_left: "Synkroniserer… ca. %{minutes} min tilbage"
+                under_a_minute: "Synkroniserer… mindre end et minut tilbage"
+                late: "Synkroniserer… det tager længere tid end forventet"
                 stopped: "Synkroniseringen stoppede, før den var færdig."
                 next_try: "Synkroniseringen stoppede, før den var færdig. Næste forsøg kl. %{time}."
                 sync_now: "Synkroniser nu"

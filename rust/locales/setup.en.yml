@@ -6,10 +6,9 @@ en:
             assets_syncing: "We're syncing this exchange's assets — check back in a moment."
             index_sync:
                 syncing: "Syncing…"
-                starting: "Starting…"
-                minutes_left: "About %{minutes} min left"
-                under_a_minute: "Less than a minute left"
-                late: "Taking longer than expected"
+                minutes_left: "Syncing… about %{minutes} min left"
+                under_a_minute: "Syncing… less than a minute left"
+                late: "Syncing… taking longer than expected"
                 stopped: "The sync stopped before it finished."
                 next_try: "The sync stopped before it finished. Next try at %{time}."
                 sync_now: "Sync now"
