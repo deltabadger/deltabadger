@@ -1099,6 +1099,8 @@ async fn the_index_wizard_creates_a_coingecko_category_bot_whose_tick_buys_the_r
     let c = &o.primary;
     let row = cg_category(c, "layer-1", &["usds", "bitcoin", "ethereum"], &json!({ "bitcoin": 3, "ethereum": 1 }));
     to_coingecko(c, at(T0));
+    // The key's first sync: the Index view lists only what it ranked.
+    common::seed::rank_indices(c, at(T0));
     c.execute("UPDATE users SET confirmed_at = '2026-01-01 00:00:00' WHERE id = ?1", [s.user_id]).unwrap();
     let app = harness::app(d.path(), "engine-test-secret", harness::TestClock::starting(at(T0)));
     let hash: String = c.query_row("SELECT encrypted_password FROM users WHERE id = ?1", [s.user_id], |r| r.get(0)).unwrap();

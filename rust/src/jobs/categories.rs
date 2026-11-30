@@ -23,6 +23,36 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// The slice completed for (fingerprint, slot): `<fingerprint>@<slot>` (contract item 5).
 pub const SLICE_KEY: &str = "rust_job.indices_slice";
+/// The provider fingerprint whose index catalogue has synced whole (data-api: a complete pull; CoinGecko: Top Coins and
+/// every listed category asked once). Until it names the current fingerprint the Index view shows "Syncing…" and lists
+/// nothing (web::wizard::index).
+pub const READY: &str = "rust_job.indices_ready";
+/// The first CoinGecko pass's progress under a fingerprint not yet READY: `{"fingerprint", "done": [ids]}`, the categories
+/// asked that wrote no ranking (disqualified, skipped, unlisted). A ranked one is known by its ranking. So a pass cut by a
+/// 429 or the deadline goes on where it stopped, whatever the slot.
+pub const FIRST_PASS: &str = "rust_job.indices_first_pass";
+
+/// Whether the index catalogue of the provider configured now has synced whole (READY names its fingerprint).
+pub fn ready(c: &Connection) -> Result<bool, EngineError> {
+    let Some(fingerprint) = provider::fingerprint(c)? else { return Ok(false) };
+    Ok(crate::app_config::get_plain(c, READY).map_err(EngineError::Data)?.as_deref() == Some(fingerprint.as_str()))
+}
+
+/// The first pass's categories done without a ranking, under `fingerprint`.
+fn first_pass_done(c: &Connection, fingerprint: &str) -> Result<HashSet<String>, EngineError> {
+    let v: Value = parsed(crate::app_config::get_plain(c, FIRST_PASS).map_err(EngineError::Data)?);
+    if v["fingerprint"].as_str() != Some(fingerprint) { return Ok(HashSet::new()) }
+    Ok(strings(&v["done"]).into_iter().collect())
+}
+
+/// Adds `id` to the first pass's done set under `fingerprint` (a set under another fingerprint is replaced).
+fn first_pass_add(c: &Connection, fingerprint: &str, id: &str, now: DateTime<Utc>) -> Result<(), EngineError> {
+    let mut done: Vec<String> = first_pass_done(c, fingerprint)?.into_iter().collect();
+    done.push(id.to_string());
+    done.sort();
+    done.dedup();
+    crate::app_config::set_plain(c, FIRST_PASS, &json!({"fingerprint": fingerprint, "done": done}).to_string(), now).map_err(EngineError::Data)
+}
 /// Index::EXCLUDED_CATEGORY_IDS.
 const EXCLUDED: [&str; 4] = ["stablecoins", "fiat-backed-stablecoin", "eur-stablecoin", "usd-stablecoin"];
 /// Index::ExchangeAvailability::TOP_COINS_COUNT and MINIMUM_SUPPORTED_COINS.
@@ -308,13 +338,18 @@ async fn steps(api: &dyn Api, fingerprint: &str, cx: &Cx<'_>, tally: &mut Tally)
     let slot = index::ranking_slot(now);
     let mark = format!("{fingerprint}@{}", index::ranked_at_text(slot));
     let m = mark.clone();
-    let (followed, slice_done) = cx.db.run(move |c, _| {
+    let fp = fingerprint.to_string();
+    let (followed, slice_done, first, first_done) = cx.db.run(move |c, _| {
         let done = crate::app_config::get_plain(c, SLICE_KEY)?.as_deref() == Some(m.as_str());
-        Ok((followed(c).map_err(|e| format!("{e:?}"))?, done))
+        let first = crate::app_config::get_plain(c, READY)?.as_deref() != Some(fp.as_str());
+        let first_done = if first { first_pass_done(c, &fp).map_err(|e| format!("{e:?}"))? } else { HashSet::new() };
+        Ok((followed(c).map_err(|e| format!("{e:?}"))?, done, first, first_done))
     }).await?;
 
     // b. The list (D-CG-CATEGORIES-UNCACHED). A 429 asks nothing more; another failure is retried, with no sweep and no slice.
-    let feed: Option<Vec<Value>> = match api.categories().await {
+    let answer = api.categories().await;
+    super::progress::tick(super::progress::Phase::Indices);
+    let feed: Option<Vec<Value>> = match answer {
         Err(e) if e.rate_limited() => { tally.rate_limited = Some(e.message()); None }
         Err(e) => { tally.transient.push(format!("CoinGecko categories: {}", e.message())); None }
         Ok(Value::Array(rows)) => Some(rows),
@@ -328,6 +363,7 @@ async fn steps(api: &dyn Api, fingerprint: &str, cx: &Cx<'_>, tally: &mut Tally)
     let listed: Option<HashSet<String>> = feed.as_ref()
         .filter(|rows| !eligible_ids.is_empty() && rows.iter().all(|c| c["id"].as_str().is_some_and(|id| !id.trim().is_empty())))
         .map(|rows| rows.iter().filter_map(|c| c["id"].as_str().map(str::to_string)).collect());
+    let listed_ok = listed.is_some();
     if !eligible_ids.is_empty() {
         let keep = json!(eligible_ids).to_string();
         unit(cx, fingerprint, move |tx| {
@@ -344,23 +380,36 @@ async fn steps(api: &dyn Api, fingerprint: &str, cx: &Cx<'_>, tally: &mut Tally)
     }
 
     // d. Due: the slice (until complete for this fingerprint and slot), then the followed, each only while not current.
-    let slice_asked = !eligible_ids.is_empty() && !slice_done;
+    // The first pass under a fingerprint (not READY) asks every eligible category instead of the slice, the followed first,
+    // each until ranked under the fingerprint in any slot or done without a ranking (FIRST_PASS).
+    let slice_asked = !eligible_ids.is_empty() && (first || !slice_done);
     let mut due: Vec<Due> = vec![];
-    if slice_asked {
-        for id in eligible_ids.iter().filter(|id| due_on(id, slot)) {
-            if !due.iter().any(|d| d.id == *id) { due.push(Due { id: id.clone(), followed: followed.contains(id), slice: true }); }
+    if first {
+        for id in &followed { due.push(Due { id: id.clone(), followed: true, slice: false }); }
+        for id in eligible_ids.iter().filter(|id| !first_done.contains(*id)) {
+            if !due.iter().any(|d| d.id == *id) { due.push(Due { id: id.clone(), followed: false, slice: true }); }
         }
+    } else {
+        if slice_asked {
+            for id in eligible_ids.iter().filter(|id| due_on(id, slot)) {
+                if !due.iter().any(|d| d.id == *id) { due.push(Due { id: id.clone(), followed: followed.contains(id), slice: true }); }
+            }
+        }
+        for id in &followed { if !due.iter().any(|d| d.id == *id) { due.push(Due { id: id.clone(), followed: true, slice: false }); } }
     }
-    for id in &followed { if !due.iter().any(|d| d.id == *id) { due.push(Due { id: id.clone(), followed: true, slice: false }); } }
-    let (fp, ids) = (fingerprint.to_string(), due.iter().map(|d| d.id.clone()).collect::<Vec<_>>());
+    let (fp, ids) = (fingerprint.to_string(), due.iter().map(|d| (d.id.clone(), first && !d.followed)).collect::<Vec<_>>());
     // A retired id is never asked (r18).
     let skip: Vec<bool> = cx.db.run(move |c, _| {
         let skip = || -> Result<Vec<bool>, EngineError> {
             let retired = retired_ids(c, "coingecko")?;
-            ids.iter().map(|id| Ok(retired.contains(id) || current(c, id, &fp, slot)?)).collect()
+            let ever = DateTime::<Utc>::UNIX_EPOCH;
+            ids.iter().map(|(id, any_slot)| Ok(retired.contains(id) || current(c, id, &fp, if *any_slot { ever } else { slot })?)).collect()
         };
         skip().map_err(|e| format!("{e:?}"))
     }).await?;
+    if first {
+        super::progress::categories(due.iter().zip(&skip).filter(|(_, s)| !**s).count());
+    }
     let due: Vec<Due> = due.into_iter().zip(skip).filter_map(|(d, cur)| (!cur).then_some(d)).collect();
 
     // e. Each due category, one `coins/markets?category=` page of 250 (2.x's get_coins_list_with_market_data(limit: 250)).
@@ -369,7 +418,9 @@ async fn steps(api: &dyn Api, fingerprint: &str, cx: &Cx<'_>, tally: &mut Tally)
     for d in &due {
         if tally.rate_limited.is_some() { slice_open += usize::from(d.slice); continue; }
         let entry = feed.iter().flatten().find(|c| c["id"].as_str() == Some(d.id.as_str())).cloned();
-        let answer = match api.markets(None, Some(&d.id), 250, 1).await {
+        let asked = api.markets(None, Some(&d.id), 250, 1).await;
+        super::progress::tick(super::progress::Phase::Indices);
+        let answer = match asked {
             Err(e) if e.rate_limited() => { tally.rate_limited = Some(e.message()); slice_open += usize::from(d.slice); continue; }
             Err(e) => Err(e.message()),
             Ok(Value::Array(rows)) if rows.iter().any(|r| cap(&r["market_cap"]) < 0.0) =>
@@ -391,6 +442,10 @@ async fn steps(api: &dyn Api, fingerprint: &str, cx: &Cx<'_>, tally: &mut Tally)
             let followed = followed || self::followed(tx)?.contains(&id); // followed since the run began
             rank(tx, &id, &rows, followed, entry.as_ref(), &fp, now)
         }).await?;
+        if first && ranked != Ranked::Written {
+            let (id, fp) = (d.id.clone(), fingerprint.to_string());
+            unit(cx, fingerprint, move |tx| first_pass_add(tx, &fp, &id, now)).await?;
+        }
         match ranked {
             Ranked::Written => tally.done = true,
             Ranked::Disqualified => disqualified.push(d.id.clone()),
@@ -427,10 +482,16 @@ async fn steps(api: &dyn Api, fingerprint: &str, cx: &Cx<'_>, tally: &mut Tally)
     // h. The last unit: the provider record (the list was read), the slice's completion, 2.x's recheck_index_bots; then the
     // engine is woken.
     let (list_read, completed) = (feed.is_some(), slice_asked && slice_open == 0);
+    // The first pass is whole when the list validated, nothing was cut by a 429 or a failure, and Top Coins is ranked.
+    let whole = first && completed && listed_ok && tally.rate_limited.is_none() && tally.transient.is_empty();
     let fp = fingerprint.to_string();
     unit(cx, fingerprint, move |tx| {
         if list_read { provider::record(tx, &fp, now)?; }
         if completed { crate::app_config::set_plain(tx, SLICE_KEY, &mark, now).map_err(EngineError::Data)?; }
+        if whole && current(tx, "top-coins", &fp, DateTime::<Utc>::UNIX_EPOCH)? {
+            crate::app_config::set_plain(tx, READY, &fp, now).map_err(EngineError::Data)?;
+            tx.execute("DELETE FROM app_configs WHERE key = ?1", [FIRST_PASS])?;
+        }
         index::mark_resync_all(tx, now).map(|_| ())
     }).await?;
     if completed { tally.done = true; }

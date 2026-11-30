@@ -494,7 +494,8 @@ pub async fn run(cg: &Clients, catalogues: &Catalogues, cx: &Cx<'_>, setup: bool
     if key.trim().is_empty() && !setup { return Outcome::Failed("CoinGecko API key not configured".into()); }
     let client = cg(&key);
     let (mut limited, mut failed, mut written, mut marked) = (None::<String>, vec![], false, false);
-    for (id, ty) in venues {
+    for (i, (id, ty)) in venues.into_iter().enumerate() {
+        if i > 0 { super::progress::tick(super::progress::Phase::Tickers); } else { super::progress::enter(super::progress::Phase::Tickers); }
         let name = reference::name_id(&ty);
         let t = ty.clone();
         let proxy = match cx.db.run(move |c, cipher| catalogue_proxy(c, cipher, &t, &|k| std::env::var(k).ok())).await { Ok(p) => p, Err(m) => { failed.push(format!("{name}: {m}")); continue } };
@@ -545,6 +546,7 @@ pub async fn run(cg: &Clients, catalogues: &Catalogues, cx: &Cx<'_>, setup: bool
         if let Err(m) = publish_rows(&cx.db, id, plan, now).await { failed.push(format!("{name}: {m}")); continue; }
         written = true;
     }
+    super::progress::tick(super::progress::Phase::Tickers);
     match (limited, failed.is_empty()) {
         (Some(m), _) => Outcome::RateLimited(std::iter::once(m).chain(failed).collect::<Vec<_>>().join("; ")),
         (None, false) => Outcome::Failed(failed.join("; ")),

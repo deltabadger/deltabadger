@@ -191,6 +191,9 @@ pub fn claim(_proof: &EngineLock, primary: &Connection, cipher: &Cipher, version
         // The table exists wherever Rust's migrations ran; a claim on an unmigrated copy (a parity scratch) has none.
         let ranked: bool = primary.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rust_index_rankings')", [], |r| r.get(0))?;
         if ranked { primary.execute("DELETE FROM rust_index_rankings", [])?; }
+        // With no ranking left, the provider's index catalogue is not synced either: the Index view waits for its next
+        // full sync (jobs::categories::READY, FIRST_PASS).
+        primary.execute("DELETE FROM app_configs WHERE key IN ('rust_job.indices_ready', 'rust_job.indices_first_pass')", [])?;
         // Index groups (rust_bot_group_members): that a group's rows are this engine's composition (`composed`) is
         // forgotten, as the marker below is; the rows stay as the members' seats (`index::incumbents` reads them with the
         // flat row's ticker), as a legacy index bot keeps its `in_index` rows (PLAN index-as-ingredient slice 4a). The

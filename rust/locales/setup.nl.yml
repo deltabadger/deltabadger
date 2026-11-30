@@ -4,6 +4,20 @@ nl:
             api_not_available: 'Exchange API is niet beschikbaar'
             connect_to: '%{name} koppelen'
             assets_syncing: "We synchroniseren de assets van deze exchange — kom zo even terug."
+            index_sync:
+                syncing: "Synchroniseren…"
+                starting: "Starten…"
+                minutes_left: "Nog ongeveer %{minutes} min"
+                under_a_minute: "Nog minder dan een minuut"
+                late: "Duurt langer dan verwacht"
+                stopped: "De synchronisatie is gestopt voordat ze klaar was."
+                next_try: "De synchronisatie is gestopt voordat ze klaar was. Volgende poging om %{time}."
+                sync_now: "Nu synchroniseren"
+                ask_admin: "Je beheerder kan het opnieuw proberen via Instellingen."
+                all_held: "Je hebt alle beschikbare indexen toegevoegd."
+                all_held_on: "Je hebt alle indexen toegevoegd die op %{exchange} beschikbaar zijn."
+                none: "Geen index beschikbaar."
+                none_on: "Geen index beschikbaar op %{exchange}."
             stocks_ask_admin: "Vraag je beheerder om aandelenhandel te activeren."
             stocks_activate_cta: "Aandelenhandel activeren in de instellingen"
             add_more_assets: "Meer activa toevoegen"

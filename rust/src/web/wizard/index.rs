@@ -195,18 +195,76 @@ pub(crate) fn row_offered(c: &Connection, id: i64, f: &Followable) -> Result<boo
 /// The Index view's list: `tiles` narrowed by the venue in force on the Assets step (none on a fresh start): Top Coins and the
 /// indices naming no venue always, a category when it names the venue's type; nothing on a venue `refusal` refuses.
 /// PLAN index-as-ingredient slice 6: the indexes the selection holds are left out (D-INDEX-JOINS-BASKET: each is held once).
-fn offered(c: &Connection, app: &App, config: Option<&Value>) -> Result<Vec<IndexTile>, WebError> {
+/// D-INDEX-SYNC-FIRST: only the rows the provider configured now ranked (none before its catalogue is `ready`).
+fn offered(c: &Connection, app: &App, config: Option<&Value>) -> Result<Vec<IndexTile>, WebError> { Ok(offer(c, app, config)?.0) }
+
+/// `offered`, and whether the venue offers any index before the held ones are left out (the empty list's line).
+fn offer(c: &Connection, app: &App, config: Option<&Value>) -> Result<(Vec<IndexTile>, bool), WebError> {
+    if !crate::jobs::categories::ready(c).map_err(engine)? { return Ok((vec![], false)) }
+    let attested = attested(c)?;
     let held = super::grouped::held_external_ids(c, app, config)?;
-    let all: Vec<IndexTile> = tiles(c, app, None)?.into_iter().filter(|tile| !held.contains(&tile.external_id)).collect();
-    let Some(venue) = super::keys::venue(c, super::assets::venue_in_force(c, config)?)? else { return Ok(all) };
-    if refusal(c, app, &venue.class)?.is_some() { return Ok(vec![]) }
-    Ok(all.into_iter().filter(|tile| tile.top || tile.venues.is_empty() || tile.venues.contains(&venue.class)).collect())
+    let mut all: Vec<IndexTile> = tiles(c, app, None)?.into_iter().filter(|tile| attested.contains(&tile.row_id)).collect();
+    if let Some(venue) = super::keys::venue(c, super::assets::venue_in_force(c, config)?)? {
+        if refusal(c, app, &venue.class)?.is_some() { return Ok((vec![], false)) }
+        all.retain(|tile| tile.top || tile.venues.is_empty() || tile.venues.contains(&venue.class));
+    }
+    let any = !all.is_empty();
+    Ok((all.into_iter().filter(|tile| !held.contains(&tile.external_id)).collect(), any))
+}
+
+fn engine(e: crate::engine::EngineError) -> WebError { WebError::Config(format!("{e:?}")) }
+
+/// The `indices` rows ranked by the provider configured now, under its fingerprint (engine::index::ranked_row's rule).
+fn attested(c: &Connection) -> Result<std::collections::HashSet<i64>, WebError> {
+    let (Some(provider), Some(fingerprint)) = (crate::engine::provider::ranking_provider(c).map_err(engine)?, crate::engine::provider::fingerprint(c).map_err(engine)?) else { return Ok(Default::default()) };
+    let mut s = c.prepare("SELECT index_id FROM rust_index_rankings WHERE provider = ?1 AND fingerprint = ?2")?;
+    let ids = s.query_map([provider, fingerprint.as_str()], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// D-INDEX-SYNC-FIRST: the Index view while the provider's catalogue is not `ready`: the provider's mark, "Syncing…" and a
+/// bar (jobs::progress), or the line saying the sync stopped and when it tries again. The view polls itself meanwhile.
+pub(crate) struct Syncing { pub(crate) mark: String, pub(crate) bar: Option<(String, String)>, pub(crate) line: String, pub(crate) stopped: bool, pub(crate) url: String }
+
+fn syncing(c: &Connection, app: &App, ctx: &Ctx) -> Result<Option<Syncing>, WebError> {
+    use crate::jobs::{progress, reference, setup_sync};
+    if crate::jobs::categories::ready(c).map_err(engine)? { return Ok(None) }
+    let deltabadger = crate::web::bots::market_data(c, app)?.0;
+    let mark = if deltabadger { format!("{}<span>deltabadger</span>", include_str!("../../../templates/svg/_40x30_logo.html")) }
+               else { include_str!("../../../templates/svg/_coingecko_wordmark.html").to_string() };
+    let url = ctx.path(INDEX_VIEW);
+    let at = |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    if let Some(p) = progress::snapshot() {
+        // The bar's controller runs linearly from start to end: start is where `fraction` of the run lies behind now.
+        let done = if p.fraction > 0.0 { p.remaining * p.fraction / (1.0 - p.fraction) } else { 0.0 };
+        let (start, end) = (ctx.now - chrono::Duration::milliseconds((done * 1000.0) as i64), ctx.now + chrono::Duration::milliseconds((p.remaining * 1000.0) as i64));
+        let line = if p.late { ctx.t("bot.setup.index_sync.late") }
+                   else if p.remaining < 60.0 { ctx.t("bot.setup.index_sync.under_a_minute") }
+                   else { i18n::t(ctx.locale, "bot.setup.index_sync.minutes_left", &[("minutes", i18n::Arg::Text(&((p.remaining / 60.0).ceil() as i64).to_string()))]) };
+        return Ok(Some(Syncing { mark, bar: Some((at(start), at(end))), line, stopped: false, url }));
+    }
+    let listed = app.job_wakers().map(|w| w.listing()).unwrap_or_default();
+    let busy = listed.iter().any(|l| [setup_sync::NAME, reference::TICKERS, reference::ASSETS, reference::INDICES].contains(&l.name) && (l.running || l.woken));
+    let pending = matches!(crate::app_config::get(c, &app.cipher, "setup_sync_status").map_err(WebError::Config)?.as_deref(), Some("pending" | "in_progress"));
+    // A request just made (the save that connected the provider), before the runner lists its wake.
+    let asked: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM app_configs WHERE key = ?1 AND updated_at >= ?2)",
+        rusqlite::params![setup_sync::REQUEST, crate::codec::format_time(ctx.now - chrono::Duration::minutes(2))], |r| r.get(0))?;
+    if busy || pending || asked { return Ok(Some(Syncing { mark, bar: None, line: ctx.t("bot.setup.index_sync.starting"), stopped: false, url })) }
+    let next = listed.iter().find(|l| l.name == reference::INDICES && l.scope.is_none()).and_then(|l| l.retry_at.or(l.scheduled));
+    let zone = ctx.user().map_or("UTC", |user| user.time_zone.as_str());
+    let line = match next {
+        Some(next) => i18n::t(ctx.locale, "bot.setup.index_sync.next_try", &[("time", i18n::Arg::Text(&crate::web::timezone::local(next, zone).format("%H:%M").to_string()))]),
+        None => ctx.t("bot.setup.index_sync.stopped"),
+    };
+    Ok(Some(Syncing { mark, bar: None, line, stopped: true, url }))
 }
 
 #[derive(Template)]
 #[template(path = "wizard/index/assets.html")]
 struct AssetsView<'a> { v: &'a Ctx, switch: String, error: Option<String>, configured: bool, admin: bool, widget: Option<String>, providers: String,
-    action: String, csrf: &'a str, tiles: Vec<IndexTile>,
+    action: String, csrf: &'a str, tiles: Vec<IndexTile>, syncing: Option<Syncing>, resync_url: String,
+    /// The line of an empty list with no search typed (every index held, or none for the venue).
+    empty: String,
     /// The selection (wizard/_chosen.html): its assets, its indexes, the × and Next.
     chosen: Vec<super::Chip>, held: Vec<super::grouped::Held>, remove_url: String, remove_title: String, next_url: String, next_label: String }
 
@@ -220,12 +278,21 @@ pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>,
     let provider = ctx.params.query("provider").filter(|p| matches!(*p, "coingecko" | "deltabadger"));
     let widget = match provider { Some(provider) if !configured && admin => Some(crate::web::settings::keys::market_data(c, app, ctx, &csrf, false, None, Some(provider))?), _ => None };
     let providers = crate::web::settings::sections::market_data_providers(ctx, "modal_content", |key| ctx.path(&format!("{INDEX_VIEW}&provider={key}")));
-    let tiles = if configured { offered(c, app, config)? } else { vec![] };
+    let syncing = if configured { syncing(c, app, ctx)? } else { None };
+    let (tiles, any) = if configured && syncing.is_none() { offer(c, app, config)? } else { (vec![], false) };
+    let exchange = exchange_name(c, super::assets::venue_in_force(c, config)?)?;
+    let empty = match (any, exchange.as_deref()) {
+        (true, Some(name)) => i18n::t(ctx.locale, "bot.setup.index_sync.all_held_on", &[("exchange", i18n::Arg::Text(name))]),
+        (true, None) => ctx.t("bot.setup.index_sync.all_held"),
+        (false, Some(name)) => i18n::t(ctx.locale, "bot.setup.index_sync.none_on", &[("exchange", i18n::Arg::Text(name))]),
+        (false, None) => ctx.t("bot.setup.index_sync.none"),
+    };
     // Next here posts what the Asset view's does: the same warning when it would go nowhere.
     let error = match error { Some(error) => Some(error), None => super::assets::no_common_warning(c, app, ctx, config)? };
     let chosen = chips(c, &chosen_ids(config))?;
     let held = super::grouped::held(c, ctx, config)?;
     let content = AssetsView { v: ctx, switch: super::kind_switch(ctx, true)?, error, configured, admin, widget, providers, action: ctx.path(PICK), csrf: &csrf, tiles,
+                               syncing, resync_url: ctx.path("/settings/resync_assets"), empty,
                                chosen, held, remove_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/remove"), remove_title: ctx.t("bot.dca_multi_asset.remove_asset"),
                                next_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/advance"), next_label: ctx.t("button.next") }.render()?;
     let venue = super::assets::venue_in_force(c, config)?;
@@ -308,7 +375,9 @@ fn exchange_page(c: &Connection, ctx: &Ctx, csrf: &str, config: Option<&Value>) 
     let category = settings.get("index_category_id").and_then(Value::as_str).filter(|id| !crate::v2::blank(id));
     let types: Option<Vec<String>> = match (settings.get("index_type").and_then(Value::as_str), category) {
         (Some("category"), Some(id)) => {
-            let available: Option<Option<String>> = c.query_row("SELECT available_exchanges FROM indices WHERE external_id = ?1 ORDER BY id LIMIT 1", [id], |r| r.get(0)).optional()?;
+            // The row the provider ranked, before a stale one of the same id (an old seed's, a previous provider's).
+            let available: Option<Option<String>> = c.query_row("SELECT available_exchanges FROM indices i WHERE external_id = ?1 \
+                ORDER BY EXISTS (SELECT 1 FROM rust_index_rankings r WHERE r.index_id = i.id) DESC, id LIMIT 1", [id], |r| r.get(0)).optional()?;
             let keys: Vec<String> = available.flatten().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|v| v.as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default();
             (!keys.is_empty()).then_some(keys)
         }

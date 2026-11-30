@@ -5,6 +5,7 @@ use super::coingecko::{self, Clients};
 use super::data_api::{self, ApiError, DataApi, MAX_REFERENCE_BODY};
 use super::import::{self, present, truthy};
 use super::synchronizer::{self, Catalogues};
+use super::progress;
 use super::schedule::{Jitter, Schedule};
 use super::{Cx, Job, JobFuture, Outcome, Retry, Spec, Wake, DEADLINE};
 use crate::app_config;
@@ -237,7 +238,8 @@ pub fn name_id(ty: &str) -> String {
 async fn tickers<T: Transport>(api: &DataApi<T>, cx: &Cx<'_>) -> Outcome {
     let venues = match cx.db.run(|c, _| venues(c)).await { Ok(v) => v, Err(m) => return Outcome::Failed(m) };
     let (mut failed, mut refreshed) = (vec![], false);
-    for (id, ty) in venues {
+    for (i, (id, ty)) in venues.into_iter().enumerate() {
+        if i > 0 { progress::tick(progress::Phase::Tickers); } else { progress::enter(progress::Phase::Tickers); }
         let name = name_id(&ty);
         let result = match api.tickers(&name).await {
             Err(e) => Err(e.message()),
@@ -258,6 +260,7 @@ async fn tickers<T: Transport>(api: &DataApi<T>, cx: &Cx<'_>) -> Outcome {
         };
         if let Err(m) = result { failed.push(format!("{name}: {m}")); }
     }
+    progress::tick(progress::Phase::Tickers);
     if failed.is_empty() && !refreshed { return Outcome::NothingNew; }
     if failed.is_empty() { Outcome::Done } else { Outcome::Failed(failed.join("; ")) }
 }
@@ -276,7 +279,8 @@ async fn indices<T: Transport>(api: &DataApi<T>, cx: &Cx<'_>) -> Outcome {
     let now = cx.clock.now();
     let plan = cx.db.run(move |_, _| {
         let rows = take_data(body)?;
-        if !present(&rows) { return Ok((vec![], None)); } // `return if indices_data.blank?`
+        // Only `{"data": [...]}` says what the provider lists; an empty list is a complete (empty) catalogue.
+        if !present(&rows) { return Ok((vec![], rows.as_array().map(|_| Default::default()))); } // `return if indices_data.blank?`
         let list = rows.as_array().ok_or_else(|| "the indices payload's data is not a list".to_string())?;
         // A17-4 r18: validated when every row names a non-empty string external_id (the payload is non-empty here).
         let listed: Option<std::collections::HashSet<String>> = list.iter()
@@ -287,7 +291,13 @@ async fn indices<T: Transport>(api: &DataApi<T>, cx: &Cx<'_>) -> Outcome {
     let result = match plan {
         Ok(rows) if rows.is_empty() => { // 2.x writes nothing; the indices keep their age
             let now = cx.clock.now();
-            return match cx.db.run(move |c, _| crate::engine::model::locked(c, |tx| crate::engine::index::mark_resync_all(tx, now)).map_err(|e| format!("{e:?}"))).await {
+            let complete = listed.is_some();
+            return match cx.db.run(move |c, _| crate::engine::model::locked(c, |tx| {
+                if complete && crate::engine::provider::fingerprint(tx)?.as_deref() == Some(&captured) {
+                    crate::app_config::set_plain(tx, super::categories::READY, &captured, now).map_err(crate::engine::EngineError::Data)?;
+                }
+                crate::engine::index::mark_resync_all(tx, now)
+            }).map_err(|e| format!("{e:?}"))).await {
                 Ok(_) => { cx.wakers.wake_engine(); Outcome::NothingNew }
                 Err(e) => Outcome::Failed(e),
             };
@@ -301,6 +311,8 @@ async fn indices<T: Transport>(api: &DataApi<T>, cx: &Cx<'_>) -> Outcome {
                 if crate::engine::provider::fingerprint(tx)?.as_deref()!=Some(&captured) {return Err(crate::engine::EngineError::Data("index configuration changed during refresh".into()));}
                 if let Some(listed) = &listed { super::categories::apply_catalogue(tx, "data-api", listed, now)?; }
                 crate::engine::provider::record(tx,&captured,now)?;
+                // A complete pull: this provider's catalogue is synced (the Index view lists it).
+                crate::app_config::set_plain(tx, super::categories::READY, &captured, now).map_err(crate::engine::EngineError::Data)?;
                 crate::engine::index::mark_resync_all(tx,now).map(|_|())
             }).map_err(|_|"index configuration changed during refresh; refresh again".to_string())
         }).await {Ok(())=>{cx.wakers.wake_engine();Outcome::Done},Err(e)=>Outcome::Failed(e)},
@@ -329,9 +341,16 @@ pub async fn coingecko_indices(cg: &Clients, cx: &Cx<'_>) -> Outcome {
     }).await;
     let (key,captured) = match captured { Ok(Some(v))=>v, Ok(None)=>return Outcome::NothingNew, Err(e)=>return Outcome::Failed(e) };
     let client = cg(&key);
+    // A first pass outside the setup run (a retry, the schedule) shows its own bar.
+    let fp = captured.clone();
+    let first = cx.db.run(move |c, _| Ok(crate::app_config::get_plain(c, super::categories::READY)?.as_deref() != Some(fp.as_str()))).await.unwrap_or(false);
+    let owned = first && progress::begin(&[(progress::Phase::Indices, 2 + progress::CATEGORIES_PRIOR, progress::REQUEST_SECS)]);
+    progress::enter(progress::Phase::Indices);
     let mut tally = super::categories::Tally::default();
     tally.add(top_coins(&*client, &captured, cx).await);
+    progress::tick(progress::Phase::Indices);
     if tally.rate_limited.is_none() { super::categories::pass(&*client, &captured, cx, &mut tally).await; }
+    if owned { progress::end(); }
     tally.outcome()
 }
 
@@ -405,7 +424,9 @@ async fn coingecko_assets(cg: &Clients, cx: &Cx<'_>) -> Outcome {
     let mut by_id: std::collections::HashMap<String, Value> = Default::default();
     for (i, batch) in batches.iter().enumerate() {
         if i == 100 { return Outcome::Failed("Too many attempts to get coins with market data from CoinGecko. Adjust the number of pages in the loop if needed.".into()); }
-        let rows = match client.markets(Some(batch), None, 250, 1).await {
+        let answer = client.markets(Some(batch), None, 250, 1).await;
+        progress::tick(progress::Phase::Assets);
+        let rows = match answer {
             Ok(Value::Array(rows)) => rows,
             Ok(other) => return Outcome::Failed(format!("no implicit conversion of {} into Array", v2_class(&other))),
             Err(e) => return api_failure(e),

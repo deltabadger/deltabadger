@@ -4,6 +4,20 @@ es:
             api_not_available: 'La API del Exchange no está disponible'
             connect_to: 'Conectar %{name}'
             assets_syncing: "Estamos sincronizando los activos de este exchange: vuelve a comprobarlo en un momento."
+            index_sync:
+                syncing: "Sincronizando…"
+                starting: "Iniciando…"
+                minutes_left: "Quedan unos %{minutes} min"
+                under_a_minute: "Queda menos de un minuto"
+                late: "Está tardando más de lo esperado"
+                stopped: "La sincronización se detuvo antes de terminar."
+                next_try: "La sincronización se detuvo antes de terminar. Próximo intento a las %{time}."
+                sync_now: "Sincronizar ahora"
+                ask_admin: "Tu administrador puede reintentarlo en Ajustes."
+                all_held: "Has añadido todos los índices disponibles."
+                all_held_on: "Has añadido todos los índices disponibles en %{exchange}."
+                none: "No hay ningún índice disponible."
+                none_on: "No hay ningún índice disponible en %{exchange}."
             stocks_ask_admin: "Pide a tu administrador que active el trading de acciones."
             stocks_activate_cta: "Activar el trading de acciones en los ajustes"
             add_more_assets: "Añadir más activos"

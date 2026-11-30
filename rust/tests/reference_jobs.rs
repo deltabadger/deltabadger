@@ -587,7 +587,7 @@ async fn empty_assets_and_indices_payloads_refresh_nothing() {
     for (job, now) in [(reference::ASSETS, "2026-10-02T00:20:00Z"), (reference::INDICES, "2026-10-02T10:30:00Z")] {
         let (d, c) = db();
         assert_eq!(run(job, scripted(&t), c, now).await, Outcome::NothingNew, "{job}: 2.x writes nothing, and the source keeps its age");
-        assert_eq!(one::<i64>(&reopen(&d), "SELECT count(*) FROM app_configs"), 0, "{job}: not even an incomplete mark");
+        assert_eq!(one::<i64>(&reopen(&d), "SELECT count(*) FROM app_configs WHERE key <> 'rust_job.indices_ready'"), 0, "{job}: not even an incomplete mark");
     }
 }
 
@@ -959,7 +959,13 @@ fn cg_install(coins: &[&str]) -> (tempfile::TempDir, Connection, seed::Seeded) {
     let c = o.primary;
     set_coingecko(&c, CG_KEY);
     for coin in coins { cg_listed(&c, &s, coin); }
+    cg_synced(&c);
     (d, c, s)
+}
+/// The key's first pass done (jobs::categories::READY): the runs ask the daily slice. A test of the first pass clears it.
+fn cg_synced(c: &Connection) {
+    let fp = deltabadger::engine::provider::fingerprint(c).unwrap().unwrap();
+    deltabadger::app_config::set_plain(c, deltabadger::jobs::categories::READY, &fp, at("2026-01-01T00:00:00Z")).unwrap();
 }
 /// An asset with an available, trading-enabled EUR ticker on the seeded venue.
 fn cg_listed(c: &Connection, s: &seed::Seeded, coin: &str) -> i64 {
@@ -1256,7 +1262,7 @@ async fn a_second_run_in_the_slot_asks_the_list_only_and_a_key_change_asks_every
     let t = cg_transport();
     script(&t);
     assert_eq!(cg_run(&d, &t, "2026-10-02T13:00:00Z").await, Outcome::Done);
-    assert_eq!(asked(&t), ["ping", "top-coins", "categories", "payments", "oracle"]);
+    assert_eq!(asked(&t), ["ping", "top-coins", "categories", "oracle", "payments"], "a new key's first pass: every listed category, the followed first");
 }
 
 /// D-CG-INDEX-429-STOPS: a 429 on the list, on Top Coins or mid-slice asks nothing more, keeps every committed unit, and ends
@@ -1709,4 +1715,56 @@ async fn the_data_api_pull_retires_what_a_validated_payload_no_longer_lists() {
     let c = reopen(&d);
     assert!(retirements(&c).is_empty(), "listed again: un-retired");
     assert_eq!(retired_lines(&c), [bot], "no second line");
+}
+
+/// D-INDEX-SYNC-FIRST: a key's first pass asks every listed category, not the day's slice. Cut by a 429, it goes on the
+/// next day where it stopped (a ranked or disqualified category is not asked again); the whole pass, and only it, marks
+/// the catalogue ready, after which the runs ask the slice.
+#[tokio::test(flavor = "current_thread")]
+async fn a_keys_first_pass_asks_every_category_goes_on_after_a_429_and_then_marks_the_catalogue_ready() {
+    use deltabadger::jobs::categories::{self, READY};
+    let (d, c, _s) = cg_install(&["coin-a", "coin-b", "coin-c"]);
+    c.execute("DELETE FROM app_configs WHERE key = ?1", [READY]).unwrap(); // the key has not synced yet
+    let three = members(&[("coin-a", 3.0), ("coin-b", 2.0), ("coin-c", 1.0)]);
+    let list = json!([category("alpha", "A"), category("beta", "B"), category("gamma", "G")]);
+    let ready = |d: &tempfile::TempDir| { let c = reopen(d); deltabadger::engine::provider::bind(&c, &seed::cipher(), &|_| None).unwrap(); categories::ready(&c).unwrap() };
+
+    let t = cg_transport();
+    t.reply(CATS_KEY, 200, list.clone()).reply(&cat_key("alpha"), 200, three.clone()).reply(&cat_key("beta"), 429, json!({}));
+    assert!(matches!(cg_run(&d, &t, CG_NOW).await, Outcome::RateLimited(_)));
+    assert_eq!(asked(&t), ["ping", "top-coins", "categories", "alpha", "beta"], "every listed category, whatever the slice, until the 429");
+    assert!(!ready(&d), "a pass cut short is not the catalogue");
+
+    let t = cg_transport();
+    t.reply(CATS_KEY, 200, list.clone()).reply(&cat_key("beta"), 200, members(&[("coin-a", 1.0)])).reply(&cat_key("gamma"), 429, json!({}));
+    assert!(matches!(cg_run(&d, &t, "2026-10-03T10:31:00Z").await, Outcome::RateLimited(_)));
+    assert_eq!(asked(&t), ["ping", "top-coins", "categories", "beta", "gamma"], "the next day: alpha is ranked, the rest asked");
+    assert!(!ready(&d));
+
+    let t = cg_transport();
+    t.reply(CATS_KEY, 200, list.clone()).reply(&cat_key("gamma"), 200, three.clone());
+    assert_eq!(cg_run(&d, &t, "2026-10-04T10:31:00Z").await, Outcome::Done);
+    assert_eq!(asked(&t), ["ping", "top-coins", "categories", "gamma"], "beta was disqualified once: not asked again");
+    assert!(ready(&d), "the whole pass: the catalogue is ready");
+    assert_eq!(one::<i64>(&reopen(&d), "SELECT count(*) FROM app_configs WHERE key = 'rust_job.indices_first_pass'"), 0, "its progress is gone");
+
+    let t = cg_transport();
+    t.reply(CATS_KEY, 200, list);
+    assert_eq!(cg_run(&d, &t, "2026-10-04T12:00:00Z").await, Outcome::NothingNew);
+    assert_eq!(asked(&t), ["ping", "categories"], "ready: the slot's slice is done, Top Coins current");
+}
+
+/// D-INDEX-SYNC-FIRST on data-api: a complete pull (an empty list included) marks the catalogue ready; an answer that
+/// says nothing of the list does not.
+#[tokio::test(flavor = "current_thread")]
+async fn a_complete_data_api_pull_marks_the_catalogue_ready_and_a_malformed_one_does_not() {
+    for (body, ready) in [(json!({ "data": [] }), true), (json!({}), false), (json!({ "data": null }), false)] {
+        let (d, c) = db();
+        let t = ScriptedTransport::default();
+        t.reply("GET /api/v2/indices", 200, body.clone());
+        run(reference::INDICES, scripted(&t), c, "2026-10-02T10:30:00Z").await;
+        let c = reopen(&d);
+        let marked = deltabadger::app_config::get_plain(&c, deltabadger::jobs::categories::READY).unwrap();
+        assert_eq!(marked.is_some(), ready, "{body}: {marked:?}");
+    }
 }

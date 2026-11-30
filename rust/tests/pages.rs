@@ -493,8 +493,20 @@ fn before(dir: &Path, what: &str, cipher: &deltabadger::crypto::Cipher) {
                 c.execute("INSERT INTO indices (external_id, source, name, top_coins, top_coins_by_exchange, available_exchanges, created_at, updated_at) \
                            VALUES (?1, 'coingecko', ?2, '[\"eth\",\"solana\",\"ada-coin\"]', '{}', '{}', '2026-01-01', '2026-01-01')",
                           (format!("a-rather-long-category-identifier-number-{n:03}"), format!("Category {n}"))).unwrap();
+                ranked(&c, c.last_insert_rowid());
             }
             66
+        }
+        // D-INDEX-SYNC-FIRST: the provider's catalogue not synced yet; synced, but no row of it ranked.
+        "catalogue_unsynced" => c.execute("DELETE FROM app_configs WHERE key = ?1", [deltabadger::jobs::categories::READY]).unwrap(),
+        "unrank_all" => c.execute("DELETE FROM rust_index_rankings", []).unwrap(),
+        // D-INDEX-SYNC-FIRST: the provider's catalogue as its first sync leaves it: every row ranked, the catalogue ready.
+        "catalogue_synced" => {
+            let Some(fingerprint) = deltabadger::engine::provider::fingerprint(&c).unwrap() else { return };
+            let ids: Vec<i64> = c.prepare("SELECT id FROM indices").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            for id in &ids { ranked(&c, *id); }
+            deltabadger::app_config::set_plain(&c, deltabadger::jobs::categories::READY, &fingerprint, chrono::Utc::now()).unwrap();
+            ids.len()
         }
         "big_indices" => {
             for external in ["big-a", "big-b"] {
@@ -645,6 +657,7 @@ async fn run(dir: &Path) -> Value {
     let mut responses = vec![];
     let mut pages_seen: Vec<String> = vec![];
     let mut etags: BTreeMap<String, String> = BTreeMap::new();
+    if scenario["catalogue_synced"] == true { before(dir, "catalogue_synced", &app.cipher); }
     for (index, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
         progress(format!("  step {index}: {} {}", step["method"].as_str().unwrap_or("GET"), step["path"].as_str().unwrap_or("?")), true);
         now += chrono::Duration::seconds(step["advance"].as_i64().unwrap_or(0));
@@ -4888,6 +4901,8 @@ mod index_in_wizard {
         let sign_in: Vec<Value> = scenario["steps"].as_array().unwrap()[..2].to_vec();
         assert!(sign_in[1]["path"] == "/login" && sign_in[1]["method"] == "POST", "{name} signs in first");
         scenario["steps"] = json!([sign_in, steps].concat());
+        // These walks start on a provider whose index catalogue has synced (D-INDEX-SYNC-FIRST).
+        scenario["catalogue_synced"] = json!(true);
         std::fs::write(dir.path().join("scenario.json"), scenario.to_string()).unwrap();
         let answers = run(dir.path()).await["responses"].as_array().unwrap()[2..].to_vec();
         (dir, answers)
@@ -4992,7 +5007,7 @@ async fn index_in_wizard_the_chooser_is_skipped_and_the_switch_shows_one_list_at
     in_sheet(&answers[4]);
     assert_eq!(switch(&answers[4]), switch_of("", true));
     assert_eq!(index_rows(&answers[4]), rows_of(&["nasdaq-100", "top-coins", "layer-1"]));
-    assert!(!raw(&answers[4]).contains("wizard-assets") && !raw(&answers[4]).contains("sheet__next"), "no basket, no Next");
+    assert!(!raw(&answers[4]).contains("sheet__next"), "nothing chosen: no Next");
     assert_eq!(config(&answers[4]), config(&answers[3]), "a GET of the step writes nothing");
     // Each row: the name, the members' stack, the description under them (its whole text in `title`), or the name alone.
     let page = scraper::Html::parse_document(&raw(&answers[4]));
@@ -5141,6 +5156,43 @@ async fn index_in_wizard_the_index_track_on_each_step_in_both_orders() {
     assert_eq!(went(&answers[7]), (302, "/bots/dca_indexes/add_api_key/new".into()));
     assert_eq!(went(&answers[8]), (302, "/bots/dca_indexes/pick_spendable_asset/new".into()));
     assert_eq!(track(&answers[9]), [format!("Kraken:done GET {exchange}"), format!("Top 10:done GET {assets}"), "Currency:current plain".into()]);
+}
+
+/// D-INDEX-SYNC-FIRST: before the provider's catalogue has synced, the Index view shows the provider's mark and "Syncing…"
+/// (no search, no list) and refuses a pick; once synced, the list; an empty list says why, not "No results found".
+#[tokio::test(flavor = "current_thread")]
+async fn index_in_wizard_no_list_before_the_providers_catalogue_has_synced() {
+    let before = |mut step: Value, what: &str| { step["before"] = json!(what); step };
+    let index_view = format!("{ASSETS}?kind=index");
+    let pick = |kind: &str, id: &str| post("/bots/dca_indexes/pick_index", json!({"index_type": kind, "index_category_id": id, "index_name": id}));
+    let (_dir, answers) = walk("wizard_index_kraken_key", vec![
+        get("/bots/new", "modal"),                                                   // 0
+        get("/bots/dca_single_assets/pick_exchange/new", "modal"),                   // 1
+        post("/bots/dca_single_assets/order", json!({"flow": "asset_first"})),       // 2
+        before(get(&index_view, "modal_content"), "catalogue_unsynced"),             // 3 not synced
+        pick("top", ""),                                                             // 4 refused
+        before(get(&index_view, "modal_content"), "catalogue_synced"),               // 5 synced: the list
+        before(get(&index_view, "modal_content"), "unrank_all"),                     // 6 nothing ranked
+        before(pick("top", ""), "catalogue_synced"),                                 // 7
+        pick("category", "layer-1"),                                                 // 8
+        pick("category", "nasdaq-100"),                                              // 9
+        get(&index_view, "modal_content"),                                           // 10 every index held
+    ]).await;
+    let page = |at: usize| scraper::Html::parse_document(&raw(&answers[at]));
+    let text = |at: usize, css: &str| page(at).select(&select(css)).map(|e| e.text().collect::<String>()).collect::<Vec<_>>();
+    let syncing = deltabadger::web::i18n::text("en", "bot.setup.index_sync.syncing", &[]);
+    assert_eq!(text(3, ".index-sync .index-sync__title"), std::slice::from_ref(&syncing), "the provider's mark and Syncing…");
+    assert!(page(3).select(&select(".index-sync .index-sync__mark svg")).next().is_some(), "the provider's mark");
+    assert!(page(3).select(&select("input[data-index-filter-target=input]")).next().is_none(), "no search while syncing");
+    assert!(index_rows(&answers[3]).is_empty() && text(3, "p.index-rows__empty").is_empty(), "no list, no empty line");
+    assert_eq!(answers[4]["status"], 422, "a pick before the catalogue synced is refused");
+    assert!(text(4, ".index-sync__title") == [syncing], "and the view still syncs");
+    assert!(page(5).select(&select(".index-sync")).next().is_none());
+    assert_eq!(index_rows(&answers[5]), rows_of(&["nasdaq-100", "top-coins", "layer-1"]));
+    assert_eq!(text(6, "p.index-rows__empty"), [deltabadger::web::i18n::text("en", "bot.setup.index_sync.none", &[])], "synced, nothing ranked");
+    for at in [7, 8, 9] { assert_eq!(went(&answers[at]).0, 302, "{at}: {}", raw(&answers[at])); }
+    assert!(index_rows(&answers[10]).is_empty());
+    assert_eq!(text(10, "p.index-rows__empty"), [deltabadger::web::i18n::text("en", "bot.setup.index_sync.all_held", &[])], "every index held: says so");
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -946,6 +946,9 @@ pub async fn reference(dir: &Path) -> Result<Value, EngineError> {
     let env = move |k: &str| env_map[k].as_str().map(String::from);
     // The index writers rank what they write (A17-4); a 2.x-built scratch has no rankings table. No row is ranked here.
     rankings_table(&o.primary)?;
+    // A 2.x install's index catalogue has synced (jobs::categories::READY): its runs ask the daily slice, as 2.x's do.
+    crate::engine::provider::bind(&o.primary, &cipher, &env)?;
+    if let Some(fp) = crate::engine::provider::fingerprint(&o.primary)? { crate::app_config::set_plain(&o.primary, crate::jobs::categories::READY, &fp, at).map_err(EngineError::Data)?; }
     let before = reference_snapshot(&o.primary, &cipher)?;
     let transport = ScriptedTransport::from_script(&scenario["script"]);
     let api = data_api::config(&env, &o.primary, &cipher).map_err(EngineError::Data)?

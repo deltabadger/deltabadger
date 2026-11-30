@@ -65,6 +65,23 @@ pub const SETUP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(9
 
 enum Branch { DataApi(Config), CoinGecko, Neither }
 
+/// A data-api venue's tickers, and its assets or indices pull, in seconds before measured (jobs::progress).
+const DATA_API_VENUE_SECS: f64 = 4.0;
+const DATA_API_STEP_SECS: f64 = 20.0;
+
+/// The bar's step for a sync this job runs (none for the stocks, which come after the indices).
+fn phase_of(name: &str) -> Option<super::progress::Phase> {
+    use super::progress::Phase;
+    if name == reference::TICKERS { Some(Phase::Tickers) } else if name == reference::ASSETS { Some(Phase::Assets) } else if name == reference::INDICES { Some(Phase::Indices) } else { None }
+}
+
+/// The run's units: the crypto venues whose tickers it syncs, and the crypto assets CoinGecko is asked about.
+fn units(c: &rusqlite::Connection) -> Result<(usize, usize), String> {
+    let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).map(|n| n.max(0) as usize).map_err(|e| e.to_string());
+    Ok((n("SELECT count(*) FROM exchanges WHERE available = 1 AND type NOT IN ('Exchanges::Alpaca', 'Exchanges::Ibkr')")?,
+        n("SELECT count(*) FROM assets WHERE category = 'Cryptocurrency' AND external_id IS NOT NULL")?))
+}
+
 impl<T: Transport + 'static> Job for SeedAndSync<T> {
     fn spec(&self) -> Spec {
         Spec { name: NAME, scope: None, schedule: None, jitter: Jitter::NONE, retry: Retry::None, deadline: SETUP_DEADLINE }
@@ -85,14 +102,23 @@ impl<T: Transport + 'static> Job for SeedAndSync<T> {
                     None if crate::market_data::read(c, cipher, &crate::market_data::Env::read(&lookup))?.coingecko() => Branch::CoinGecko,
                     None => Branch::Neither,
                 };
-                Ok((branch, request))
+                Ok((branch, request, units(c)?))
             }).await;
-            let (config, request) = match config { Ok((b, r)) => (Ok(b), r), Err(e) => (Err(e), None) };
+            let (config, request, (venues, crypto)) = match config { Ok((b, r, u)) => (Ok(b), r, u), Err(e) => (Err(e), None, (0, 0)) };
+            // The Index view's bar (jobs::progress): the steps before the indices are listed, in this run's units.
+            use super::progress::{self, Phase};
+            let owned = match &config {
+                Ok(Branch::CoinGecko) => progress::begin(&[(Phase::Tickers, venues, progress::VENUE_SECS), (Phase::Assets, crypto.div_ceil(250), progress::REQUEST_SECS),
+                                                           (Phase::Indices, 2 + progress::CATEGORIES_PRIOR, progress::REQUEST_SECS)]),
+                Ok(Branch::DataApi(_)) => progress::begin(&[(Phase::Tickers, venues, DATA_API_VENUE_SECS), (Phase::Assets, 1, DATA_API_STEP_SECS), (Phase::Indices, 1, DATA_API_STEP_SECS)]),
+                _ => false,
+            };
             let mut keep_request = false;
             let failure = match config {
                 Ok(Branch::CoinGecko) => {
                     for name in COINGECKO_SYNCS {
                         let sub = Cx { db: cx.db.clone(), clock: cx.clock, wakers: cx.wakers.clone() };
+                        if let Some(phase) = phase_of(name) { progress::enter(phase); }
                         let outcome = if name == reference::TICKERS {
                             super::synchronizer::run(&self.cg, &self.catalogues, &sub, true).await
                         } else {
@@ -108,7 +134,9 @@ impl<T: Transport + 'static> Job for SeedAndSync<T> {
                 Ok(Branch::DataApi(config)) => {
                     for name in SYNCS {
                         let sub = Cx { db: cx.db.clone(), clock: cx.clock, wakers: cx.wakers.clone() };
+                        if let Some(phase) = phase_of(name) { progress::enter(phase); }
                         let outcome = reference::run_once(name, Some((self.api)(config.clone())), sub).await;
+                        if name == reference::ASSETS || name == reference::INDICES { progress::tick(phase_of(name).unwrap_or(Phase::Indices)); }
                         // 2.x logs a failed sync and goes on; its record is the job's own.
                         record(&cx, name, outcome).await;
                     }
@@ -117,6 +145,7 @@ impl<T: Transport + 'static> Job for SeedAndSync<T> {
                 Ok(Branch::Neither) => Some("no market-data provider is configured: nothing to sync".to_string()),
                 Err(e) => Some(e),
             };
+            if owned { progress::end(); }
             if let Some(reason) = &failure { crate::engine::log(&format!("[setup] Sync failed: {reason}")); }
             // mark_sync_completed (only from in_progress), or mark_sync_failed (always), then the broadcast.
             let (failed, ended) = (failure.is_some(), cx.clock.now());

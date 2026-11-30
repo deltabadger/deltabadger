@@ -1498,6 +1498,17 @@ async fn a_real_browser_signs_in_and_sees_the_app_with_live_streams() -> Result<
         c.execute("INSERT INTO indices (external_id, source, name, description, top_coins, top_coins_by_exchange, available_exchanges, weight, created_at, updated_at) \
                    VALUES (?1, ?2, ?3, ?4, ?5, '{}', '{\"Exchanges::Kraken\":3}', 0, '2026-01-01', '2026-01-01')", (external, source, name, description, &coins))?;
     }
+    // D-INDEX-SYNC-FIRST: the provider's catalogue synced, both rows ranked by it; and as the provider's first sync would,
+    // again whenever the walk connects market data anew (its "switching market data back on").
+    deltabadger::engine::provider::bind(c, &common::seed::cipher(), &|_| None).unwrap();
+    common::seed::rank_indices(c, chrono::Utc::now());
+    let synced = dir.path().join("production.sqlite3");
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(200));
+        let Ok(c) = rusqlite::Connection::open(&synced) else { break };
+        if deltabadger::engine::provider::bind(&c, &common::seed::cipher(), &|_| None).is_err() { break }
+        if deltabadger::jobs::categories::ready(&c).is_ok_and(|ready| !ready) { common::seed::rank_indices(&c, chrono::Utc::now()); }
+    });
     let venue_server = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("POST")).and(wiremock::matchers::path("/api.kraken.com/0/private/GetApiKeyInfo"))
         .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({"error": [], "result": {"permissions": ["query-funds", "query-open-trades", "query-closed-trades", "modify-trades", "close-trades", "query-ledger"]}})))

@@ -156,6 +156,9 @@ async fn update(app: App, ctx: Ctx, stream_wanted: bool) -> Result<Response, Web
                 Some("deltabadger") => {
                     if !credentials_available(&tx, &inner)? { return Ok(None); }
                     config(crate::app_config::set(&tx, cipher, "market_data_provider", "deltabadger", now))?;
+                    // A claimed platform chosen again: its catalogue syncs, as a claim's does (the Index view waits for it).
+                    request_setup(&tx, &inner)?;
+                    requested = true;
                     Some("settings.market_data.updated")
                 }
                 _ => None,
