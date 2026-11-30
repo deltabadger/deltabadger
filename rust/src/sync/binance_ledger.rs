@@ -336,10 +336,39 @@ fn start(c: &Connection, key_id: i64, version: &crate::engine::model::Credential
 
 struct Symbol { base: String, quote: String, trading: bool }
 
-/// GET /api/v3/exchangeInfo: every symbol with its base, quote and whether it trades.
+/// GET /api/v3/exchangeInfo: every symbol with its base, quote and whether it trades. Binance lists every symbol it ever
+/// had (7 MB); reading it whole into one `Raw` held ~200 MB for a map under 1 MB. `lean_symbols` reads it a member and a
+/// symbol at a time; `symbols_whole` answers whatever the lean read cannot, as it always has.
 fn symbols(text: &str) -> Result<HashMap<String, Symbol>, Fail> {
     let node = page_of(text, "the exchange information", MAX_INFO_NODES)?;
-    let info = Raw::from_node(&node).map_err(|_| ("unreadable exchange information".to_string(), true))?;
+    lean_symbols(&node).map_or_else(|| symbols_whole(&node), Ok)
+}
+
+/// `symbols_whole`'s map, or None where it would refuse. serde's `Value` read of the whole answer is its read of each
+/// root member (wire took the syntax and caps nesting under serde's limit); serde_json's raw-value key is special only
+/// as an object's first key, checked here at the root, and nested objects meet it as they would whole.
+fn lean_symbols(node: &Node) -> Option<HashMap<String, Symbol>> {
+    let Node::Object(members) = node else { return None };
+    if members.first().is_some_and(|(k, _)| k == "$serde_json::private::RawValue") { return None; }
+    let mut list = None;
+    for (key, member) in members {
+        if key == "symbols" { list = Some(member); continue; }
+        serde_json::from_str::<Value>(&member.text()).ok()?;
+    }
+    let Some(Node::Array(items)) = list else { return None };
+    let mut out = HashMap::new();
+    for item in items {
+        // `objects`: the wire shape is an object, and its Value is what `Raw::from_node` reads.
+        if !matches!(item, Node::Object(_)) { return None; }
+        let s: Value = serde_json::from_str(&item.text()).ok()?;
+        let field = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_string);
+        out.insert(field("symbol")?, Symbol { base: field("baseAsset")?, quote: field("quoteAsset")?, trading: s["status"] == "TRADING" });
+    }
+    Some(out)
+}
+
+fn symbols_whole(node: &Node) -> Result<HashMap<String, Symbol>, Fail> {
+    let info = Raw::from_node(node).map_err(|_| ("unreadable exchange information".to_string(), true))?;
     let list = info.member("symbols").ok_or_else(|| ("unreadable exchange information".to_string(), true))?;
     let mut out = HashMap::new();
     for s in objects(list, "exchange information symbol")? {
@@ -747,6 +776,36 @@ pub fn candidate_symbols(all: &[(&str, &str, &str, bool)], coins: &HashSet<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every answer `symbols` gives, as it gave them before it stopped copying the whole answer: the map, or the error
+    /// and whether it is raised, in the same precedence.
+    #[test]
+    fn the_exchange_information_is_read_and_refused_as_before() {
+        let read = |text: &str| symbols(text).map(|m| {
+            let mut v: Vec<(String, String, String, bool)> = m.into_iter().map(|(n, s)| (n, s.base, s.quote, s.trading)).collect();
+            v.sort();
+            v
+        });
+        let info = ("unreadable exchange information".to_string(), true);
+        let list = ("unreadable exchange information symbol".to_string(), true);
+        let base = ("unreadable exchange information baseAsset".to_string(), true);
+        let sym = |n: &str, b: &str, q: &str, t: bool| (n.to_string(), b.to_string(), q.to_string(), t);
+        assert_eq!(read(r#"{"symbols":[{"symbol":"AB","baseAsset":"A","quoteAsset":"B","status":"TRADING"},{"symbol":"CD","baseAsset":"C","quoteAsset":"D"},
+                          {"symbol":"AB","baseAsset":"A2","quoteAsset":"B2","status":"BREAK"}],"rateLimits":[{"x":1}]}"#),
+                   Ok(vec![sym("AB", "A2", "B2", false), sym("CD", "C", "D", false)]));
+        assert_eq!(read("[]"), Err(info.clone()));
+        assert_eq!(read(r#"{"timezone":"UTC"}"#), Err(info.clone()));
+        assert_eq!(read(r#"{"symbols":{}}"#), Err(list.clone()));
+        assert_eq!(read(r#"{"symbols":[{"symbol":"A"},0]}"#), Err(list.clone()));
+        assert_eq!(read(r#"{"symbols":[{"symbol":"A"},{"symbol":"B","baseAsset":"B","quoteAsset":"C"}]}"#), Err(base.clone()));
+        assert_eq!(read(r#"{"symbols":[0,{"$serde_json::private::RawValue":0}]}"#), Err(info.clone()));
+        assert_eq!(read(r#"{"symbols":[{"symbol":"A"},{"$serde_json::private::RawValue":"null"}]}"#), Err(base));
+        assert_eq!(read(r#"{"$serde_json::private::RawValue":0,"symbols":[]}"#), Err(info.clone()));
+        assert_eq!(read(r#"{"symbols":[],"$serde_json::private::RawValue":0}"#), Ok(vec![]));
+        assert_eq!(read(r#"{"symbols":[],"meta":{"$serde_json::private::RawValue":0}}"#), Err(info));
+        // Not JSON: the body itself, not raised (page_of).
+        assert_eq!(read("<html>"), Err(("<html>".to_string(), false)));
+    }
 
     #[test]
     fn times_are_v2s_float_milliseconds() {
