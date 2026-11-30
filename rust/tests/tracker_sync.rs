@@ -35,14 +35,19 @@ async fn sync_renders_the_real_progress_fragment() {
     c.execute("UPDATE users SET confirmed_at=created_at,setup_completed=1",[]).unwrap();
     let hash: String = c.query_row("SELECT encrypted_password FROM users WHERE id=?1",[s.user_id],|r|r.get(0)).unwrap();
     let app = web::app(dir.path(),web::SECRET,TestClock::at("2026-09-10T12:00:30.123456Z"));
+    let wakers = deltabadger::jobs::Wakers::default();
+    app.attach_jobs(wakers.clone()).unwrap();
     let mut b = browser(&app,s.user_id,&hash);
     let response = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
-    assert_eq!(response.status,200);
-    assert_eq!(response.header("content-type"),Some("text/vnd.turbo-stream.html; charset=utf-8"));
-    assert!(response.body.starts_with("<turbo-stream action=\"append\" target=\"flash\"><template>"));
-    assert!(response.body.contains("id=\"sync-progress\""));
-    assert!(response.body.contains("Alpaca"));
-    assert!(!response.body.contains("test-key"));
+    // D-SYNC-STATUS-STREAM: no toast in the answer; the owner's sync_status stream shows it (web::sync_status), naming the
+    // account whose import was just asked for.
+    assert_eq!((response.status, response.body.as_str()),(204, ""));
+    let pending = wakers.pending();
+    let busy = |job: &str, scope: &str| pending.iter().any(|(j, sc)| j == job && sc.as_deref() == Some(scope));
+    let accounts = deltabadger::sync::cache::importing(&c, s.user_id, &busy).unwrap();
+    assert_eq!(accounts.len(), 1);
+    let toast = deltabadger::web::sync_status::message("en", &["Alpaca".into()], false);
+    assert!(toast.contains("id=\"sync-progress\"") && toast.contains("Alpaca") && !toast.contains("test-key"));
 }
 
 /// Plan Kraken sync K2: a reading Kraken key's tracker sync is announced and wakes its ledger and balance jobs.
@@ -64,11 +69,14 @@ async fn sync_wakes_both_jobs_of_a_reading_kraken_key() {
     ];
     let scheduler = jobs::Scheduler::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(),app.cipher.clone(),probes,None);
     app.attach_jobs(scheduler.wakers()).unwrap();
+    // D-SYNC-STATUS-STREAM: what the runner reports to the import toast (web::sync_status).
+    let reports = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let into = reports.clone();
+    scheduler.wakers().on_change(move |job, scope| into.lock().unwrap().push((job.to_string(), scope.map(str::to_string))));
     let (stop,stopped) = tokio::sync::watch::channel(false);
     let requests = async {
         let response = b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await;
-        assert_eq!(response.status,200);
-        assert!(response.body.contains("id=\"sync-progress\"") && response.body.contains("Kraken"));
+        assert_eq!(response.status,204);
         let mut jobs = vec![];
         for _ in 0..2 { jobs.push(tokio::time::timeout(std::time::Duration::from_secs(2),heard.recv()).await.unwrap().unwrap()); }
         jobs.sort();
@@ -77,6 +85,11 @@ async fn sync_wakes_both_jobs_of_a_reading_kraken_key() {
     };
     let ((),run) = tokio::join!(requests,scheduler.run(stopped,clock.as_ref()));
     run.unwrap();
+    // The wake, the slot woken or started, and its end: the toast follows each; balance syncs are not reported.
+    let reports = reports.lock().unwrap();
+    let ledger = reports.iter().filter(|(job, scope)| job == "ledger_sync" && scope.as_deref() == Some(&key.to_string())).count();
+    assert!(ledger >= 3, "{reports:?}");
+    assert!(!reports.iter().any(|(job, _)| job == "balance_sync"), "{reports:?}");
 }
 
 // Exercise the real attributed jobs through a local, empty-account protocol adapter.
@@ -144,7 +157,7 @@ async fn sync_selects_owned_reading_keys_and_wakes_both_jobs_only_after_guard_an
         assert_eq!(b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await.status,422);
         assert!(tokio::time::timeout(std::time::Duration::from_millis(40),heard.recv()).await.is_err());
         c.execute("DELETE FROM bots",[]).unwrap();
-        assert_eq!(b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await.status,200);
+        assert_eq!(b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await.status,204);
         let mut jobs = vec![];
         for _ in 0..2 { jobs.push(tokio::time::timeout(std::time::Duration::from_secs(2),heard.recv()).await.unwrap().unwrap()); }
         jobs.sort();

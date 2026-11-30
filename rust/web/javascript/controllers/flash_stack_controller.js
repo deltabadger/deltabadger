@@ -85,6 +85,8 @@ export default class extends Controller {
       // A refresh that never renders cannot vouch for the numbers: the toast goes, without its success message.
       const timer = setTimeout(() => { if (pending === wait) { pending = null; end(false) } }, 15000)
       const wait = pending = () => { clearTimeout(timer); end() }
+      // The refresh was skipped (a visit already under way when it came) and nothing is loading now: ask for the page.
+      if (visited !== "started") window.Turbo?.visit(location.href, { action: "replace" })
     }
   }
 

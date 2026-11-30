@@ -21,7 +21,9 @@ fn busy(app: &App) -> impl Fn(&str, &str) -> bool + Send + 'static {
 }
 
 /// The owner's locale and the labels of the accounts importing, each once.
-fn read(c: &Connection, owner: i64, busy: &dyn Fn(&str, &str) -> bool) -> Result<(&'static str, Vec<String>), String> {
+/// The owner's locale, the labels of the accounts importing (each once), and whether an account's import stopped (then
+/// an end is no success).
+fn read(c: &Connection, owner: i64, busy: &dyn Fn(&str, &str) -> bool) -> Result<(&'static str, Vec<String>, bool), String> {
     let stored: Option<String> = c.query_row("SELECT locale FROM users WHERE id = ?1", [owner], |r| r.get(0)).optional().map_err(|e| e.to_string())?.flatten();
     let locale = crate::mail::render::user_locale(stored.as_deref());
     let mut labels: Vec<String> = vec![];
@@ -30,7 +32,8 @@ fn read(c: &Connection, owner: i64, busy: &dyn Fn(&str, &str) -> bool) -> Result
         let label = crate::identity::label_or(c, (a.id > 0).then_some(a.id), &name.unwrap_or_default()).map_err(|e| e.to_string())?.plain();
         if !labels.contains(&label) { labels.push(label); }
     }
-    Ok((locale, labels))
+    let stopped = !crate::sync::cache::stopped(c, owner).map_err(|e| format!("{e:?}"))?.is_empty();
+    Ok((locale, labels, stopped))
 }
 
 /// The message for `labels`: the toast (Turbo's append replaces a child of `#flash` with its id), or its end: with the
@@ -47,7 +50,7 @@ pub fn message(locale: &str, labels: &[String], success: bool) -> String {
     super::turbo::stream("append", "flash", &format!("<div id=\"sync-progress\" class=\"flash__message salert salert--syncing\" data-done=\"{done}\">\n    {text}\n  </div>"))
 }
 
-async fn current(app: &App, owner: i64) -> Option<(&'static str, Vec<String>)> {
+async fn current(app: &App, owner: i64) -> Option<(&'static str, Vec<String>, bool)> {
     let busy = busy(app);
     let read = app.db(move |c| Ok(read(c, owner, &busy))).await.map_err(|e| format!("{e:?}")).and_then(|r| r);
     read.map_err(|e| crate::engine::log(&format!("[sync] import status of user {owner} unread: {e}"))).ok()
@@ -56,19 +59,23 @@ async fn current(app: &App, owner: i64) -> Option<(&'static str, Vec<String>)> {
 /// Something about `owner`'s imports changed: the state, to all their pages, when it is not what was sent last.
 pub async fn changed(app: &App, owner: i64) {
     let mut sent = SENT.lock().await;
-    let Some((locale, labels)) = current(app, owner).await else { return };
+    let Some((locale, labels, stopped)) = current(app, owner).await else { return };
     let before = sent.get(&owner).cloned().unwrap_or_default();
     if labels == before { return; }
-    // An import that starts forgets an earlier walk's publication: only its own walk's says "imported".
-    let success = crate::jobs::notifications::take_published(owner) && labels.is_empty();
+    // An import that starts forgets an earlier walk's publication: only its own walk's says "imported", and not when an
+    // account's import stopped meanwhile.
+    let success = crate::jobs::notifications::take_published(owner) && labels.is_empty() && !stopped;
     if labels.is_empty() { sent.remove(&owner); } else { sent.insert(owner, labels.clone()); }
     app.hub.broadcast(&stream(owner), &message(locale, &labels, success));
 }
 
 /// A page of `owner`'s subscribed: the state now, to it alone (never a success: it saw no refresh), under the lock.
 pub async fn subscribed(app: &App, owner: i64, post: impl FnOnce(&str)) {
-    let _sent = SENT.lock().await;
-    if let Some((locale, labels)) = current(app, owner).await { post(&message(locale, &labels, false)); }
+    let mut sent = SENT.lock().await;
+    let Some((locale, labels, _)) = current(app, owner).await else { return };
+    // A toast shown here is one its end must reach: it counts as sent.
+    if !labels.is_empty() { sent.insert(owner, labels.clone()); }
+    post(&message(locale, &labels, false));
 }
 
 /// The runner's report of a watched job (`Wakers::on_change`): its owner's state, sent from a task of its own.

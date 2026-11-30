@@ -119,7 +119,8 @@ fn halted(s: &state::JobState) -> Option<DateTime<Utc>> {
 pub fn importing(c: &Connection, user: i64, busy: &dyn Fn(&str, &str) -> bool) -> Result<Vec<AccountRow>, EngineError> {
     let owner = user.to_string();
     let walk = state::read(c, "tracker_ledger", Some(&owner)).map_err(EngineError::Data)?;
-    let (walked, walking) = (walk.last_run_at.max(walk.last_error_at), busy("tracker_ledger", &owner));
+    // A failed walk that runs again still owes the numbers: only a walk that succeeded since showed them.
+    let (walked, walking) = (walk.last_success_at, busy("tracker_ledger", &owner));
     let mut out = vec![];
     for account in accounts(c, user, &Scope::All, false, true)? {
         let Some(id) = reading_key(c, &account)? else { continue };

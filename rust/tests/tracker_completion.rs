@@ -107,17 +107,14 @@ async fn completion_sync_success_and_failure_publish_once_after_commit() {
                     Outcome::Done
                 }
             );
-            // D-SYNC-DONE-TOAST: a complete import's toast is ended by the tracker walk it wakes, not here.
-            assert_eq!(
-                json!(*heard.lock().unwrap()),
-                if failure { fixture(&format!("sync_{owner}_failure")) } else { json!([]) }
-            );
+            // The import toast is web::sync_status's (the runner reports the run): the job itself sends nothing.
+            assert_eq!(json!(*heard.lock().unwrap()), json!([]));
         }
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn completion_early_sync_failure_still_removes_progress() {
+async fn completion_early_sync_failure_sends_nothing_itself() {
     let (dir, opened, seed) = common::install_alpaca();
     let other = deltabadger::crypto::Cipher::new(
         &deltabadger::crypto::EncryptionKeys::resolve(&|_| None, "another-instance").unwrap(),
@@ -145,7 +142,8 @@ async fn completion_early_sync_failure_still_removes_progress() {
         job.run(cx(&db, &clock()), vec![]).await,
         Outcome::Failed(_)
     ));
-    assert_eq!(json!(*heard.lock().unwrap()), fixture("sync_1_failure"));
+    // The runner reports the failed run to web::sync_status, which ends the toast.
+    assert_eq!(json!(*heard.lock().unwrap()), json!([]));
 }
 
 #[tokio::test(flavor = "current_thread")]

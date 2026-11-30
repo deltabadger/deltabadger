@@ -466,12 +466,17 @@ impl Scheduler {
             name: s.spec.name, scope: s.spec.scope.clone(), schedule: s.spec.schedule, scheduled: s.scheduled, retry_at: s.retry_at,
             woken: s.pending_since.is_some(), running: running == Some(i), manual: s.job.manual(),
         }).collect::<Vec<_>>();
-        let before = std::mem::replace(&mut *self.wakers.0.listing.lock().unwrap_or_else(PoisonError::into_inner), listed.clone());
-        // A watched slot that started, ended or was woken: told after the listing says so (and after the run's state is recorded).
-        for l in listed.iter().filter(|l| WATCHED.contains(&l.name)) {
-            let was = before.iter().find(|b| b.name == l.name && b.scope == l.scope).map(|b| (b.running, b.woken));
-            if was != Some((l.running, l.woken)) { self.wakers.watched(l.name, l.scope.as_deref()); }
-        }
+        let mut shown = self.wakers.0.listing.lock().unwrap_or_else(PoisonError::into_inner);
+        // A watched slot that started, ended or was woken: told after the listing says so (and after the run's state is
+        // recorded). Slots are only ever added, so a slot keeps its index; a new idle one changed nothing.
+        let changed: Vec<usize> = if self.wakers.0.watch.get().is_none() { vec![] } else {
+            listed.iter().enumerate().filter(|(i, l)| WATCHED.contains(&l.name)
+                && shown.get(*i).map_or(l.running || l.woken, |b| (b.running, b.woken) != (l.running, l.woken))).map(|(i, _)| i).collect()
+        };
+        *shown = listed;
+        let told: Vec<(&'static str, Option<String>)> = changed.into_iter().map(|i| (shown[i].name, shown[i].scope.clone())).collect();
+        drop(shown);
+        for (name, scope) in told { self.wakers.watched(name, scope.as_deref()); }
     }
 
     fn route(&mut self, e: &EngineEvent, now: DateTime<Utc>) {
