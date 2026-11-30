@@ -1255,7 +1255,9 @@ pub fn live_check(c: &Connection, d: &AccountRow, s: &AccountRow, now: DateTime<
         let keys: Vec<i64> = if ledgered { crate::sync::cache::reading_key(c, a).map_err(eng)?.into_iter().collect() } else { vec![] };
         for key in keys {
             let state = crate::jobs::state::read(c, crate::sync::jobs::LEDGER_SYNC, Some(&key.to_string())).map_err(rusqlite::Error::InvalidParameterName)?;
-            let fresh = crate::sync::cache::ledger_current_for(c, key).map_err(eng)? && state.incomplete_since.is_none() && state.last_success_at.is_some_and(|t| t >= since);
+            // Item 3: a wide completion only (an order-woken run reads only the traded pairs); none yet is not fresh.
+            let wide = crate::jobs::state::read(c, crate::sync::jobs::LEDGER_SYNC_WIDE, Some(&key.to_string())).map_err(rusqlite::Error::InvalidParameterName)?;
+            let fresh = crate::sync::cache::ledger_current_for(c, key).map_err(eng)? && state.incomplete_since.is_none() && wide.last_success_at.is_some_and(|t| t >= since);
             if !fresh { wake.push((crate::sync::jobs::LEDGER_SYNC, key)); }
         }
         let read = crate::sync::cache::balances_read_at(c, a).map_err(eng)?;

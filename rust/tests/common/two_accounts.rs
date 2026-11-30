@@ -87,6 +87,8 @@ pub fn fresh(c: &Connection, user: i64, exchange: i64, at: &str) {
     for key in &keys {
         let state = deltabadger::jobs::state::JobState { last_run_at: Some(when), last_success_at: Some(when), ..Default::default() };
         deltabadger::jobs::state::write(c, "ledger_sync", Some(&key.to_string()), &state, when).unwrap();
+        // A wide run (the Merge's own sync): what a Merge's freshness reads.
+        deltabadger::jobs::state::write(c, "ledger_sync_wide", Some(&key.to_string()), &state, when).unwrap();
     }
     let mut s = c.prepare("SELECT id FROM exchange_accounts WHERE user_id = ?1 AND exchange_id = ?2 AND removed_at IS NULL ORDER BY number").unwrap();
     let accounts: Vec<i64> = s.query_map([user, exchange], |r| r.get(0)).unwrap().map(Result::unwrap).collect();

@@ -237,8 +237,11 @@ pub struct Wakers(Arc<Shared>);
 type Pending = (String, Option<String>, Wake, bool);
 type SlotId = (String, Option<String>);
 
+/// `starts`: the runs of each slot that answer a press. `open`: the running slot's run does not (yet) answer one: it was
+/// woken by engine events alone and has not said it reads wide (`Wakers::narrows`; an order-woken Binance ledger sync reads
+/// only the account's traded pairs, item 3).
 #[derive(Default)]
-struct Queue { pending: Vec<Pending>, running: Option<SlotId>, starts: std::collections::HashMap<SlotId, u64> }
+struct Queue { pending: Vec<Pending>, running: Option<SlotId>, open: bool, starts: std::collections::HashMap<SlotId, u64> }
 
 #[derive(Default)]
 struct Shared { pending: Mutex<Queue>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>>, watch: std::sync::OnceLock<Watch> }
@@ -251,16 +254,17 @@ const WATCHED: [&str; 2] = ["ledger_sync", "tracker_ledger"];
 /// What the runner was doing when a tracker sync arrived: 2.x's sync jobs were `limits_concurrency to: 1, on_conflict:
 /// :discard`, a press while one ran started nothing. Memory only, as the wakes are.
 #[derive(Clone, Debug, Default)]
-pub struct Snapshot { running: Option<SlotId>, starts: std::collections::HashMap<SlotId, u64> }
+pub struct Snapshot { running: Option<SlotId>, open: bool, starts: std::collections::HashMap<SlotId, u64> }
 
-/// A sync a press may start: its slot was not running when the press arrived.
+/// A sync a press may start: its slot was not running when the press arrived, or its run was `open` (an order-woken run
+/// that reads narrow, or has not said yet: one run follows it unless it says it reads wide before reading anything).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Claim { slot: SlotId, starts: u64 }
 
 impl Snapshot {
     pub fn claim(&self, job: &str, scope: Option<&str>) -> Option<Claim> {
         let slot = (job.to_string(), scope.map(String::from));
-        if self.running.as_ref() == Some(&slot) { return None; }
+        if self.running.as_ref() == Some(&slot) && !self.open { return None; }
         Some(Claim { starts: self.starts.get(&slot).copied().unwrap_or(0), slot })
     }
 }
@@ -305,12 +309,13 @@ impl Wakers {
 
     fn queue(&self) -> std::sync::MutexGuard<'_, Queue> { self.0.pending.lock().unwrap_or_else(PoisonError::into_inner) }
 
-    pub fn snapshot(&self) -> Snapshot { let q = self.queue(); Snapshot { running: q.running.clone(), starts: q.starts.clone() } }
+    pub fn snapshot(&self) -> Snapshot { let q = self.queue(); Snapshot { running: q.running.clone(), open: q.open, starts: q.starts.clone() } }
 
-    /// Whether `claim` still holds: its slot is not running and no run of it began since the snapshot (that run covers it).
+    /// Whether `claim` still holds: its slot is not running a run that covers it, and no such run of it began since the
+    /// snapshot (that run covers it). An `open` run covers no press.
     pub fn holds(&self, claim: &Claim) -> bool { Self::held(&self.queue(), claim) }
     fn held(q: &Queue, claim: &Claim) -> bool {
-        q.running.as_ref() != Some(&claim.slot) && q.starts.get(&claim.slot).copied().unwrap_or(0) == claim.starts
+        (q.running.as_ref() != Some(&claim.slot) || q.open) && q.starts.get(&claim.slot).copied().unwrap_or(0) == claim.starts
     }
 
     /// Wakes the claimed slot, as `wake`, if the claim still holds; else drops it. One check and push, under one lock.
@@ -325,17 +330,46 @@ impl Wakers {
         true
     }
 
-    /// The runner takes `slot` in hand: it is running, one more run of it has begun, and the claimed wakes waiting for it
-    /// are this run's (they came before it read anything). Other wakes wait for the next run, as before.
-    fn start(&self, slot: SlotId) -> Vec<Wake> {
+    /// The runner takes `slot` in hand, its run woken by `earlier`: it is running, the claimed wakes waiting for it are this
+    /// run's (they came before it read anything), and one more run of it that answers a press has begun, unless every wake is
+    /// an engine event: that run is `open` until it says it reads wide (`narrows`). Other wakes wait for the next run.
+    fn start(&self, slot: SlotId, earlier: &[Wake]) -> Vec<Wake> {
         let mut q = self.queue();
-        *q.starts.entry(slot.clone()).or_default() += 1;
+        let mine = Self::claimed(&mut q, &slot);
+        q.open = !(earlier.is_empty() && mine.is_empty()) && earlier.iter().chain(&mine).all(|w| matches!(w, Wake::Event(_)));
+        if !q.open { *q.starts.entry(slot.clone()).or_default() += 1; }
+        q.running = Some(slot);
+        mine
+    }
+    /// The claimed wakes of `slot` waiting, taken out of the queue.
+    fn claimed(q: &mut Queue, slot: &SlotId) -> Vec<Wake> {
         let (mine, rest): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut q.pending).into_iter().partition(|(n, s, _, claimed)| *claimed && n == &slot.0 && s == &slot.1);
         q.pending = rest;
-        q.running = Some(slot);
         mine.into_iter().map(|p| p.2).collect()
     }
-    fn finish(&self) { self.queue().running = None; }
+    fn finish(&self) { let mut q = self.queue(); q.running = None; q.open = false; }
+
+    /// An `open` run of `job` in `scope` says, before it reads anything, whether it reads narrow (item 3: an order-woken Binance
+    /// ledger sync of a healthy key). Wide: it answers a press after all, as a run that began now would: the presses that
+    /// came while it was open are its own (their claimed wakes are taken), and one more run of it that answers a press has
+    /// begun. Narrow: it stays open, and those presses run after it. A run that never says stays open.
+    pub fn narrows(&self, job: &str, scope: Option<&str>, narrow: bool) {
+        let slot = (job.to_string(), scope.map(String::from));
+        let mut q = self.queue();
+        if narrow || !q.open || q.running.as_ref() != Some(&slot) { return; }
+        Self::claimed(&mut q, &slot);
+        q.open = false;
+        *q.starts.entry(slot).or_default() += 1;
+    }
+
+    /// Runs `job` in `scope` for `wakes`, another slot's (a key that hands its run to its account's reader): engine events
+    /// stay those events, so the reader's run is as narrow as they allow; anything else is one manual wake, as `wake`.
+    pub fn forward(&self, job: &str, scope: Option<&str>, wakes: &[Wake]) {
+        if wakes.is_empty() || !wakes.iter().all(|w| matches!(w, Wake::Event(_))) { return self.wake(job, scope, None); }
+        self.queue().pending.extend(wakes.iter().map(|w| (job.to_string(), scope.map(String::from), w.clone(), false)));
+        self.0.notify.notify_one();
+        self.watched(job, scope);
+    }
 
     /// The wakes not yet delivered, by job name and scope (for tests: what a request asked the runner to do).
     #[doc(hidden)]
@@ -551,7 +585,8 @@ impl Scheduler {
         wakes.append(&mut s.pending);
         s.pending_since = None;
         let (name, scope, deadline) = (s.spec.name, s.spec.scope.clone(), s.spec.deadline);
-        wakes.extend(self.wakers.start((name.to_string(), scope.clone())));
+        let claimed = self.wakers.start((name.to_string(), scope.clone()), &wakes);
+        wakes.extend(claimed);
         let completion_owner = self.db.completion_owner(name, scope.as_deref()).await;
         let run=tokio::time::timeout(deadline,self.slots[i].job.run_attributed(Cx{db:self.db.clone(),clock,wakers:self.wakers.clone()},wakes.clone()));
         let outcome = tokio::select! {
@@ -675,10 +710,51 @@ mod claimed {
         w.wake("ledger_sync", Some("1"), Some(3));
         assert!(w.wake_claimed(w.snapshot().claim("balance_sync", Some("1")).unwrap()));
         // Pushed after the runner collected, before it started the run: folded into that run.
-        assert_eq!(w.start(("ledger_sync".into(), Some("1".into()))), vec![Wake::Manual(None)]);
+        assert_eq!(w.start(("ledger_sync".into(), Some("1".into())), &[]), vec![Wake::Manual(None)]);
         assert_eq!(w.pending(), [("ledger_sync".to_string(), Some("1".to_string())), ("balance_sync".to_string(), Some("1".to_string()))]);
         assert!(!w.holds(&claim));
         w.finish();
         assert!(w.snapshot().claim("ledger_sync", Some("1")).is_some());
+    }
+
+    /// Item 3: a run woken by engine events alone is open: a press while it runs, or after it began, is queued. Said wide
+    /// before it reads anything, it takes those presses; said narrow, they run after it.
+    #[test]
+    fn an_open_run_takes_the_presses_only_when_it_reads_wide() {
+        let slot = || ("ledger_sync".to_string(), Some("1".to_string()));
+        let order = Wake::Event(EngineEvent::OrderRecorded { bot_id: 1, transaction_id: 1 });
+        for narrow in [false, true] {
+            let w = Wakers::default();
+            let before = w.snapshot().claim("ledger_sync", Some("1")).unwrap();
+            assert!(w.start(slot(), std::slice::from_ref(&order)).is_empty());
+            assert!(w.holds(&before), "a run that began on an order since the press does not cover it yet");
+            let during = w.snapshot().claim("ledger_sync", Some("1")).expect("a press while it is open may queue a run");
+            assert!(w.wake_claimed(during));
+            w.narrows("ledger_sync", Some("1"), narrow);
+            w.narrows("balance_sync", Some("1"), false); // another slot's word changes nothing
+            if narrow {
+                assert_eq!(w.pending(), [slot()], "a narrow run leaves the press queued");
+                assert!(w.holds(&before) && w.snapshot().claim("ledger_sync", Some("1")).is_some());
+            } else {
+                assert!(w.pending().is_empty(), "a wide run took the press");
+                assert!(!w.holds(&before) && w.snapshot().claim("ledger_sync", Some("1")).is_none());
+            }
+            w.finish();
+        }
+        let w = Wakers::default();
+        assert_eq!(w.start(slot(), &[order, Wake::Manual(None)]), vec![]);
+        assert!(w.snapshot().claim("ledger_sync", Some("1")).is_none(), "a run any other wake joined covers a press");
+    }
+
+    /// Item 3 (Codex r1 #2): a forwarded run keeps its orders as orders; anything else is a manual wake.
+    #[test]
+    fn a_forward_keeps_engine_events() {
+        let w = Wakers::default();
+        let order = Wake::Event(EngineEvent::OrderRecorded { bot_id: 1, transaction_id: 1 });
+        w.forward("ledger_sync", Some("2"), std::slice::from_ref(&order));
+        w.forward("ledger_sync", Some("2"), &[order, Wake::Schedule]);
+        let q = w.queue();
+        let wakes: Vec<&Wake> = q.pending.iter().map(|p| &p.2).collect();
+        assert!(matches!(wakes.as_slice(), [Wake::Event(_), Wake::Manual(None)]), "{wakes:?}");
     }
 }

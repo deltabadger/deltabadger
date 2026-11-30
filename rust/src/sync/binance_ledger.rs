@@ -303,11 +303,12 @@ pub fn trade_cursor(tx_id: &str) -> Option<(String, i64)> {
 
 /// What the run starts from, read in one phase.
 /// `stored`: every stored trade per symbol (id, time); `pairs`: Exchanges::Binance#known_traded_symbols, the pairs 2.x
-/// re-reads on an incremental sync (base and quote of a stored trade row with a quote).
+/// re-reads on an incremental sync (base and quote of a stored trade row with a quote); `orders`: an order-woken run's
+/// (base, quote) of this account's bot orders, as this exchange's tickers spell them (none otherwise).
 struct Start { key: Key, watermark: Option<DateTime<Utc>>, raw_watermark: Option<i64>, coins: BTreeSet<String>, cursors: HashMap<String, i64>,
-               stored: HashMap<String, Vec<(i64, DateTime<Utc>)>>, pairs: HashSet<String> }
+               stored: HashMap<String, Vec<(i64, DateTime<Utc>)>>, pairs: HashSet<String>, orders: HashSet<(String, String)> }
 
-fn start(c: &Connection, key_id: i64, version: &crate::engine::model::CredentialVersion) -> Result<Start, SyncError> {
+fn start(c: &Connection, key_id: i64, version: &crate::engine::model::CredentialVersion, narrow: bool) -> Result<Start, SyncError> {
     let key = load_key_of(c, key_id, &[BINANCE, BINANCE_US])?;
     let raw_watermark = key.last_synced_at.map(|t| t.timestamp_micros());
     // A watermark another credential produced is read as none: the history is read whole (#511).
@@ -331,7 +332,14 @@ fn start(c: &Connection, key_id: i64, version: &crate::engine::model::Credential
         }
     }
     drop(rows);
-    Ok(Start { key, watermark, raw_watermark, coins, cursors, stored, pairs })
+    let mut orders = HashSet::new();
+    if narrow {
+        let mut s = c.prepare(&format!("SELECT DISTINCT k.base, k.quote FROM transactions t JOIN bots b ON b.id = t.bot_id \
+                                        JOIN tickers k ON k.exchange_id = t.exchange_id AND k.base_asset_id = t.base_asset_id AND k.quote_asset_id = t.quote_asset_id \
+                                        WHERE b.user_id = ?1 AND t.exchange_id = ?2 AND {}", key.scope.orders("t")))?;
+        for pair in s.query_map(params![key.user_id, key.exchange_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? { orders.insert(pair?); }
+    }
+    Ok(Start { key, watermark, raw_watermark, coins, cursors, stored, pairs, orders })
 }
 
 struct Symbol { base: String, quote: String, trading: bool }
@@ -395,7 +403,8 @@ fn held(text: &str) -> Result<Vec<String>, Fail> {
 struct Fetched { entries: Vec<Entry>, identities: Vec<(usize, Input)>, pending: Option<DateTime<Utc>>, seen: Option<DateTime<Utc>> }
 
 /// Every read of the run; no database handle in reach.
-async fn fetch<T: Transport>(venue: &BinanceVenue<T>, clock: &dyn Clock, pacing: Pacing, from: i64, start: &Start, full: bool) -> Result<Fetched, Fail> {
+/// `narrow`: an order-woken incremental run, which reads only the traded pairs (`narrow_symbols`).
+async fn fetch<T: Transport>(venue: &BinanceVenue<T>, clock: &dyn Clock, pacing: Pacing, from: i64, start: &Start, full: bool, narrow: bool) -> Result<Fetched, Fail> {
     let us = start.key.exchange_type == BINANCE_US;
     let now = clock.now();
     let mut t = Transfers::default();
@@ -431,7 +440,11 @@ async fn fetch<T: Transport>(venue: &BinanceVenue<T>, clock: &dyn Clock, pacing:
     let list: Vec<(&str, &str, &str, bool)> = all.iter().map(|(n, s)| (n.as_str(), s.base.as_str(), s.quote.as_str(), s.trading)).collect();
     let held: HashSet<&str> = coins.iter().map(String::as_str).collect();
     let stored: HashSet<&str> = start.cursors.keys().map(String::as_str).collect();
-    let candidates = candidate_symbols(&list, &held, &stored, full);
+    let candidates = if narrow {
+        let known: HashSet<&str> = start.pairs.iter().chain(start.cursors.keys()).map(String::as_str).collect();
+        let orders: HashSet<(&str, &str)> = start.orders.iter().map(|(b, q)| (b.as_str(), q.as_str())).collect();
+        narrow_symbols(&list, &known, &orders, &stored)
+    } else { candidate_symbols(&list, &held, &stored, full) };
     let mut seen = t.entries.iter().filter_map(|e| e.transacted_at).max();
     // 2.x's trade read starts at the floored start (an incremental sync), or reads the latest page (a full one).
     let v2_from = (!full).then(|| from.max(ms(now - Duration::days(LEDGER_WINDOW_DAYS))));
@@ -668,16 +681,17 @@ pub async fn sync<T: Transport>(db: &Db, transport: T, key_id: i64, credentials:
     let version = capture_bound_version(db, key_id, credentials).await?;
     let venue = phase(db, move |c| Ok(load_key_of(c, key_id, &[BINANCE, BINANCE_US])?.exchange_type)).await?;
     let base = binance::host(&venue).map_or(binance::URL, |(base, _)| base);
-    sync_captured(db, transport, base, key_id, credentials, clock, pacing, &version).await
+    sync_captured(db, transport, base, key_id, credentials, clock, pacing, &version, false).await
 }
 
-/// `base`: where Binance is reached (`Connect::binance_base`; a test points it at a local server).
+/// `base`: where Binance is reached (`Connect::binance_base`; a test points it at a local server). `narrow`: an order-woken
+/// run of a healthy key (`sync::jobs`), which on an incremental run reads only the traded pairs; a full import never narrows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &str, key_id: i64, credentials: &Credentials, clock: &dyn Clock, pacing: Pacing,
-                                                version: &crate::engine::model::CredentialVersion) -> Result<Result<Outcome, Failure>, SyncError> {
+                                                version: &crate::engine::model::CredentialVersion, narrow: bool) -> Result<Result<Outcome, Failure>, SyncError> {
     let now = clock.now();
     let captured = version.clone();
-    let start = phase(db, move |c| start(c, key_id, &captured)).await?;
+    let start = phase(db, move |c| start(c, key_id, &captured, narrow)).await?;
     let user_id = start.key.user_id;
     let fail = |text: String, raised: bool| {
         let (creds, now) = (credentials.clone(), clock.now());
@@ -688,10 +702,11 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &st
         }
     };
     let full = start.watermark.is_none();
+    let narrow = narrow && !full;
     // Transfers from the watermark (never past now) less the overlap, else from Binance's opening; no 80-day floor.
     let from = start.watermark.map_or(HISTORY_FROM_MS, |w| ms(w.min(now) - Duration::hours(OVERLAP_HOURS)));
     let venue = BinanceVenue::new(transport, base, &credentials.secret);
-    let fetched = match fetch(&venue, clock, pacing, from, &start, full).await {
+    let fetched = match fetch(&venue, clock, pacing, from, &start, full, narrow).await {
         Ok(fetched) => fetched,
         Err((text, raised)) => return fail(text, raised).await,
     };
@@ -749,6 +764,7 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &st
     }).await?;
     outcome.watermark = watermark;
     outcome.complete = true;
+    outcome.narrowed = narrow;
     outcome.linked = ledger::link_transfers_for(db, user_id, Some(version), clock.now()).await?;
     Ok(Ok(outcome))
 }
@@ -768,6 +784,16 @@ pub fn v2_trades_seen(stored: &[(i64, DateTime<Utc>)], read: &[(i64, DateTime<Ut
 /// those still trading, or with trades stored (a halted pair can have no new trade).
 pub fn candidate_symbols(all: &[(&str, &str, &str, bool)], coins: &HashSet<&str>, stored: &HashSet<&str>, full: bool) -> Vec<String> {
     let mut out: Vec<String> = all.iter().filter(|(name, base, quote, trading)| (coins.contains(base) || coins.contains(quote)) && (full || *trading || stored.contains(name)))
+        .map(|(name, ..)| name.to_string()).collect();
+    out.sort();
+    out
+}
+
+/// An order-woken run's symbols (item 3), in name order: 2.x's incremental set (`known`: the pairs with trades stored) and the
+/// pairs of the account's bot orders (`orders`, by base and quote), each still trading or with trades stored. Every other
+/// pair of a held coin waits for the next wide run (02:00, the button).
+pub fn narrow_symbols(all: &[(&str, &str, &str, bool)], known: &HashSet<&str>, orders: &HashSet<(&str, &str)>, stored: &HashSet<&str>) -> Vec<String> {
+    let mut out: Vec<String> = all.iter().filter(|(name, base, quote, trading)| (known.contains(name) || orders.contains(&(*base, *quote))) && (*trading || stored.contains(name)))
         .map(|(name, ..)| name.to_string()).collect();
     out.sort();
     out
@@ -852,6 +878,17 @@ mod tests {
         let coins: HashSet<&str> = ["USDT"].into();
         assert_eq!(candidate_symbols(&all, &coins, &HashSet::new(), false), ["BTCUSDT", "SOLUSDT"], "a coin bought and sold back is still read");
         assert_eq!(candidate_symbols(&all, &coins, &HashSet::new(), true), ["BTCUSDT", "LUNAUSDT", "SOLUSDT"], "a full sync reads halted pairs too");
+    }
+
+    #[test]
+    fn an_order_woken_run_reads_the_traded_pairs_and_the_bots_pairs_only() {
+        let all = [("AUSDT", "A", "USDT", true), ("ABTC", "A", "BTC", true), ("CUSDT", "C", "USDT", true), ("XUSDT", "X", "USDT", true),
+                   ("DUSDT", "D", "USDT", false), ("EUSDT", "E", "USDT", false)];
+        let known: HashSet<&str> = ["AUSDT", "DUSDT", "GONE"].into();
+        let orders: HashSet<(&str, &str)> = [("C", "USDT"), ("E", "USDT")].into();
+        let stored: HashSet<&str> = ["DUSDT"].into();
+        assert_eq!(narrow_symbols(&all, &known, &orders, &stored), ["AUSDT", "CUSDT", "DUSDT"],
+                   "a stored pair and a bot's pair, still trading or with trades stored; never a held coin's other pairs");
     }
 
     #[test]

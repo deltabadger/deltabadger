@@ -1008,7 +1008,8 @@ async fn an_openings_only_gap_says_what_the_history_needs() {
 
 /// A venue whose history import stopped (its latest ledger run failed and left the import incomplete) blocks the
 /// ledger, as before; the page now says so, naming the venue and the day, and withholds what the history decides
-/// instead of spinning. A run in progress (no failure since), or a retry importing again, still waits as it did.
+/// instead of spinning. A run in progress (no failure since), or a retry importing again, re-shows the figures the page
+/// last showed, marked as updating (plan beta.15 item 2).
 #[tokio::test(flavor = "current_thread")]
 async fn a_stopped_import_is_named_instead_of_a_spinner() {
     let fx = alpaca_synced("0.02").await;
@@ -1019,6 +1020,10 @@ async fn a_stopped_import_is_named_instead_of_a_spinner() {
         "incomplete_since": "2026-09-02T08:00:00Z"}).to_string();
     let set = |text: String| deltabadger::app_config::set_plain(&fx.c(), &format!("rust_job.ledger_sync:{}", fx.s.api_key_id), &text, at()).unwrap();
     let app = app(&fx);
+    let warm = get(&fx, &app, "/tracker").await.body;
+    let cut = |body: &str, from: &str, to: &str| { let at = body.find(from).unwrap(); body[at..at + body[at..].find(to).unwrap()].to_string() };
+    let tiles = |body: &str| cut(body, "data-grid--six", "<div class=\"tracker-record\"");
+    let positions = |body: &str| cut(body, "data-pane=\"pos\"", "tracker-record__actions");
     set(state(true));
     let body = get(&fx, &app, "/tracker").await.body;
     assert!(body.contains(&format!("{name}: its history hasn't imported since 2026/09/02.")), "{body}");
@@ -1028,7 +1033,9 @@ async fn a_stopped_import_is_named_instead_of_a_spinner() {
     assert!(pl.contains(&format!("{name}: historia nie importuje się od 2026/09/02.")) && pl.contains("title=\"Wstrzymane: historia giełdy się nie zaimportowała.\""), "localized: {pl}");
     set(state(false));
     let body = get(&fx, &app, "/tracker").await.body;
-    assert!(!body.contains("hasn't imported since") && body.contains("loader--small"), "a run in progress waits as before: {body}");
+    assert!(!body.contains("hasn't imported since") && !body.contains("class=\"loader--small"), "a run in progress shows the last figures: {body}");
+    assert!(tiles(&body) == tiles(&warm) && positions(&body) == positions(&warm), "as last shown: {body}");
+    assert!(body.contains("<i class=\"tracker-sync__dot\"></i>Updating…"), "marked as updating: {body}");
     // A retry that imported pages after the failure (a later run) is importing, not stopped.
     let mut retry: serde_json::Value = serde_json::from_str(&state(true)).unwrap();retry["last_run_at"] = serde_json::json!("2026-09-02T10:00:00Z");
     set(retry.to_string());

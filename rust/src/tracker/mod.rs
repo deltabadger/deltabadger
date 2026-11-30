@@ -53,9 +53,21 @@ pub fn refused(why: &str) -> crate::figures::FiguresError {
 
 pub mod cache;
 
-/// The user's derived history and tracker caches go, to be computed again (a Binance CSV import's rewrite, a Merge).
-pub(crate) fn invalidate_user(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result<()> {
-    for key in [cache::key(owner), cache::sales_key(owner), backfill::history_key(owner), backfill::price_key(owner)] {
+/// The user's derived history and tracker caches go, to be computed again (a Binance CSV import's rewrite, a Merge): the
+/// published walk too, and the figures the page last showed (`web::tracker::shown`), since the history is replaced.
+#[doc(hidden)]
+pub fn invalidate_user(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM app_configs WHERE key=?1", [cache::key(owner)])?;
+    crate::web::tracker::populated::forget(c, owner);
+    invalidate_derived(c, owner)
+}
+
+/// What rows landing invalidates (the live Binance writer): the chart's history, its snapshots and the bot sales. The
+/// published walk stays: its fingerprint has moved, so every strict reader reads it Cold, and the page can say it is
+/// updating (`cache::read_page`).
+#[doc(hidden)]
+pub fn invalidate_derived(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result<()> {
+    for key in [cache::sales_key(owner), backfill::history_key(owner), backfill::price_key(owner)] {
         c.execute("DELETE FROM app_configs WHERE key=?1", [key])?;
     }
     c.execute("DELETE FROM portfolio_snapshots WHERE user_id=?1", [owner])?;

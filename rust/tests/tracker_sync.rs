@@ -114,6 +114,7 @@ impl deltabadger::sync::jobs::Connect for ProbeVenue {
 struct Probe { name: &'static str, key: i64, inner:Box<dyn Job>, heard: tokio::sync::mpsc::UnboundedSender<(&'static str,i64)> }
 impl Job for Probe {
     fn spec(&self) -> Spec { Spec { name:self.name, scope:Some(self.key.to_string()),schedule:None,jitter:jobs::schedule::Jitter::NONE,retry:Retry::None,deadline:std::time::Duration::from_secs(5) } }
+    fn wants(&self, event: &deltabadger::engine::events::EngineEvent) -> bool { self.inner.wants(event) }
     fn run<'a>(&'a self,cx:jobs::Cx<'a>,wakes:Vec<jobs::Wake>)->JobFuture<'a> {
         Box::pin(async move { self.run_attributed(cx,wakes).await.value })
     }
@@ -171,16 +172,21 @@ async fn sync_selects_owned_reading_keys_and_wakes_both_jobs_only_after_guard_an
 
 /// A ledger sync that holds the runner until released, counting its runs. It ends failed, which the runner records without a
 /// credential origin.
-struct Gate { key: i64, runs: std::sync::Arc<std::sync::atomic::AtomicUsize>, entered: std::sync::Arc<tokio::sync::Notify>, release: std::sync::Arc<tokio::sync::Notify> }
+/// It runs on a recorded order, as the ledger sync does, and keeps each run's wakes.
+struct Gate { key: i64, runs: std::sync::Arc<std::sync::atomic::AtomicUsize>, entered: std::sync::Arc<tokio::sync::Notify>, release: std::sync::Arc<tokio::sync::Notify>,
+              wakes: std::sync::Arc<std::sync::Mutex<Vec<Vec<jobs::Wake>>>>, narrow: bool }
 impl Job for Gate {
     fn spec(&self) -> Spec { Spec { name:deltabadger::sync::jobs::LEDGER_SYNC, scope:Some(self.key.to_string()),schedule:None,jitter:jobs::schedule::Jitter::NONE,retry:Retry::None,deadline:std::time::Duration::from_secs(30) } }
-    fn run<'a>(&'a self,_cx:jobs::Cx<'a>,_wakes:Vec<jobs::Wake>)->JobFuture<'a> {
-        Box::pin(async move { self.runs.fetch_add(1,std::sync::atomic::Ordering::SeqCst); self.entered.notify_one(); self.release.notified().await; jobs::Outcome::Failed("held".into()) })
+    fn wants(&self, event: &deltabadger::engine::events::EngineEvent) -> bool { matches!(event, deltabadger::engine::events::EngineEvent::OrderRecorded { .. }) }
+    fn run<'a>(&'a self,cx:jobs::Cx<'a>,wakes:Vec<jobs::Wake>)->JobFuture<'a> {
+        // What the ledger sync says before it reads: whether this run reads narrow.
+        cx.wakers.narrows(deltabadger::sync::jobs::LEDGER_SYNC, Some(&self.key.to_string()), self.narrow);
+        Box::pin(async move { self.wakes.lock().unwrap().push(wakes); self.runs.fetch_add(1,std::sync::atomic::Ordering::SeqCst); self.entered.notify_one(); self.release.notified().await; jobs::Outcome::Failed("held".into()) })
     }
 }
 fn gate(key: i64) -> (Gate, std::sync::Arc<std::sync::atomic::AtomicUsize>, std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>) {
     let (runs, entered, release) = (std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)), std::sync::Arc::new(tokio::sync::Notify::new()), std::sync::Arc::new(tokio::sync::Notify::new()));
-    (Gate { key, runs:runs.clone(), entered:entered.clone(), release:release.clone() }, runs, entered, release)
+    (Gate { key, runs:runs.clone(), entered:entered.clone(), release:release.clone(), wakes:Default::default(), narrow:false }, runs, entered, release)
 }
 fn balance(key: i64, heard: &tokio::sync::mpsc::UnboundedSender<(&'static str,i64)>) -> Box<dyn Job> {
     Box::new(Probe { name:deltabadger::sync::jobs::BALANCE_SYNC,key,inner:Box::new(deltabadger::sync::jobs::BalanceSync::new(ProbeVenue,std::rc::Rc::new(deltabadger::sync::balances::NoPrices),key)),heard:heard.clone() })
@@ -260,4 +266,107 @@ async fn a_press_syncs_the_idle_exchange_and_leaves_the_running_import_alone() {
     let ((),run) = tokio::join!(requests,scheduler.run(stopped,clock.as_ref()));
     run.unwrap();
     assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// Item 3: an order-woken ledger sync reads only the account's traded pairs, so it does not cover a press: the press queues
+/// one wide (manual) run after it, and a second press while it runs is folded into that same run.
+#[tokio::test(flavor="current_thread")]
+async fn a_press_while_an_order_woken_import_runs_queues_one_wide_run_after_it() {
+    let (dir,opened,s) = common::install_alpaca();
+    let c = opened.primary;
+    c.execute("UPDATE users SET confirmed_at=created_at,setup_completed=1",[]).unwrap();
+    let hash: String = c.query_row("SELECT encrypted_password FROM users WHERE id=?1",[s.user_id],|r|r.get(0)).unwrap();
+    let clock = TestClock::at("2026-09-10T12:00:30.123456Z");
+    let app = web::app(dir.path(),web::SECRET,clock.clone());
+    let mut b = browser(&app,s.user_id,&hash);
+    let (sent,_heard) = tokio::sync::mpsc::unbounded_channel();
+    let key = s.api_key_id;
+    let (mut ledger, runs, entered, release) = gate(key);
+    ledger.narrow = true; // an order-woken Binance import of a healthy key
+    let wakes = ledger.wakes.clone();
+    let mut events = deltabadger::engine::events::EngineEvents::default();
+    let rx = events.subscribe();
+    let scheduler = jobs::Scheduler::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(),app.cipher.clone(),vec![Box::new(ledger),balance(key,&sent)],Some(rx));
+    app.attach_jobs(scheduler.wakers()).unwrap();
+    let (stop,stopped) = tokio::sync::watch::channel(false);
+    let requests = async {
+        events.send(deltabadger::engine::events::EngineEvent::OrderRecorded { bot_id: 1, transaction_id: 1 });
+        tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();
+        for _ in 0..2 { assert_eq!(b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await.status, 204); }
+        release.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.expect("a wide run follows the order-woken one");
+        release.notify_one();
+        // A third run, had the second press queued one of its own.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        release.notify_one();
+        stop.send(true).unwrap();
+    };
+    let ((),run) = tokio::join!(requests,scheduler.run(stopped,clock.as_ref()));
+    run.unwrap();
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2, "the order's run, then one wide run");
+    let wakes = wakes.lock().unwrap();
+    assert!(matches!(wakes[0].as_slice(), [jobs::Wake::Event(_)]), "{wakes:?}");
+    assert!(!wakes[1].is_empty() && wakes[1].iter().all(|w| *w == jobs::Wake::Manual(None)), "{wakes:?}");
+}
+
+/// Alpaca's answers, the first held until released: a real ledger sync held mid-import.
+#[derive(Clone)]
+struct HeldVenue { entered: std::sync::Arc<tokio::sync::Notify>, release: std::sync::Arc<tokio::sync::Notify>, first: std::sync::Arc<std::sync::atomic::AtomicBool> }
+impl deltabadger::sync::jobs::Connect for HeldVenue {
+    type T=HeldTransport;
+    fn connect(&self,_:&deltabadger::crypto::Credentials)->deltabadger::venue::alpaca::AlpacaVenue<Self::T>{
+        deltabadger::venue::alpaca::AlpacaVenue::new(HeldTransport(self.clone()),deltabadger::venue::alpaca::Urls::for_passphrase(None))
+    }
+}
+struct HeldTransport(HeldVenue);
+impl deltabadger::venue::http::Transport for HeldTransport {
+    async fn send(&self,r:&deltabadger::venue::http::HttpRequest)->Result<deltabadger::venue::http::HttpResponse,deltabadger::venue::http::TransportError> {
+        if self.0.first.swap(false,std::sync::atomic::Ordering::SeqCst) { self.0.entered.notify_one(); self.0.release.notified().await; }
+        deltabadger::venue::http::Transport::send(&ProbeTransport,r).await
+    }
+}
+
+/// Whatever a finished sync wakes next (the tracker's walk): here, nothing.
+struct Idle(&'static str, Option<String>);
+impl Job for Idle {
+    fn spec(&self) -> Spec { Spec { name:self.0, scope:self.1.clone(),schedule:None,jitter:jobs::schedule::Jitter::NONE,retry:Retry::None,deadline:std::time::Duration::from_secs(5) } }
+    fn run<'a>(&'a self,_cx:jobs::Cx<'a>,_wakes:Vec<jobs::Wake>)->JobFuture<'a> { Box::pin(async { jobs::Outcome::Failed("idle".into()) }) }
+}
+
+/// Item 3 (Codex r1 #1): an order woke a sync that reads wide (any venue but Binance: here Alpaca's, the real job): a press
+/// while it runs is that run's, as before; no second import follows.
+#[tokio::test(flavor="current_thread")]
+async fn a_press_while_an_order_woken_wide_import_runs_queues_no_second_import() {
+    let (dir,opened,s) = common::install_alpaca();
+    let c = opened.primary;
+    c.execute("UPDATE users SET confirmed_at=created_at,setup_completed=1",[]).unwrap();
+    let hash: String = c.query_row("SELECT encrypted_password FROM users WHERE id=?1",[s.user_id],|r|r.get(0)).unwrap();
+    let clock = TestClock::at("2026-09-10T12:00:30.123456Z");
+    let app = web::app(dir.path(),web::SECRET,clock.clone());
+    let mut b = browser(&app,s.user_id,&hash);
+    let (sent,mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let key = s.api_key_id;
+    let venue = HeldVenue { entered: Default::default(), release: Default::default(), first: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)) };
+    let ledger = Box::new(Probe { name:deltabadger::sync::jobs::LEDGER_SYNC,key,inner:Box::new(deltabadger::sync::jobs::LedgerSync::new(venue.clone(),key)),heard:sent.clone() });
+    let mut events = deltabadger::engine::events::EngineEvents::default();
+    let rx = events.subscribe();
+    // The seed's cipher, so the key reads (the app's is the web's test secret).
+    let scheduler = jobs::Scheduler::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(),common::seed::cipher(),vec![ledger,balance(key,&sent)],Some(rx))
+        .with_resolver(Box::new(|name, scope| Ok(Box::new(Idle(Box::leak(name.to_string().into_boxed_str()), scope.map(String::from))) as Box<dyn Job>)));
+    app.attach_jobs(scheduler.wakers()).unwrap();
+    let (stop,stopped) = tokio::sync::watch::channel(false);
+    let requests = async {
+        events.send(deltabadger::engine::events::EngineEvent::OrderRecorded { bot_id: 1, transaction_id: 1 });
+        tokio::time::timeout(std::time::Duration::from_secs(2),venue.entered.notified()).await.expect("the order's import reads the venue");
+        assert_eq!(b.send(&app,"POST","/tracker/sync",Some(&[]),Csrf::Header,HEADERS).await.status, 204);
+        venue.release.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let _ = stop.send(true);
+    };
+    let ((),run) = tokio::join!(requests,scheduler.run(stopped,clock.as_ref()));
+    run.unwrap();
+    let mut ran = vec![];
+    while let Ok(job) = heard.try_recv() { ran.push(job); }
+    ran.sort();
+    assert_eq!(ran, vec![("balance_sync",key),("ledger_sync",key)], "the order's import ran once; the press asked only the balances");
 }

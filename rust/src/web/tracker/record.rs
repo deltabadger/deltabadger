@@ -251,9 +251,10 @@ pub(super) fn switch(ctx: &Ctx) -> Result<String, WebError> {
 }
 
 /// tracker/_record. `warm` is the scoped ledger and its figures (none while it warms: the positions pane spins);
-/// `holdings` is the Holdings pane the record opens on (3.0, Rust only).
+/// `holdings` is the Holdings pane the record opens on (3.0, Rust only). `positions`: the Positions pane to place as it is
+/// (one the page showed before, re-shown while the ledger updates). Returns the record and the Positions pane it holds.
 #[allow(clippy::too_many_arguments)] // tracker/_record's locals, the history-gap lines above its newest row, and the holdings pane
-pub fn record(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, warm: Option<(&page::Warm, &Summary)>, den: Option<&Denomination>, shown: &Denomination, gaps: &[crate::tracker::gaps::StoredGap], holdings: &str, stopped: bool) -> Result<String, WebError> {
+pub fn record(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, warm: Option<(&page::Warm, &Summary)>, den: Option<&Denomination>, shown: &Denomination, gaps: &[crate::tracker::gaps::StoredGap], holdings: &str, stopped: bool, positions: Option<String>) -> Result<(String, String), WebError> {
     let hidden = ctx.user().ok_or_else(invalid)?.hide_balances;
     let all = super::window::present(ctx, "all").is_some();
     // `filtered_transactions.by_date`: the window narrows this table (and its Type filter) only, before the limit.
@@ -275,7 +276,7 @@ pub fn record(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, warm: Option
     }
     if rows.iter().any(super::row::Row::linked) { types.push(option("transfer", record("transfer"), false)); }
     let types = offered(types);
-    let position_rows = match warm { Some((w, ledger)) => positions(c, owner, scope, &w.figures, ledger)?, None => vec![] };
+    let position_rows = match warm { Some((w, ledger)) => self::positions(c, owner, scope, &w.figures, ledger)?, None => vec![] };
     let mut statuses = vec![option("all", record("all"), true)];
     for status in ["open", "win", "loss", "closed", "cash"] { if position_rows.iter().any(|r| r.status == status) { statuses.push(option(status, record(status), false)); } }
     let statuses = offered(statuses);
@@ -310,6 +311,9 @@ pub fn record(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, warm: Option
     let (from, to) = super::window::defaults(ctx, zone, first);
     let hidden_scope = super::scope::hidden(ctx).map(|(name, value)| format!("        <input type=\"hidden\" name=\"{name}\" id=\"{name}\" value=\"{value}\" />\n")).unwrap_or_default();
     let filters_action = FILTERS_ACTION;
-    Ok(format!("<div class=\"tracker-record\" data-controller=\"tracker--record\">\n  <div class=\"tracker-record__switch filters\" data-action=\"segmented:change->tracker--record#mark segmented:change->tracker--record#show segmented:change->tracker--record#hold\">\n    {switch}\n  </div>\n\n{holdings}  <div class=\"tracker-record__pane tracker-record__pane--off\" data-pane=\"tx\"\n       data-controller=\"order-filter\" data-tracker--record-target=\"pane\">\n    <div class=\"tracker-record__filters filters\" data-action=\"{filters_action}\">\n{}    </div>\n    <div class=\"tracker-record__table widget widget--table\" data-controller=\"table-fit\">\n{tx_table}    </div>\n  </div>\n\n  <div class=\"tracker-record__pane tracker-record__pane--off\" data-pane=\"pos\"\n       data-controller=\"order-filter\" data-tracker--record-target=\"pane\">\n    <div class=\"tracker-record__filters filters\" data-action=\"{filters_action}\">\n{}    </div>\n    <div class=\"tracker-record__table widget widget--table tracker-positions\" data-controller=\"table-fit\">\n{positions_table}    </div>\n  </div>\n\n  <div class=\"tracker-record__actions\">\n    <form class=\"tracker-date-range\" data-controller=\"form--submit\" action=\"{}\" accept-charset=\"UTF-8\" method=\"get\">\n{hidden_scope}      <input type=\"date\" name=\"from\" value=\"{}\" class=\"rinput\" data-action=\"change->form--submit#submit\">\n      <input type=\"date\" name=\"to\" value=\"{}\" class=\"rinput\" data-action=\"change->form--submit#submit\">\n</form>  </div>\n</div>\n",
-        filter(ctx.t("tracker.columns.type"), types)?, filter(ctx.t("tracker.columns.status"), statuses)?, escape(&ctx.path("/tracker")), escape(&from), escape(&to)))
+    let positions = match positions { Some(pane) => pane, None => format!("  <div class=\"tracker-record__pane tracker-record__pane--off\" data-pane=\"pos\"\n       data-controller=\"order-filter\" data-tracker--record-target=\"pane\">\n    <div class=\"tracker-record__filters filters\" data-action=\"{filters_action}\">\n{}    </div>\n    <div class=\"tracker-record__table widget widget--table tracker-positions\" data-controller=\"table-fit\">\n{positions_table}    </div>\n  </div>\n\n",
+        filter(ctx.t("tracker.columns.status"), statuses)?) };
+    let html = format!("<div class=\"tracker-record\" data-controller=\"tracker--record\">\n  <div class=\"tracker-record__switch filters\" data-action=\"segmented:change->tracker--record#mark segmented:change->tracker--record#show segmented:change->tracker--record#hold\">\n    {switch}\n  </div>\n\n{holdings}  <div class=\"tracker-record__pane tracker-record__pane--off\" data-pane=\"tx\"\n       data-controller=\"order-filter\" data-tracker--record-target=\"pane\">\n    <div class=\"tracker-record__filters filters\" data-action=\"{filters_action}\">\n{}    </div>\n    <div class=\"tracker-record__table widget widget--table\" data-controller=\"table-fit\">\n{tx_table}    </div>\n  </div>\n\n{positions}  <div class=\"tracker-record__actions\">\n    <form class=\"tracker-date-range\" data-controller=\"form--submit\" action=\"{}\" accept-charset=\"UTF-8\" method=\"get\">\n{hidden_scope}      <input type=\"date\" name=\"from\" value=\"{}\" class=\"rinput\" data-action=\"change->form--submit#submit\">\n      <input type=\"date\" name=\"to\" value=\"{}\" class=\"rinput\" data-action=\"change->form--submit#submit\">\n</form>  </div>\n</div>\n",
+        filter(ctx.t("tracker.columns.type"), types)?, escape(&ctx.path("/tracker")), escape(&from), escape(&to));
+    Ok((html, positions))
 }

@@ -109,7 +109,10 @@ fn queue() -> Connection {
                      CREATE TABLE solid_queue_failed_executions (id INTEGER PRIMARY KEY, job_id INTEGER, created_at TEXT);").unwrap();
     q
 }
-fn synced(c: &Connection, key: i64, at: DateTime<Utc>) { deltabadger::jobs::state::record_success(c, deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), at).unwrap(); }
+fn synced(c: &Connection, key: i64, at: DateTime<Utc>) {
+    // A wide sync (every pair the account held): what 2.x order recovery waits for.
+    for job in [deltabadger::sync::jobs::LEDGER_SYNC, deltabadger::sync::jobs::LEDGER_SYNC_WIDE] { deltabadger::jobs::state::record_success(c, job, Some(&key.to_string()), at).unwrap(); }
+}
 fn dump(c: &Connection, sql: &str) -> String {
     let mut s = c.prepare(sql).unwrap();
     let n = s.column_count();
