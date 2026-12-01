@@ -28,7 +28,6 @@ sk:
             add_index: "Pridať index"
             index_settings: "%{index}: nastavenia"
             composition: "Zloženie"
-            composition_pending: "Prebieha aktualizácia: toto je posledné zloženie."
             composition_empty: "Zatiaľ žiadne zložky: vyberú sa pri ďalšej aktualizácii."
             toggle_view: "Graf alebo zoznam"
             remove_asset: "Odstrániť"

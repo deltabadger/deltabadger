@@ -28,7 +28,6 @@ bg:
             add_index: "Добавяне на индекс"
             index_settings: "%{index}: настройки"
             composition: "Състав"
-            composition_pending: "Обновява се: това е последният състав."
             composition_empty: "Все още няма състав: той ще бъде избран при следващото обновяване."
             toggle_view: "Диаграма или списък"
             remove_asset: "Премахване"

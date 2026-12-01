@@ -29,7 +29,6 @@ fr:
             add_index: "Ajouter un indice"
             index_settings: "%{index} : réglages"
             composition: "Composition"
-            composition_pending: "Mise à jour en cours : voici la dernière composition."
             composition_empty: "Pas encore de membres : ils seront choisis à la prochaine mise à jour."
             toggle_view: "Graphique ou liste"
             remove_asset: "Retirer"

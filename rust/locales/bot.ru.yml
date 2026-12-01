@@ -29,7 +29,6 @@ ru:
             add_index: "Добавить индекс"
             index_settings: "%{index}: настройки"
             composition: "Состав"
-            composition_pending: "Обновляется: это последний состав."
             composition_empty: "Состава пока нет: он будет выбран при следующем обновлении."
             toggle_view: "Диаграмма или список"
             remove_asset: "Удалить"

@@ -28,7 +28,6 @@ cs:
             add_index: "Přidat index"
             index_settings: "%{index}: nastavení"
             composition: "Složení"
-            composition_pending: "Probíhá aktualizace: toto je poslední složení."
             composition_empty: "Zatím žádné složky: vyberou se při příští aktualizaci."
             toggle_view: "Graf nebo seznam"
             remove_asset: "Odebrat"

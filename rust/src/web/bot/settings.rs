@@ -924,7 +924,7 @@ fn group_sliders(c: &Connection, ctx: &Ctx, bot: &Bot) -> Result<Vec<GroupSlider
 struct CompositionView<'a> { v: &'a Ctx, data: String, empty: bool, caption: Option<String> }
 
 /// PLAN index-as-ingredient §6.1: what a grouped basket trades, every current member by its target (the pie); a caption
-/// while the composition is pending (the last one shown), or that there is none yet.
+/// while there is none yet. A pending composition shows the last one, uncaptioned.
 pub(super) fn composition(c: &Connection, ctx: &Ctx, bot: &Bot) -> Result<String, WebError> {
     let targets = super::current_targets(c, bot.id)?;
     let mut data = vec![];
@@ -932,10 +932,7 @@ pub(super) fn composition(c: &Connection, ctx: &Ctx, bot: &Bot) -> Result<String
         let color = colors::pill_color(asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", asset.id)))?;
         data.push(serde_json::json!({ "label": asset.symbol(), "name": asset.name, "value": target, "color": color, "symbol": asset.symbol(), "assetId": asset.id }));
     }
-    let caption = if targets.is_empty() { Some("bot.dca_multi_asset.composition_empty") }
-        // Pending: no composition of these settings yet, or a resync owed (a new ranking keeps the digest until it runs).
-        else if bot.transient.get(crate::engine::composition::COMPOSED_OF_KEY).is_none()
-            || bot.transient.get(crate::engine::index::RESYNC_KEY).is_some_and(|v| !v.is_null()) { Some("bot.dca_multi_asset.composition_pending") } else { None };
+    let caption = targets.is_empty().then_some("bot.dca_multi_asset.composition_empty");
     Ok(CompositionView { v: ctx, data: serde_json::to_string(&data).map_err(|e| WebError::Config(e.to_string()))?, empty: targets.is_empty(),
                          caption: caption.map(|key| i18n::text(ctx.locale, key, &[])) }.render()?)
 }

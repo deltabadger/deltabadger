@@ -29,7 +29,6 @@ es:
             add_index: "Añadir índice"
             index_settings: "%{index}: ajustes"
             composition: "Composición"
-            composition_pending: "Actualizando: esta es la última composición."
             composition_empty: "Aún no hay componentes: se elegirán en la próxima actualización."
             toggle_view: "Gráfico o lista"
             remove_asset: "Eliminar"

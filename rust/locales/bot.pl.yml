@@ -29,7 +29,6 @@ pl:
             add_index: "Dodaj indeks"
             index_settings: "%{index}: ustawienia"
             composition: "Skład"
-            composition_pending: "Trwa aktualizacja: to ostatni skład."
             composition_empty: "Brak składników: zostaną wybrane przy następnej aktualizacji."
             toggle_view: "Wykres lub lista"
             remove_asset: "Usuń"

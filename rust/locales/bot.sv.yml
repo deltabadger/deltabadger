@@ -28,7 +28,6 @@ sv:
             add_index: "Lägg till index"
             index_settings: "%{index}: inställningar"
             composition: "Sammansättning"
-            composition_pending: "Uppdateras: det här är den senaste sammansättningen."
             composition_empty: "Inga innehav än: de väljs vid nästa uppdatering."
             toggle_view: "Diagram eller lista"
             remove_asset: "Ta bort"

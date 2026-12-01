@@ -207,17 +207,17 @@ async fn the_composition_reads_every_current_target() {
 }
 
 #[tokio::test]
-async fn a_pending_composition_is_captioned_and_an_empty_one_says_so() {
+async fn only_an_empty_composition_is_captioned() {
     let mut u = universe();
     let id = mixed(&u);
     let body = page(&mut u, id).await;
     assert!(body.contains("No members yet: they are chosen at the next update."), "empty");
     seat(&u, id, ND, &[(0, 1.0, 0.5)]);
     let body = page(&mut u, id).await;
-    assert!(body.contains("Being updated: this is the last composition."), "rows, no digest: pending");
+    assert!(!body.contains("No members yet") && !body.contains("text-inactive\">"), "rows, no digest: the last composition, uncaptioned");
     compose(&u, id, json!({ "assets": {}, "groups": {} }));
     let body = page(&mut u, id).await;
-    assert!(!body.contains("Being updated") && !body.contains("No members yet"), "composed");
+    assert!(!body.contains("No members yet"), "composed");
 }
 
 #[tokio::test]
@@ -452,17 +452,6 @@ async fn an_uncomposed_seat_shows_only_where_the_preview_selects_it() {
     let body = page(&mut u, id).await;
     let stack = segment(&body, "id=\"index_group_nasdaq-100_stack\"", "</a>");
     assert!(stack.contains(">BBB<") && !stack.contains(">AAA<"), "a carried-over seat the preview selects: {stack}");
-}
-
-#[tokio::test]
-async fn a_pending_resync_captions_even_a_composed_bot() {
-    let mut u = universe();
-    let id = mixed(&u);
-    seat(&u, id, ND, &[(0, 1.0, 0.5)]);
-    compose(&u, id, json!({ "assets": {}, "groups": {} }));
-    exec(&u.o, &format!("UPDATE bots SET transient_data = json_set(transient_data, '$.rust_index_resync', 'x') WHERE id = {id}"));
-    let body = page(&mut u, id).await;
-    assert!(body.contains("Being updated: this is the last composition."), "a ranking update is pending");
 }
 
 #[tokio::test]
