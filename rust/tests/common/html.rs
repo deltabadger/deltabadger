@@ -183,6 +183,16 @@ pub fn add_assets_as_v2(body: &str) -> String {
     let body = posted.replace_all(&body, "");
     let body = split.replace_all(&body, "");
     let body = picker_as_offer(&body);
+    // An index's members are a list only (D-INDEX-MENU): 2.x's "Chart or list" toggle, its pie and the values that remembered
+    // the choice are taken out of its page.
+    let values = regex::Regex::new(r#"\s*data-index-allocation-(?:bot-id|other-label)-value="[^"]*""#).unwrap();
+    let toggle = regex::Regex::new(r#"(?s)<button type="button" class="sbutton sbutton--link" data-action="index-allocation#toggle">.*?</button>"#).unwrap();
+    let pie = regex::Regex::new(r#"(?s)<div class="index-pie" data-index-allocation-target="pie"[^>]*>.*?</div>"#).unwrap();
+    let list = regex::Regex::new(r#"data-index-allocation-target="assets list" data-action="click-(?:>|&gt;)index-allocation#toggle""#).unwrap();
+    let body = values.replace_all(&body, "");
+    let body = toggle.replace_all(&body, "");
+    let body = pie.replace_all(&body, "");
+    let body = list.replace_all(&body, r#"data-index-allocation-target="assets""#);
     body.replace("style=&quot;display: none;&quot;", r#"style="display: none;""#)
 }
 

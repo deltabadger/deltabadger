@@ -1,6 +1,6 @@
 {#- An index's dialog on a basket's page: its title, the sliders and the members as a list (never the pie), then Change the
     index (the Index picker's sheet) and Split into single assets (confirmed first). Removing it is the row's ×. -#}
-<div data-controller="index-allocation" data-index-allocation-bot-id-value="{{ bot_id }}:{{ external_id }}" data-index-allocation-other-label-value="{{ v.t("bot.dca_index.other") }}">
+<div data-controller="index-allocation">
   <div class="modal__header">
     <h1 class="modal__title">{{ name }}{% if let Some(retired) = retired %} <span class="text-danger">{{ retired }}</span>{% endif %}</h1>
   </div>

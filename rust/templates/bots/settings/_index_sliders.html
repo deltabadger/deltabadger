@@ -53,18 +53,16 @@
       </div>
     </div>
 
-{% if !coins.is_empty() %}{% if pie %}{% if labelled %}
-      <button type="button" class="sbutton sbutton--link" data-action="index-allocation#toggle">{{ v.t("bot.dca_multi_asset.toggle_view") }}</button>{% endif %}
-      <div class="index-pie" data-index-allocation-target="pie" data-action="click->index-allocation#toggle">
-        <svg data-index-allocation-target="pieSvg" style="width: 100%; display: block; margin: -4rem auto -2rem;"></svg>
-      </div>
-      <div class="index-assets" data-index-allocation-target="assets list" data-action="click->index-allocation#toggle" data-total-available="{{ coins.len() }}">{% else %}
-      {#- An index's sheet on a basket's page: the members as a list only. #}
-      <div class="index-assets" data-index-allocation-target="assets" data-total-available="{{ coins.len() }}">{% endif %}
+{% if !coins.is_empty() %}
+      {#- The members as a list, each row led as a basket's asset is (its pill and logo). #}
+      <div class="index-assets" data-index-allocation-target="assets" data-total-available="{{ coins.len() }}">
 {% for coin in coins %}
           <div class="index-asset" data-color="{{ coin.color }}" data-market-cap="{{ coin.market_cap }}" data-asset-id="{{ coin.asset_id }}" data-index="{{ loop.index0 }}" {% if !coin.visible %}style="display: none;"{% endif %}>
             <div class="index-asset__row">
-              <div class="ticker" style="background-color: {{ coin.color }}" data-ticker-symbol="{{ coin.symbol }}" data-ticker-asset-id="{{ coin.asset_id }}">{{ coin.symbol }}</div>
+              <div class="asset-allocation__lead">
+                <div class="ticker ticker--small" style="background-color: {{ coin.color }}" data-ticker-symbol="{{ coin.symbol }}" data-ticker-asset-id="{{ coin.asset_id }}">{{ coin.symbol }}</div>
+                {{ coin.logo|safe }}
+              </div>
               <div class="slider">
                 <div class="slider__style">
                   <div class="slider__style__track" style="border-left-color: {{ coin.color }}; grid-template-columns: 0% auto;">

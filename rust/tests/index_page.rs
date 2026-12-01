@@ -239,6 +239,10 @@ async fn adding_an_asset_to_a_lone_group_replaces_the_menu() {
     let from = "<div class=\"flex-row\" id=\"";
     let menu = segment(&body, from, "\">")[from.len()..].to_string();
     assert!(menu.starts_with("menu_"), "{menu}");
+    // An index's members: a list only, each row led by its pill and logo; no Chart or list toggle, no second pie.
+    let list = segment(&body, "class=\"index-assets\"", "index-preview__note");
+    assert!(list.contains("asset-allocation__lead") && list.contains("ticker--small"), "{list}");
+    assert!(!body.contains("index-allocation#toggle") && !body.contains("data-index-allocation-target=\"pie\""), "list only");
     let btc = u.s.btc.to_string();
     let saved = send(&mut u, id, "PATCH", &format!("/bots/{id}"), &[("bots_dca_multi_asset[add_asset_id]", &btc)]).await;
     assert_eq!(saved.status, 200, "{}", saved.body);

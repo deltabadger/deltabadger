@@ -692,6 +692,8 @@ pub(super) struct Coin {
     pub(super) asset_id: i64,
     symbol: String,
     pub(super) visible: bool,
+    /// The asset's logo, drawn beside its pill as a basket's asset row draws it.
+    logo: String,
 }
 
 #[derive(Template)]
@@ -700,7 +702,6 @@ struct IndexMain<'a> {
     v: &'a Ctx,
     csrf: &'a str,
     path: &'a str,
-    bot_id: i64,
     locked: bool,
     /// D-INDEX-RETIRED-KEPT: the allocation is frozen; the sliders are drawn disabled.
     frozen: bool,
@@ -716,8 +717,6 @@ struct IndexMain<'a> {
     field_id: String,
     /// A grouped basket's sliders carry their labels and the preview a keyboard toggle (PLAN index-as-ingredient slice 5).
     labelled: bool,
-    /// The members' pie and its toggle (always here).
-    pie: bool,
     /// A lone grouped basket: "Add assets +" and its composition, under the sliders.
     lone_extras: String,
     /// A lone grouped basket: the basket's direction control, and its sell sentence while it sells for quote (`sell` 2).
@@ -782,7 +781,7 @@ pub(super) fn index_preview(c: &Connection, bot: &Bot) -> Result<Vec<Coin>, WebE
         if bot.grouped() && coins.iter().any(|coin: &Coin| coin.asset_id == asset.id) { continue; }
         coins.push(Coin {
             color: colors::pill_color(asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", asset.id)))?,
-            market_cap: format::float_to_s(cap), asset_id: asset.id, symbol: asset.symbol().to_string(), visible: (coins.len() as i64) < num_coins,
+            market_cap: format::float_to_s(cap), asset_id: asset.id, symbol: asset.symbol().to_string(), visible: (coins.len() as i64) < num_coins, logo: String::new(),
         });
     }
     Ok(coins)
@@ -817,7 +816,7 @@ fn retired_preview(bot: &Bot) -> Result<(Vec<Coin>, f64), WebError> {
     let coins = members.into_iter().map(|(m, target)| Ok(Coin {
         color: colors::pill_color(m.asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", m.asset.id)))?,
         market_cap: format::float_to_s(((target - f / n) / (1.0 - f)).max(0.0)),
-        asset_id: m.asset.id, symbol: m.asset.symbol().to_string(), visible: true,
+        asset_id: m.asset.id, symbol: m.asset.symbol().to_string(), visible: true, logo: String::new(),
     })).collect::<Result<Vec<_>, WebError>>()?;
     Ok((coins, f))
 }
@@ -843,6 +842,7 @@ pub(super) fn sliders(c: &Connection, locale: &str, view: &Bot) -> Result<Slider
     let max_coins = if frozen { (coins.len() as i64).max(MIN_COINS) } else if coins.is_empty() { view.max_coins() } else { view.max_coins().min(coins.len() as i64) };
     let num_coins = if frozen { coins.len() as i64 } else { shown_coins(view).min(max_coins) };
     let flattening = match frozen_flattening { Some(f) => Num::Float(f), None => view.number("allocation_flattening").unwrap_or(Num::Int(0)) };
+    let logos = crate::web::wizard::chips(c, &coins.iter().map(|coin| coin.asset_id).collect::<Vec<_>>())?;
     let fewer_note = i18n::text(locale, "bot.dca_index.fewer_coins_available", &[
         ("available", Arg::Text(&coins.len().to_string())), ("requested", Arg::Text(&num_coins.to_string())), ("exchange_name", Arg::Text(&view.exchange.name)),
     ]);
@@ -850,7 +850,10 @@ pub(super) fn sliders(c: &Connection, locale: &str, view: &Bot) -> Result<Slider
         frozen, num_coins, max_coins,
         num_coins_progress: if max_coins > MIN_COINS { ((num_coins - MIN_COINS) as f64 / (max_coins - MIN_COINS) as f64 * 100.0).round() as i64 } else { 100 },
         flattening_progress: (flattening.to_f() * 100.0).round() as i64, flattening: flattening.to_s(),
-        coins: coins.into_iter().enumerate().map(|(position, coin)| Coin { visible: (position as i64) < num_coins, ..coin }).collect(), fewer_note,
+        coins: coins.into_iter().enumerate().map(|(position, coin)| {
+            let logo = logos.iter().find(|chip| chip.id == coin.asset_id).map(|chip| chip.logo.clone()).unwrap_or_default();
+            Coin { visible: (position as i64) < num_coins, logo, ..coin }
+        }).collect(), fewer_note,
     })
 }
 
@@ -858,8 +861,8 @@ pub(super) fn sliders(c: &Connection, locale: &str, view: &Bot) -> Result<Slider
 fn index_main(c: &Connection, forms: &Forms, view: &Bot, sentence: Sentence, lone_extras: String) -> Result<String, WebError> {
     let Sliders { frozen, num_coins, max_coins, num_coins_progress, flattening, flattening_progress, coins, fewer_note } = sliders(c, forms.ctx.locale, view)?;
     Ok(IndexMain {
-        v: forms.ctx, csrf: forms.csrf, path: &forms.path, bot_id: view.id, locked: view.working(), frozen, quote: sentence.quote, quote_asset_id: sentence.quote_asset_id, amount_field: sentence.amount_field, interval_words: sentence.interval_words, interval_select: sentence.interval_select,
-        field: view.param_key().to_string(), field_id: view.param_key().to_string(), labelled: sentence.grouped, pie: true, lone_extras,
+        v: forms.ctx, csrf: forms.csrf, path: &forms.path, locked: view.working(), frozen, quote: sentence.quote, quote_asset_id: sentence.quote_asset_id, amount_field: sentence.amount_field, interval_words: sentence.interval_words, interval_select: sentence.interval_select,
+        field: view.param_key().to_string(), field_id: view.param_key().to_string(), labelled: sentence.grouped, lone_extras,
         sell: sentence.sell, grouped: sentence.grouped, reverse_confirm: sentence.reverse_confirm,
         index_name: view.display_index_name().unwrap_or_else(|| i18n::text(forms.ctx.locale, "bot.dca_index.setup.pick_index.top_coins", &[])),
         retired: crate::engine::index::retired(c, &crate::web::wizard::index::followed(Some(&view.settings))).map_err(|e| super::data(format!("{e:?}")))?
@@ -1196,11 +1199,9 @@ fn rejected_value(value: &Value) -> String {
 #[derive(Template)]
 #[template(path = "bots/index_groups/edit.html")]
 struct GroupSheet<'a> {
-    v: &'a Ctx, csrf: &'a str, bot_id: i64, external_id: String, name: String, retired: Option<String>, error: Option<String>,
+    v: &'a Ctx, csrf: &'a str, name: String, retired: Option<String>, error: Option<String>,
     /// PATCH (the sliders) and POST (Custom allocation, Remove, a picked index) of this group.
     path: String, change_path: String, locked: bool, ops_locked: bool, field: String, field_id: String, labelled: bool,
-    /// The members' pie and its toggle (an index bot's page); never in this sheet, which lists them.
-    pie: bool,
     frozen: bool, num_coins: i64, max_coins: i64, num_coins_progress: i64, flattening: String, flattening_progress: i64, coins: Vec<Coin>, fewer_note: String,
 }
 
@@ -1212,11 +1213,11 @@ pub fn group_sheet(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, external_id
     let Sliders { frozen, num_coins, max_coins, num_coins_progress, flattening, flattening_progress, coins, fewer_note } = sliders(c, ctx.locale, &view)?;
     let path = ctx.path(&format!("/bots/{}/index_groups/{external_id}", bot.id));
     Ok(Some(GroupSheet {
-        v: ctx, csrf, bot_id: bot.id, external_id: external_id.to_string(), error,
+        v: ctx, csrf, error,
         name: view.display_index_name().unwrap_or_else(|| i18n::text(ctx.locale, "bot.dca_index.setup.pick_index.top_coins", &[])),
         retired: crate::engine::index::retired(c, external_id).map_err(|e| super::data(format!("{e:?}")))?.then(|| i18n::text(ctx.locale, "bot.dca_index.retired", &[])),
         change_path: format!("{path}/index/new"), path, locked: bot.working(), ops_locked: bot.working() || bot.rebalance_pending(),
-        field: format!("bots_dca_multi_asset[index_groups][{external_id}]"), field_id: format!("bots_dca_multi_asset_index_groups_{external_id}"), labelled: true, pie: false,
+        field: format!("bots_dca_multi_asset[index_groups][{external_id}]"), field_id: format!("bots_dca_multi_asset_index_groups_{external_id}"), labelled: true,
         frozen, num_coins, max_coins, num_coins_progress, flattening, flattening_progress, coins, fewer_note,
     }.render()?))
 }
