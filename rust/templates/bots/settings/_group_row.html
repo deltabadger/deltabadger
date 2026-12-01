@@ -2,16 +2,14 @@
       <div class="index-asset asset-allocation"
            data-bot--allocation-target="row">
         <div class="index-asset__row">
-          {#- D-ADD-ASSETS: four pills in a ticker's width, "+N" in the logo's room; the name is the link's title and the sheet's. #}
+          {#- D-ADD-ASSETS: every member's pill in the lead's width, the first whole and on top, the others spaced evenly in the
+              room left (ticker-stack); the name is the link's title and the dialog's. #}
           <a id="{{ group.stack_id }}" class="asset-allocation__lead asset-allocation__lead--index" href="{{ group.url }}" data-turbo-frame="modal" data-modal-return-focus aria-label="{{ group.label }}" title="{{ group.name }}">
-            <span class="ticker-group ticker-group--many">
+            <span class="ticker-stack">
 {%- for chip in group.chips %}
-              <span class="{{ chip.class }} ticker--small" style="background-color: {{ chip.color }}" data-ticker-symbol="{{ chip.symbol }}" data-ticker-asset-id="{{ chip.asset_id }}">{{ chip.symbol }}</span>
+              <span class="ticker-stack__slot" style="z-index: {{ group.chips.len() - loop.index0 }}"><span class="{{ chip.class }} ticker--small" style="background-color: {{ chip.color }}" data-ticker-symbol="{{ chip.symbol }}" data-ticker-asset-id="{{ chip.asset_id }}">{{ chip.symbol }}</span></span>
 {%- endfor %}
             </span>
-{%- if group.more > 0 %}
-            <span class="asset-allocation__more">+{{ group.more }}</span>
-{%- endif %}
           </a>
           <div class="slider">
             <input type="range"

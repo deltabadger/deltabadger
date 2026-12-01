@@ -97,7 +97,7 @@ async fn a_mixed_bot_renders_asset_and_group_rows_with_one_total() {
     let id = mixed(&u);
     let body = page(&mut u, id).await;
     let stack = segment(&body, "id=\"index_group_nasdaq-100_stack\"", "</a>");
-    for want in [format!("href=\"/bots/{id}/index_groups/nasdaq-100/edit\""), "data-turbo-frame=\"modal\"".into(), "aria-label=\"ND3: settings\"".into(), "ticker-group--many".into()] {
+    for want in [format!("href=\"/bots/{id}/index_groups/nasdaq-100/edit\""), "data-turbo-frame=\"modal\"".into(), "aria-label=\"ND3: settings\"".into(), "ticker-stack".into()] {
         assert!(stack.contains(&want), "{want} in {stack}");
     }
     assert!(body.contains(&format!("name=\"{ROW}[weight]\"")), "the group's weight slider");

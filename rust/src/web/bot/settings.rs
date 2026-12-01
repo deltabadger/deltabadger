@@ -875,7 +875,7 @@ fn index_main(c: &Connection, forms: &Forms, view: &Bot, sentence: Sentence, lon
 struct Chip { class: String, color: String, symbol: String, asset_id: i64 }
 
 /// A group's row on a grouped basket's form (PLAN index-as-ingredient §6.1): its stack (linking to its sheet), name and weight.
-struct GroupSlider { external_id: String, stack_id: String, url: String, label: String, name: String, percent: String, chips: Vec<Chip>, more: usize,
+struct GroupSlider { external_id: String, stack_id: String, url: String, label: String, name: String, percent: String, chips: Vec<Chip>,
                      /// The shown share unrounded, for the total (Normalize is offered on the stored sum, not the drawn one).
                      share: f64 }
 
@@ -898,22 +898,19 @@ fn group_sliders(c: &Connection, ctx: &Ctx, bot: &Bot) -> Result<Vec<GroupSlider
         let preview: Vec<Coin> = index_preview(c, &view)?.into_iter().filter(|coin| coin.visible).collect();
         let rows: Vec<super::GroupRow> = super::group_rows(c, bot.id, &external_id)?.into_iter()
             .filter(|row| row.composed || preview.iter().any(|coin| coin.asset_id == row.asset.id)).collect();
-        let mut chips: Vec<Chip> = if rows.is_empty() {
+        let chips: Vec<Chip> = if rows.is_empty() {
             preview.into_iter().map(|coin| Chip { class: "ticker".into(), color: coin.color, symbol: coin.symbol, asset_id: coin.asset_id }).collect()
         } else {
             rows.iter().map(|row| Ok(Chip { class: colors::ticker_class(row.asset.category.as_deref(), row.asset.color.as_deref()).to_string(),
                 color: colors::pill_color(row.asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", row.asset.id)))?,
                 symbol: row.asset.symbol().to_string(), asset_id: row.asset.id })).collect::<Result<_, WebError>>()?
         };
-        // D-ADD-ASSETS: four pills in a ticker's width and "+N" in the logo's room, so every slider starts where an asset's does.
-        let more = chips.len().saturating_sub(4);
-        chips.truncate(4);
         let stored = view.settings.get("index_groups").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object)
             .find(|g| crate::engine::composition::external_id(Some(g)) == external_id).map_or(0.0, |g| crate::engine::composition::Group::from_settings(Some(g)).weight);
         out.push(GroupSlider {
             stack_id: format!("index_group_{external_id}_stack"), url: ctx.path(&format!("/bots/{}/index_groups/{external_id}/edit", bot.id)),
             label: i18n::text(ctx.locale, "bot.dca_multi_asset.index_settings", &[("index", Arg::Text(&name))]),
-            share: bot.shown_share(None, Some(&external_id), stored), percent: percent_of(bot.shown_share(None, Some(&external_id), stored)), name, external_id, chips, more,
+            share: bot.shown_share(None, Some(&external_id), stored), percent: percent_of(bot.shown_share(None, Some(&external_id), stored)), name, external_id, chips,
         });
     }
     Ok(out)

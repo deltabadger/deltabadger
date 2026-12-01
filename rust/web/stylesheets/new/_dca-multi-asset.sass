@@ -88,14 +88,20 @@
     text-decoration: none
     > .ticker
         flex: none
-    &--index
-        gap: 0.5rem
-        .ticker-group
-            width: 11rem
-            .ticker
-                width: auto
-                max-width: 9rem
-.asset-allocation__more
-    font-size: 1.5rem
-    color: var(--stone)
-    white-space: nowrap
+// An index's members in the lead's width, however many: the first pill whole and on top (its slot's z-index), each other
+// one showing only past the one before it. Every slot but the last shares the room the last pill leaves, so the distance
+// between pills follows the count; a pill overflows its slot.
+.ticker-stack
+    display: flex
+    width: 100%
+    isolation: isolate
+    &__slot
+        position: relative
+        flex: 1 1 0
+        min-width: 0
+        &:last-child
+            flex: none
+        > .ticker
+            width: 8rem
+            max-width: none
+            box-shadow: var(--shadow-paper-horizontal)
