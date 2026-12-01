@@ -4,10 +4,24 @@ da:
             api_not_available: "Børsens API er ikke tilgængeligt"
             connect_to: 'Forbind %{name}'
             assets_syncing: "Vi synkroniserer aktiverne for denne børs – kig forbi igen om et øjeblik."
+            index_sync:
+                syncing: "Synkroniserer…"
+                minutes_left: "Synkroniserer… ca. %{minutes} min tilbage"
+                under_a_minute: "Synkroniserer… mindre end et minut tilbage"
+                late: "Synkroniserer… det tager længere tid end forventet"
+                stopped: "Synkroniseringen stoppede, før den var færdig."
+                next_try: "Synkroniseringen stoppede, før den var færdig. Næste forsøg kl. %{time}."
+                sync_now: "Synkroniser nu"
+                ask_admin: "Din administrator kan prøve igen under Indstillinger."
+                all_held: "Du har tilføjet alle tilgængelige indeks."
+                all_held_on: "Du har tilføjet alle indeks, der er tilgængelige på %{exchange}."
+                none: "Intet indeks er tilgængeligt."
+                none_on: "Intet indeks er tilgængeligt på %{exchange}."
             stocks_ask_admin: "Bed din administrator om at aktivere aktiehandel."
             stocks_activate_cta: "Aktivér aktiehandel i indstillingerne"
             add_more_assets: "Tilføj flere aktiver"
             pick_assets: "Vælg et eller flere aktiver"
+            top_coins_description: "De største kryptovalutaer efter markedsværdi, uden stablecoins."
             venue_groups:
                 connected: "Tilsluttede"
                 brokers: "Mæglere"
@@ -15,8 +29,9 @@ da:
             market_data:
                 intro: "Indeks har brug for markedsdata i realtid. Forbind Deltabadgers data-API (aktier og krypto) eller en gratis CoinGecko-konto (kun krypto)."
                 providers: "Udbydere af markedsdata"
+                stock_indexes: "Aktieindeks med Deltabadger API"
                 subscription:
-                    lead_html: "Et <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a>-abonnement omfatter:"
+                    lead_html: "Et <a href=\"https://deltabadger.com/da/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a>-abonnement omfatter:"
                     indexes_title: "Aktie- og kryptoindeks"
                     indexes: "Indeks bygger på deres aktivers markedsværdi og kræver live-opdateringer."
                     history_title: "Historiske priser"

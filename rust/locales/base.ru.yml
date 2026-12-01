@@ -588,7 +588,7 @@ ru:
         connect_exchange: 'Подключить биржу'
         import_from: 'Импортировать транзакции из'
         search_exchange: 'Поиск биржи...'
-        setup_coingecko_html: 'Для создания налогового отчёта нужны исторические цены. Бесплатный тариф <b>CoinGecko</b> покрывает до 2 лет истории. Для более старых транзакций перейдите на <b>CoinGecko Analyst</b> или присоединяйтесь к <a href="https://deltabadger.com">deltabadger.com</a>, где рыночные данные уже включены.'
+        setup_coingecko_html: 'Для создания налогового отчёта нужны исторические цены. Бесплатный тариф <b>CoinGecko</b> покрывает до 2 лет истории. Для более старых транзакций перейдите на <b>CoinGecko Analyst</b> или присоединяйтесь к <a href="https://deltabadger.com/ru/self-hosted">deltabadger.com</a>, где рыночные данные уже включены.'
         export_modal:
             title: 'Создать отчёт'
             tax_report: 'Налоговый отчёт'

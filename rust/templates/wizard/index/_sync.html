@@ -1,0 +1,17 @@
+{#- D-INDEX-SYNC-FIRST: the provider's mark, the bar and one line while its catalogue syncs (wizard::index::Syncing). -#}
+  {#- D-INDEX-SYNC-FIRST: no list before the provider's catalogue has synced; the view polls itself until it has. #}
+  <div class="index-sync" data-controller="index-sync" data-index-sync-url-value="{{ s.url }}" data-index-sync-frame-value="modal_content">
+    <div class="index-sync__mark">{{ s.mark|safe }}</div>
+    <div id="index_sync_bar" class="index-sync__bar">
+{%- if let Some((start, end)) = s.bar %}
+      <div class="index-sync__fill" style="width: 0%" data-controller="progress-bar" data-progress-bar-start-time-value="{{ start }}" data-progress-bar-end-time-value="{{ end }}"></div>
+{%- else if !s.stopped %}
+      <div class="index-sync__fill index-sync__fill--waiting"></div>
+{%- endif %}
+    </div>
+    {#- One line: syncing, with the time left once known; or why it stopped and when it tries again. #}
+    <p class="index-sync__line">{{ s.line|safe }}{% if s.stopped && !admin %} {{ v.t("bot.setup.index_sync.ask_admin") }}{% endif %}</p>
+{%- if s.stopped && admin %}
+    <form action="{{ resync_url }}" accept-charset="UTF-8" method="post" data-turbo-stream="true"><input type="hidden" name="authenticity_token" value="{{ csrf }}" /><button type="submit" class="rbutton rbutton--secondary">{{ v.t("bot.setup.index_sync.sync_now") }}</button></form>
+{%- endif %}
+  </div>

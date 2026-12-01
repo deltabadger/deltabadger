@@ -76,10 +76,9 @@ html:has(#modal dialog[open])
     .modal--closing
         animation: modal-zoom-out 0.125s ease-in-out both !important
 
-// Opening, the card flies in on an arc: it travels from the control that opened it (--from-x/--from-y, set by
-// modal--base: that control's offset from the card's centre) to its place at a steady pace (modal-travel-in), while its
-// size rises like height (modal-arc-in): to its peak (102%) at 80% of the way, slowing into it, then falling faster into the
-// landing. Two animations on `translate` and `scale`, so each keeps its own pace. Closing, it lifts in place past its
+// Opening, the card flies in: it travels from the control that opened it (--from-x/--from-y, set by modal--base: that
+// control's offset from the card's centre) to its place at a steady pace (modal-travel-in), while it grows straight to its
+// size, slowing into it, with no overshoot (modal-arc-in), and is fully opaque by 80% of the way. Two animations on `translate` and `scale`, so each keeps its own pace. Closing, it lifts in place past its
 // size, then travels back towards the control as it goes (ease-out into the lift, ease-in away). Without a control: in
 // place.
 @keyframes modal-travel-in
@@ -95,8 +94,6 @@ html:has(#modal dialog[open])
         animation-timing-function: ease-out
     80%
         opacity: 1
-        scale: 1.02
-        animation-timing-function: ease-in
     100%
         opacity: 1
         scale: 1

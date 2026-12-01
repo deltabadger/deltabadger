@@ -378,8 +378,9 @@ try {
     await press("Enter", 13);
     // D-INDEX-JOINS-BASKET: the pick joins the selection and the step stays; its row is listed and Next goes on.
     await until("the pick in the selection", () => shows(`${frame} .wizard-assets__list input[name=index_row]`));
-    const picked = await evaluate(`document.querySelector("${frame} .sheet__track li").innerText`);
-    if (!/Layer/.test(picked)) throw new Error(`the arrow keys picked ${JSON.stringify(picked)}, not the filtered Layer 1`);
+    // The selection names it (the track shows its members' tickers).
+    const picked = await evaluate(`document.querySelector("${frame} .wizard-assets__list").innerText`);
+    if (!/Layer 1/.test(picked)) throw new Error(`the arrow keys picked ${JSON.stringify(picked)}, not the filtered Layer 1`);
     await click(`${frame} form.sheet__next button`);
     await until("the index exchange step", () => shows(`${frame} #exchange-picker button[value="${venue}"]`));
     await inSheet("the index exchange step");

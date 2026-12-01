@@ -4,10 +4,24 @@ es:
             api_not_available: 'La API del Exchange no está disponible'
             connect_to: 'Conectar %{name}'
             assets_syncing: "Estamos sincronizando los activos de este exchange: vuelve a comprobarlo en un momento."
+            index_sync:
+                syncing: "Sincronizando…"
+                minutes_left: "Sincronizando… quedan unos %{minutes} min"
+                under_a_minute: "Sincronizando… queda menos de un minuto"
+                late: "Sincronizando… está tardando más de lo esperado"
+                stopped: "La sincronización se detuvo antes de terminar."
+                next_try: "La sincronización se detuvo antes de terminar. Próximo intento a las %{time}."
+                sync_now: "Sincronizar ahora"
+                ask_admin: "Tu administrador puede reintentarlo en Ajustes."
+                all_held: "Has añadido todos los índices disponibles."
+                all_held_on: "Has añadido todos los índices disponibles en %{exchange}."
+                none: "No hay ningún índice disponible."
+                none_on: "No hay ningún índice disponible en %{exchange}."
             stocks_ask_admin: "Pide a tu administrador que active el trading de acciones."
             stocks_activate_cta: "Activar el trading de acciones en los ajustes"
             add_more_assets: "Añadir más activos"
             pick_assets: "Elige uno o más activos"
+            top_coins_description: "Las principales criptomonedas por capitalización de mercado, sin stablecoins."
             venue_groups:
                 connected: "Conectados"
                 brokers: "Brókers"
@@ -15,8 +29,9 @@ es:
             market_data:
                 intro: "Los índices necesitan datos de mercado en tiempo real. Conecta la API de datos de Deltabadger (acciones y criptomonedas) o una cuenta gratuita de CoinGecko (solo criptomonedas)."
                 providers: "Proveedores de datos de mercado"
+                stock_indexes: "Índices bursátiles con la API de Deltabadger"
                 subscription:
-                    lead_html: "Una suscripción a <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> incluye:"
+                    lead_html: "Una suscripción a <a href=\"https://deltabadger.com/es/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> incluye:"
                     indexes_title: "Índices de acciones y criptomonedas"
                     indexes: "Los índices se basan en la capitalización de mercado de sus activos y necesitan actualizaciones en vivo."
                     history_title: "Precios históricos"

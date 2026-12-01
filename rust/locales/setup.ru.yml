@@ -4,10 +4,24 @@ ru:
             api_not_available: "API биржи недоступна"
             connect_to: 'Подключить %{name}'
             assets_syncing: "Синхронизируем активы этой биржи — загляните через мгновение."
+            index_sync:
+                syncing: "Синхронизация…"
+                minutes_left: "Синхронизация… осталось около %{minutes} мин"
+                under_a_minute: "Синхронизация… осталось меньше минуты"
+                late: "Синхронизация… это занимает больше времени, чем ожидалось"
+                stopped: "Синхронизация остановилась, не завершившись."
+                next_try: "Синхронизация остановилась, не завершившись. Следующая попытка в %{time}."
+                sync_now: "Синхронизировать"
+                ask_admin: "Администратор может повторить её в Настройках."
+                all_held: "Вы добавили все доступные индексы."
+                all_held_on: "Вы добавили все индексы, доступные на %{exchange}."
+                none: "Нет доступных индексов."
+                none_on: "На %{exchange} нет доступных индексов."
             stocks_ask_admin: "Попросите администратора включить торговлю акциями."
             stocks_activate_cta: "Включить торговлю акциями в настройках"
             add_more_assets: "Добавить ещё активы"
             pick_assets: "Выберите один или несколько активов"
+            top_coins_description: "Крупнейшие криптовалюты по рыночной капитализации, без стейблкоинов."
             venue_groups:
                 connected: "Подключённые"
                 brokers: "Брокеры"
@@ -15,8 +29,9 @@ ru:
             market_data:
                 intro: "Индексам нужны рыночные данные в реальном времени. Подключите API данных Deltabadger (акции и криптовалюты) или бесплатный аккаунт CoinGecko (только криптовалюты)."
                 providers: "Поставщики рыночных данных"
+                stock_indexes: "Фондовые индексы с Deltabadger API"
                 subscription:
-                    lead_html: "Подписка <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> включает:"
+                    lead_html: "Подписка <a href=\"https://deltabadger.com/ru/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> включает:"
                     indexes_title: "Индексы акций и криптовалют"
                     indexes: "Индексы основаны на рыночной капитализации активов и требуют обновлений в реальном времени."
                     history_title: "Исторические цены"

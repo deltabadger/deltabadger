@@ -25,6 +25,7 @@ nl:
             assets_stay: "Assets die op andere exchanges zijn gekocht, blijven waar ze zijn."
         dca_multi_asset:
             add_asset: "Asset toevoegen"
+            add_assets: "Assets toevoegen"
             add_index: "Index toevoegen"
             index_settings: "%{index}: instellingen"
             composition: "Samenstelling"

@@ -587,7 +587,7 @@ pl:
         connect_exchange: 'Połącz giełdę'
         import_from: 'Importuj transakcje z'
         search_exchange: 'Szukaj giełdy...'
-        setup_coingecko_html: 'Do wygenerowania raportu podatkowego potrzebne są historyczne ceny. Darmowy plan <b>CoinGecko</b> obejmuje do 2 lat historii. Dla starszych transakcji przejdź na <b>CoinGecko Analyst</b> lub dołącz do <a href="https://deltabadger.com">deltabadger.com</a>, gdzie dane rynkowe są w cenie.'
+        setup_coingecko_html: 'Do wygenerowania raportu podatkowego potrzebne są historyczne ceny. Darmowy plan <b>CoinGecko</b> obejmuje do 2 lat historii. Dla starszych transakcji przejdź na <b>CoinGecko Analyst</b> lub dołącz do <a href="https://deltabadger.com/pl/self-hosted">deltabadger.com</a>, gdzie dane rynkowe są w cenie.'
         export_modal:
             title: 'Generuj raport'
             tax_report: 'Raport podatkowy'

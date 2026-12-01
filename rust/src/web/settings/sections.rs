@@ -499,10 +499,12 @@ pub fn market_data_card(ctx: &Ctx, csrf: &str, provider: &str, m: &Market, wizar
     let connect = ctx.t("button.connect");
     // The logo is Back: the Index view's providers, the tracker's, or Connect's.
     let tracker = wizard && super::market_data::from_tracker(ctx);
-    let (back, frame, mark_wizard) = if tracker { ("/tracker/connect_market_data", "modal_content", "<input type=\"hidden\" name=\"wizard\" value=\"tracker\" />") }
-                                     else if wizard { (crate::web::wizard::INDEX_VIEW, "modal_content", "<input type=\"hidden\" name=\"wizard\" value=\"1\" />") }
-                                     else { ("/settings/connect", "settings_pane", "") };
-    let (back, back_label) = (escape(&ctx.path(back)), ctx.t("button.back"));
+    let bot = super::market_data::from_bot(ctx).filter(|_| wizard);
+    let (back, frame, mark_wizard) = if let Some(id) = bot { (crate::web::bot::ingredients::index_view(id), "modal_content", format!("<input type=\"hidden\" name=\"wizard\" value=\"bot:{id}\" />")) }
+                                     else if tracker { ("/tracker/connect_market_data".into(), "modal_content", "<input type=\"hidden\" name=\"wizard\" value=\"tracker\" />".into()) }
+                                     else if wizard { (crate::web::wizard::INDEX_VIEW.into(), "modal_content", "<input type=\"hidden\" name=\"wizard\" value=\"1\" />".into()) }
+                                     else { ("/settings/connect".into(), "settings_pane", String::new()) };
+    let (back, back_label) = (escape(&ctx.path(&back)), ctx.t("button.back"));
     // In Settings the wizard's key-step layout goes around it, as the Index view's does (the card's styles are scoped to it).
     let (layout, layout_end) = if wizard { ("", "") } else { ("<div class=\"bot-creation-layout bot-creation-layout--api\"><div class=\"vt-step-body\">\n", "\n</div></div>") };
     format!(

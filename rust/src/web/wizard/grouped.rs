@@ -68,8 +68,8 @@ fn held_of(c: &Connection, ctx: &Ctx, rows: &[i64]) -> Result<Vec<Held>, WebErro
 /// The chosen list's index rows: every held index, the lone one too.
 pub fn held(c: &Connection, ctx: &Ctx, config: Option<&Value>) -> Result<Vec<Held>, WebError> { held_of(c, ctx, &held_rows(c, &ctx.app, config)?) }
 
-/// The track's stacks: a mixed selection's indexes (a lone index has the index wizard's own track).
-pub fn stacks(c: &Connection, ctx: &Ctx, config: Option<&Value>) -> Result<Vec<Held>, WebError> { held_of(c, ctx, &mixed_rows(config)) }
+/// The track's stacks: every held index, the lone one too (the Asset view draws it as the Index view does).
+pub fn stacks(c: &Connection, ctx: &Ctx, config: Option<&Value>) -> Result<Vec<Held>, WebError> { held(c, ctx, config) }
 
 /// The lone index's keys, as the Index view's pick writes them: Top as four nulls with its type, a category by id, the name
 /// its row shows and the count prefix.

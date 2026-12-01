@@ -24,6 +24,7 @@ en:
             assets_stay: "Assets bought on other exchanges stay where they are."
         dca_multi_asset:
             add_asset: "Add asset"
+            add_assets: "Add assets"
             add_index: "Add index"
             index_settings: "%{index}: settings"
             composition: "Composition"

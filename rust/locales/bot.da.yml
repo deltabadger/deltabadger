@@ -24,6 +24,7 @@ da:
             assets_stay: "Aktiver købt på andre børser bliver, hvor de er."
         dca_multi_asset:
             add_asset: "Tilføj aktiv"
+            add_assets: "Tilføj aktiver"
             add_index: "Tilføj indeks"
             index_settings: "%{index}: indstillinger"
             composition: "Sammensætning"

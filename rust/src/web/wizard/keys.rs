@@ -105,7 +105,7 @@ fn form(c: &Connection, app: &App, ctx: &Ctx, csrf: &str, config: Option<&Value>
     let card = keys::sheet_card(ctx, csrf, ctx.path(&format!("{}{}", namespace.action(), super::bound_query(config))), keys::SHEET_FORM, &venue.name, &venue.class, live, instructions, error,
                                Some(ctx.path(&namespace.action().replace("/add_api_key", "/pick_exchange/new"))))?;
     if namespace == Namespace::Index {
-        let track = super::index_track(ctx, csrf, config, super::At::Key, &super::index::index_name(c, config, ctx.locale)?, Some(venue.name.clone()))?;
+        let track = super::index_track(c, ctx, csrf, config, super::At::Key, Some(venue.name.clone()))?;
         return Ok((Form { search: String::new(), card }.render()?, track));
     }
     if namespace == Namespace::Signal { return Ok((Form { search: String::new(), card }.render()?, super::signals::key_track(c, ctx, config)?)) }

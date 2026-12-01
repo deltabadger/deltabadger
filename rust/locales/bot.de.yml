@@ -24,6 +24,7 @@ de:
             assets_stay: "Auf anderen Börsen gekaufte Assets bleiben, wo sie sind."
         dca_multi_asset:
             add_asset: "Asset hinzufügen"
+            add_assets: "Assets hinzufügen"
             add_index: "Index hinzufügen"
             index_settings: "%{index}: Einstellungen"
             composition: "Zusammensetzung"

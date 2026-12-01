@@ -115,6 +115,9 @@ application.register("index-allocation", IndexAllocationController)
 import IndexFilterController from "./index_filter_controller"
 application.register("index-filter", IndexFilterController)
 
+import IndexSyncController from "./index_sync_controller"
+application.register("index-sync", IndexSyncController)
+
 import LanguagePickerController from "./language_picker_controller"
 application.register("language-picker", LanguagePickerController)
 

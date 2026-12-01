@@ -588,7 +588,7 @@ en:
         connect_exchange: 'Connect exchange'
         import_from: 'Import transactions from'
         search_exchange: 'Search exchange...'
-        setup_coingecko_html: 'To generate a tax report, historical prices are required. <b>CoinGecko</b> free plan covers up to 2 years of history. For older transactions, upgrade to <b>CoinGecko Analyst</b> or join <a href="https://deltabadger.com">deltabadger.com</a> where market data is included.'
+        setup_coingecko_html: 'To generate a tax report, historical prices are required. <b>CoinGecko</b> free plan covers up to 2 years of history. For older transactions, upgrade to <b>CoinGecko Analyst</b> or join <a href="https://deltabadger.com/self-hosted">deltabadger.com</a> where market data is included.'
         export_modal:
             title: 'Generate Report'
             tax_report: 'Tax Report'

@@ -4,10 +4,24 @@ pl:
             api_not_available: 'API giełdy nie jest dostępne'
             connect_to: 'Połącz z %{name}'
             assets_syncing: "Synchronizujemy aktywa tej giełdy – sprawdź ponownie za chwilę."
+            index_sync:
+                syncing: "Synchronizacja…"
+                minutes_left: "Synchronizacja… zostało około %{minutes} min"
+                under_a_minute: "Synchronizacja… została mniej niż minuta"
+                late: "Synchronizacja… trwa dłużej niż zwykle"
+                stopped: "Synchronizacja zatrzymała się przed końcem."
+                next_try: "Synchronizacja zatrzymała się przed końcem. Następna próba o %{time}."
+                sync_now: "Synchronizuj teraz"
+                ask_admin: "Administrator może ponowić ją w Ustawieniach."
+                all_held: "Dodano wszystkie dostępne indeksy."
+                all_held_on: "Dodano wszystkie indeksy dostępne na %{exchange}."
+                none: "Brak dostępnych indeksów."
+                none_on: "Brak indeksów dostępnych na %{exchange}."
             stocks_ask_admin: "Poproś administratora o włączenie handlu akcjami."
             stocks_activate_cta: "Włącz handel akcjami w ustawieniach"
             add_more_assets: "Dodaj więcej aktywów"
             pick_assets: "Wybierz jedno lub więcej aktywów"
+            top_coins_description: "Największe kryptowaluty według kapitalizacji rynkowej, bez stablecoinów."
             venue_groups:
                 connected: "Połączone"
                 brokers: "Brokerzy"
@@ -15,8 +29,9 @@ pl:
             market_data:
                 intro: "Indeksy potrzebują danych rynkowych na żywo. Podłącz API danych Deltabadger (akcje i kryptowaluty) lub darmowe konto CoinGecko (tylko kryptowaluty)."
                 providers: "Dostawcy danych rynkowych"
+                stock_indexes: "Indeksy giełdowe z Deltabadger API"
                 subscription:
-                    lead_html: "Subskrypcja <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> obejmuje:"
+                    lead_html: "Subskrypcja <a href=\"https://deltabadger.com/pl/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> obejmuje:"
                     indexes_title: "Indeksy akcji i kryptowalut"
                     indexes: "Indeksy opierają się na kapitalizacji rynkowej aktywów i wymagają aktualizacji na żywo."
                     history_title: "Ceny historyczne"

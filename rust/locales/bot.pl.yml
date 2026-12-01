@@ -25,6 +25,7 @@ pl:
             assets_stay: "Aktywa kupione na innych giełdach zostają tam, gdzie są."
         dca_multi_asset:
             add_asset: "Dodaj aktywo"
+            add_assets: "Dodaj aktywa"
             add_index: "Dodaj indeks"
             index_settings: "%{index}: ustawienia"
             composition: "Skład"

@@ -595,7 +595,7 @@ sk:
         connect_exchange: 'Pripojiť burzu'
         import_from: 'Importovať transakcie z'
         search_exchange: 'Hľadať burzu...'
-        setup_coingecko_html: 'Na generovanie daňového prehľadu sú potrebné historické ceny. Bezplatný plán <b>CoinGecko</b> pokrýva až 2 roky histórie. Pre staršie transakcie prejdite na <b>CoinGecko Analyst</b> alebo sa pripojte k <a href="https://deltabadger.com">deltabadger.com</a>, kde sú trhové dáta zahrnuté.'
+        setup_coingecko_html: 'Na generovanie daňového prehľadu sú potrebné historické ceny. Bezplatný plán <b>CoinGecko</b> pokrýva až 2 roky histórie. Pre staršie transakcie prejdite na <b>CoinGecko Analyst</b> alebo sa pripojte k <a href="https://deltabadger.com/sk/self-hosted">deltabadger.com</a>, kde sú trhové dáta zahrnuté.'
         export_modal:
             title: 'Generovať prehľad'
             tax_report: 'Daňový prehľad'

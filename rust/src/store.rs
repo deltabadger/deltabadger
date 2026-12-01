@@ -861,6 +861,9 @@ pub mod test_support {
         seed_from(c, cipher, env, now, gz)
     }
 
+    /// Whether the seed bundle `gz` carries the file `path`.
+    pub fn bundle_has(gz: &[u8], path: &str) -> bool { bundle_files(gz).is_ok_and(|files| files.contains_key(path)) }
+
     /// Applies `REGISTRY`'s pending migrations to a fixture's primary database.
     pub fn migrate(c: &Connection) -> Result<Vec<String>, StoreError> {
         apply(c, &REGISTRY)
@@ -1009,8 +1012,9 @@ pub fn bootstrap(paths: &Paths, lock: &EngineLock, cipher: &crate::crypto::Ciphe
     Ok(true)
 }
 
-/// The reference data a fresh install is seeded with: one gzip of assets.json, indices.json and every tickers/*.json,
-/// keyed by that path, each file's text verbatim (first generated from 2.x's db/seed_data; the release refreshes it).
+/// The reference data a fresh install is seeded with: one gzip of assets.json and every tickers/*.json, keyed by that
+/// path, each file's text verbatim (first generated from 2.x's db/seed_data; the release refreshes it). No indices: a fresh
+/// install's indices come only from its provider's first sync (an `indices.json` in a bundle is not read).
 /// tests/seeds.rs checks its shape and floors.
 const SEED_DATA: &[u8] = include_bytes!("../seed/seed_data.json.gz");
 
@@ -1039,7 +1043,7 @@ fn bundle_files(gz: &[u8]) -> Result<std::collections::BTreeMap<String, serde_js
 
 /// 2.x's seed load on a fresh primary, in the transaction the caller holds (no BEGIN, no
 /// pacing, no guard): the exchanges, then MarketData.import_assets! (upserts, instrument types, Asset.mark_tokenized!,
-/// as 2.x runs them), import_indices!, import_tickers! per ticker file whose stem is an available exchange's name_id
+/// as 2.x runs them), import_tickers! per ticker file whose stem is an available exchange's name_id
 /// (a file without one is skipped), each planned on this connection right before its write; then the two app_configs
 /// defaults. Every stamp is `now`. No user, nothing enqueued.
 pub fn seed(c: &Connection, cipher: &crate::crypto::Cipher, env: &dyn Fn(&str) -> Option<String>, now: chrono::DateTime<chrono::Utc>) -> Result<(), String> {
@@ -1066,7 +1070,6 @@ fn seed_from(c: &Connection, cipher: &crate::crypto::Cipher, env: &dyn Fn(&str) 
         abort_point("mid-seed");
         import::write_tokenized(c)?;
     }
-    import::write_indices(c, import::plan_indices(data("indices.json"))?, now)?;
     let mut s = c.prepare("SELECT id, type FROM exchanges WHERE available = 1 ORDER BY id").map_err(sql)?;
     let venues: Vec<(i64, String)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql)?.collect::<Result<_, _>>().map_err(sql)?;
     for (path, _) in files.iter().filter(|(p, _)| p.starts_with("tickers/")) {

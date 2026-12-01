@@ -9,10 +9,15 @@ use rusqlite::{Connection, OptionalExtension};
 /// The grouped basket `id` of `owner`, or None: not theirs, deleted (as the bot page refuses it), archived (whose page offers
 /// no index item), a bot these pages do not render, or not stored with groups.
 fn grouped(c: &Connection, owner: i64, id: i64, locale: &str) -> Result<Option<Bot>, WebError> {
+    Ok(basket(c, owner, id, locale)?.filter(Bot::grouped))
+}
+
+/// The basket `id` of `owner` its page draws, grouped or not; None as `grouped` says, or another kind of bot.
+pub(super) fn basket(c: &Connection, owner: i64, id: i64, locale: &str) -> Result<Option<Bot>, WebError> {
     use crate::enums::BotStatus;
     let status: Option<i64> = c.query_row("SELECT status FROM bots WHERE id = ?1 AND user_id = ?2", [id, owner], |r| r.get(0)).optional()?;
     if status.is_none_or(|s| s == BotStatus::Deleted as i64 || s == BotStatus::Archived as i64) { return Ok(None); }
-    Ok(Bot::find(c, owner, id, For::Settings, locale)?.filter(|bot| bot.grouped() && bot.unrendered().is_none()))
+    Ok(Bot::find(c, owner, id, For::Settings, locale)?.filter(|bot| bot.kind == super::Kind::Basket && bot.unrendered().is_none()))
 }
 
 /// The sheet's frame content (the stored row), with `error` above the sliders.
@@ -22,7 +27,7 @@ fn sheet_frame(c: &Connection, ctx: &Ctx, owner: i64, id: i64, external_id: &str
     Ok(Some(wizard::sheet_frame("", &content)?))
 }
 
-fn in_sheet(frame: &str) -> String { format!("{}\n", turbo::stream("update", "modal_content", &format!("{frame}\n"))) }
+pub(super) fn in_sheet(frame: &str) -> String { format!("{}\n", turbo::stream("update", "modal_content", &format!("{frame}\n"))) }
 
 /// A full page holding `content` in the sheet over the bot's page (D-SHEET-NO-DIALOG), as `actions::index_new` serves it.
 async fn sheet_page(app: App, ctx: Ctx, segment: String, content: impl FnOnce(&Connection, &Ctx, &Bot, &str) -> Result<Option<String>, WebError> + Send + 'static) -> Result<Response, WebError> {

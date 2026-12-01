@@ -234,7 +234,7 @@ pub fn insert_index(c: &Connection, external_id: &str, top_coins: &[&str], weigh
 }
 
 /// Every `indices` row attested as the install's current provider's own complete pull or pass leaves it
-/// (engine::index::record_ranking) at `at`. Nothing without a provider or before Rust's migrations ran.
+/// (engine::index::record_ranking) at `at`, and the catalogue marked synced (jobs::categories::READY). Nothing without a provider or before Rust's migrations ran.
 pub fn rank_indices(c: &Connection, at: chrono::DateTime<chrono::Utc>) { rank(c, None, at) }
 
 fn rank(c: &Connection, only: Option<i64>, at: chrono::DateTime<chrono::Utc>) {
@@ -245,6 +245,8 @@ fn rank(c: &Connection, only: Option<i64>, at: chrono::DateTime<chrono::Utc>) {
     let ids: Vec<i64> = c.prepare("SELECT id FROM indices WHERE ?1 IS NULL OR id = ?1 ORDER BY id").unwrap()
         .query_map([only], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
     for id in ids { index::record_ranking(c, id, by, &hash, at).unwrap(); }
+    // A complete pull or pass also marks the provider's catalogue synced (the Index view lists it).
+    deltabadger::app_config::set_plain(c, deltabadger::jobs::categories::READY, &hash, at).unwrap();
 }
 
 /// A weekly Bots::DcaIndex on the seeded venue over the data-api category `external_id`, started 2026-09-01 14:00 UTC.

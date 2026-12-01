@@ -4,10 +4,24 @@ bg:
             api_not_available: "API на борсата не е достъпно"
             connect_to: 'Свързване с %{name}'
             assets_syncing: "Синхронизираме активите на тази борса — проверете отново след малко."
+            index_sync:
+                syncing: "Синхронизиране…"
+                minutes_left: "Синхронизиране… остават около %{minutes} мин"
+                under_a_minute: "Синхронизиране… остава по-малко от минута"
+                late: "Синхронизиране… отнема повече време от очакваното"
+                stopped: "Синхронизацията спря, преди да приключи."
+                next_try: "Синхронизацията спря, преди да приключи. Следващ опит в %{time}."
+                sync_now: "Синхронизирай сега"
+                ask_admin: "Администраторът ви може да опита отново от Настройки."
+                all_held: "Добавихте всички налични индекси."
+                all_held_on: "Добавихте всички индекси, налични в %{exchange}."
+                none: "Няма наличен индекс."
+                none_on: "Няма наличен индекс в %{exchange}."
             stocks_ask_admin: "Помолете вашия администратор да активира търговията с акции."
             stocks_activate_cta: "Активирайте търговията с акции в настройките"
             add_more_assets: "Добави още активи"
             pick_assets: "Изберете един или повече активи"
+            top_coins_description: "Най-големите криптовалути по пазарна капитализация, без стейбълкойни."
             venue_groups:
                 connected: "Свързани"
                 brokers: "Брокери"
@@ -15,8 +29,9 @@ bg:
             market_data:
                 intro: "Индексите се нуждаят от пазарни данни в реално време. Свържете API за данни на Deltabadger (акции и криптовалути) или безплатен акаунт в CoinGecko (само криптовалути)."
                 providers: "Доставчици на пазарни данни"
+                stock_indexes: "Фондови индекси с Deltabadger API"
                 subscription:
-                    lead_html: "Абонаментът за <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> включва:"
+                    lead_html: "Абонаментът за <a href=\"https://deltabadger.com/bg/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> включва:"
                     indexes_title: "Индекси на акции и криптовалути"
                     indexes: "Индексите се основават на пазарната капитализация на активите си и изискват актуализации на живо."
                     history_title: "Исторически цени"

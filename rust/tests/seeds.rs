@@ -72,9 +72,12 @@ fn rust_seeds_what_v2_seeds_under_each_environment() {
         }
     }
     // The seed is not trivially empty: the reference tables and both defaults are there.
-    for (table, at_least) in [("exchanges", 15), ("assets", 1000), ("indices", 100), ("tickers", 10_000), ("exchange_assets", 1000)] {
+    for (table, at_least) in [("exchanges", 15), ("assets", 1000), ("tickers", 10_000), ("exchange_assets", 1000)] {
         assert!(first[table].len() >= at_least, "{table}: {} rows", first[table].len());
     }
+    // A fresh install's indices come only from its provider's first sync: the frozen bundle's indices.json is not read.
+    assert!(store::test_support::bundle_has(FROZEN_BUNDLE, "indices.json"), "the frozen bundle still carries indices.json");
+    assert!(first["indices"].is_empty(), "no seeded index: {} rows", first["indices"].len());
     assert_eq!(tables(&scenarios[3])["app_configs"].len(), 2, "both defaults under both variables");
 }
 
@@ -107,12 +110,12 @@ fn a_rolled_back_seed_leaves_the_baseline_as_it_was() {
 const TICKER_FILES: [&str; 13] = ["binance", "binance_us", "kraken", "coinbase", "bitget", "kucoin", "bybit", "mexc", "gemini",
                                   "bitvavo", "hyperliquid", "bingx", "bitrue"];
 
-/// The shipped bundle: assets.json, indices.json and the 13 ticker files, each with rows, every ticker one the import
+/// The shipped bundle: assets.json and the 13 ticker files (no indices.json), each with rows, every ticker one the import
 /// keeps; no logo_url; and a fresh install seeds from it.
 #[test]
 fn the_shipped_bundle_has_its_shape_and_floors() {
     let files = store::seed_files().unwrap();
-    let mut expected: Vec<String> = ["assets.json", "indices.json"].map(String::from).to_vec();
+    let mut expected: Vec<String> = vec!["assets.json".to_string()];
     expected.extend(TICKER_FILES.iter().map(|x| format!("tickers/{x}.json")));
     expected.sort();
     assert_eq!(files.keys().cloned().collect::<Vec<_>>(), expected, "the bundle's files");

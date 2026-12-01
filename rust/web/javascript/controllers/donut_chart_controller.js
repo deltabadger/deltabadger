@@ -25,7 +25,7 @@ export default class extends Controller {
 
   connect() {
     if (this.hasPieTarget && this.hasListTarget) this.applyView(this.#storedView())
-    else this.renderPie()
+    else { this.view = "pie"; this.renderPie() }
   }
 
   // Re-render the live donut on in-place value updates (e.g. Turbo morph), but only

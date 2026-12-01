@@ -7,8 +7,10 @@ import { stackLayout } from "../lib/toast_stack.js"
 // fill (the tax report's bar) or a spinner (a sync under way); a message with a button (or the update banner with its link)
 // has no timer, and one waiting behind a timed one holds its own until it is in front. Newest in
 // front, older ones tucked behind; hover or focus fans them out and holds the timers (the CSS). Dragging one right past
-// 80px, or Escape inside it (each is a tab stop), sends it away: one a stream can still answer by its id (the tax report's
-// progress, the update banner) is hidden rather than removed, so the answer still lands. Styles: new/_salert.sass.
+// 80px, or Escape inside it (each is a tab stop), sends it away: one a stream can still answer by its id (the update
+// banner) is hidden rather than removed, so the answer still lands. One still at work (a sync's spinner, a download, the
+// tax report's progress) cannot be sent away: dragged, it stretches like gum and springs back; it leaves when the work
+// ends. Styles: new/_salert.sass.
 
 // Arrival order, across visits: #flash is turbo-permanent, so its toasts keep their numbers when this stack reconnects.
 let seq = 0
@@ -34,6 +36,10 @@ const GLYPH = '<svg class="toast__glyph" viewBox="0 0 24 24" aria-hidden="true">
 const EVENTS = ["mouseenter", "mouseleave", "focusin", "focusout", "animationend", "keydown", "mousedown", "pointerdown", "pointermove", "pointerup", "pointercancel",
   "turbo:before-morph-element"]
 const BUSY = ".salert--syncing, .salert--download"
+// Still at work: a spinner, or a progress fill. The user cannot send it away.
+const working = (t) => t.matches(BUSY) || !!t.querySelector(".slider__style__track")
+// How far a working toast follows a drag of `dx`: less and less, never past 48px.
+const gum = (dx) => 48 * (1 - Math.exp(-dx / 96))
 
 export default class extends Controller {
   connect() {
@@ -197,7 +203,7 @@ export default class extends Controller {
         if (e.animationName === "toast-drain") return this.dismiss(t)
         if (e.animationName === "toast-shake" || e.animationName === "toast-hop") t.dataset.settled = ""
         return
-      case "keydown": if (e.key === "Escape" && t) this.dismiss(t); return
+      case "keydown": if (e.key === "Escape" && t && !working(t)) this.dismiss(t); return
       // A cached page's quiet revisit (quiet_revisit.js) morphs the body: the stack stays as it stands, its messages are
       // the live ones (#flash and #sync-warnings are permanent, the update banner is tauri.js's).
       case "turbo:before-morph-element": if (e.target === this.element) e.preventDefault(); return
@@ -213,14 +219,20 @@ export default class extends Controller {
         if (!this.drag) return
         const dx = Math.max(0, e.clientX - this.drag.x)
         this.drag.t.toggleAttribute("data-dragging", dx > 0)
-        this.drag.t.style.setProperty("--dx", dx + "px")
+        this.drag.t.style.setProperty("--dx", (working(this.drag.t) ? gum(dx) : dx) + "px")
         this.drag.dx = dx
         return
       }
       case "pointerup": case "pointercancel":
         if (!this.drag) return
         this.drag.t.removeAttribute("data-dragging")
-        this.drag.dx > 80 ? this.dismiss(this.drag.t, true) : this.drag.t.style.setProperty("--dx", "0px")
+        if (this.drag.dx > 80 && !working(this.drag.t)) this.dismiss(this.drag.t, true)
+        else {
+          const t = this.drag.t
+          // A working one springs back past its place and settles (the CSS's overshoot), as stretched gum does.
+          if (working(t) && this.drag.dx > 0) { t.toggleAttribute("data-spring", true); setTimeout(() => t.removeAttribute("data-spring"), 500) }
+          t.style.setProperty("--dx", "0px")
+        }
         this.drag = null
         return
       default: this.layout() // mouseenter, mouseleave, focusin

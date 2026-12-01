@@ -12,6 +12,7 @@ pub mod cancel;
 pub mod csv;
 pub mod draft;
 pub mod index_groups;
+pub mod ingredients;
 pub mod index_switch;
 pub mod live;
 pub mod merge;

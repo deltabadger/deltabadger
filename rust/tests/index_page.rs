@@ -1,6 +1,6 @@
 //! PLAN index-as-ingredient slice 5: the bot page of a basket stored with index groups, through the real routes: a group row
 //! per index (stack, name, weight), the index sheet (count, flattening, preview; Change the index, Custom allocation,
-//! Remove), "+ Add asset" / "+ Add index", the composition chart and the titles. Plain baskets and index bots draw none of it.
+//! Remove), "Add assets +" (D-ADD-ASSETS), the composition chart and the titles. Plain baskets and index bots draw none of it.
 mod common;
 use common::seed::{self, BotSpec};
 use common::web::{Answer, Browser, Csrf};
@@ -104,7 +104,7 @@ async fn a_mixed_bot_renders_asset_and_group_rows_with_one_total() {
     assert!(body.contains(&format!("name=\"bots_dca_multi_asset[allocations][{}]\"", u.s.btc)), "BTC's slider");
     assert!(body.contains(">100.0%<"), "one total over assets and groups");
     assert!(body.contains("aria-label=\"ND3\""), "the weight is labelled by its index");
-    assert!(body.contains(&format!("href=\"/bots/{id}/index_groups/new\"")), "+ Add index");
+    assert!(body.contains(&format!("href=\"/bots/{id}/ingredients/new\"")), "Add assets +");
     assert!(body.contains("data-controller=\"donut-chart\""), "the composition");
 }
 
@@ -202,7 +202,7 @@ async fn the_composition_reads_every_current_target() {
         seed::insert_member(&u.o.primary, id, asset, u.m[0].1, 0.0009, true, "2026-09-01 14:00:00", None);
     }
     let body = page(&mut u, id).await;
-    let data = segment(&body, "data-donut-chart-data-value=", "data-donut-chart-storage-key-value");
+    let data = segment(&body, "data-donut-chart-data-value=", "data-donut-chart-other-label-value");
     assert_eq!(data.matches("assetId").count(), 1003, "every current target, not the page's capped 1000");
 }
 
@@ -227,8 +227,7 @@ async fn a_lone_group_shows_its_composition_and_the_add_links() {
     let body = page(&mut u, id).await;
     assert!(body.contains("data-controller=\"index-allocation\""), "the index view (4a)");
     assert!(body.contains("data-controller=\"donut-chart\"") && body.contains("No members yet"), "the composition beside the preview");
-    assert!(body.contains(&format!("/bots/{id}/asset_search/edit?asset_field=add_asset_id")), "+ Add asset");
-    assert!(body.contains(&format!("href=\"/bots/{id}/index_groups/new\"")), "+ Add index");
+    assert!(body.contains(&format!("href=\"/bots/{id}/ingredients/new\"")), "Add assets +");
     assert!(body.contains("aria-label=\"Number of coins\"") && body.contains("aria-label=\"Allocation flattening\""), "labelled sliders");
 }
 
@@ -532,4 +531,72 @@ async fn plain_basket_and_index_bot_pages_draw_none_of_it() {
             assert!(!body.contains(unwanted), "{id}: {unwanted}");
         }
     }
+}
+
+/// D-ADD-ASSETS: one "Add assets +" opens one sheet, the wizard's Assets step for this bot: the asset search (its venue and
+/// quote, its members left out) and the Index view (its own index left out); a pick joins at 0 % and visits the bot.
+#[tokio::test]
+async fn add_assets_is_one_sheet_with_the_asset_and_index_views() {
+    let mut u = universe();
+    let id = mixed(&u);
+    let body = page(&mut u, id).await;
+    assert!(body.contains(&format!("href=\"/bots/{id}/ingredients/new\"")) && body.contains("Add assets +"), "the one CTA");
+    assert!(!body.contains("/index_groups/new") && !body.contains("/asset_search/edit"), "no Add asset / Add index");
+    let assets = u.b.get(&u.app, &format!("/bots/{id}/ingredients/new")).await;
+    assert_eq!(assets.status, 200, "{}", assets.body);
+    assert!(assets.body.contains(&format!("name=\"asset_id\" type=\"submit\" value=\"{}\"", u.m[0].0)), "a stock of the venue: {}", assets.body);
+    assert!(!assets.body.contains(&format!("name=\"asset_id\" type=\"submit\" value=\"{}\"", u.s.btc)), "BTC is held");
+    assert!(assets.body.contains(&format!("href=\"/bots/{id}/ingredients/new?kind=index\"")), "the switch");
+    let indexes = u.b.get(&u.app, &format!("/bots/{id}/ingredients/new?kind=index")).await;
+    assert_eq!(indexes.status, 200, "{}", indexes.body);
+    assert!(indexes.body.contains("data-index-category-id=\"cat-b\"") && !indexes.body.contains("data-index-category-id=\"nasdaq-100\""), "{}", indexes.body);
+    assert!(indexes.body.contains(&format!("action=\"/bots/{id}/ingredients\"")));
+    let aaa = u.m[0].0.to_string();
+    let added = send(&mut u, id, "POST", &format!("/bots/{id}/ingredients"), &[("asset_id", &aaa)]).await;
+    assert_eq!(added.status, 200, "{}", added.body);
+    assert!(added.body.contains("action=\"redirect\""), "{}", added.body);
+    assert_eq!(settings(&u, id)["allocations"][u.m[0].0.to_string()], json!(0.0));
+    let added = send(&mut u, id, "POST", &format!("/bots/{id}/ingredients"), &[("index_type", "category"), ("index_category_id", "cat-b")]).await;
+    assert_eq!(added.status, 200, "{}", added.body);
+    assert_eq!(weight(&settings(&u, id), "cat-b"), 0.0);
+}
+
+#[tokio::test]
+async fn add_assets_refuses_an_asset_the_search_does_not_offer_and_gives_a_plain_basket_its_first_index() {
+    let mut u = universe();
+    let id = mixed(&u);
+    let before = settings(&u, id);
+    let btc = u.s.btc.to_string();
+    let refused = send(&mut u, id, "POST", &format!("/bots/{id}/ingredients"), &[("asset_id", &btc)]).await;
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    assert!(refused.body.contains("action=\"update\" target=\"modal_content\"") && refused.body.contains("wizard-assets__warning"), "{}", refused.body);
+    assert_eq!(settings(&u, id), before);
+    let mut spec = BotSpec::weekly(60.0, "2026-09-01 14:00:00").weights(&[(u.s.btc, 0.5), (u.m[0].0, 0.5)]); spec.status = 2;
+    let plain = seed::insert_bot(&u.o.primary, &u.s, &spec);
+    assert!(page(&mut u, plain).await.contains(&format!("href=\"/bots/{plain}/ingredients/new\"")));
+    let added = send(&mut u, plain, "POST", &format!("/bots/{plain}/ingredients"), &[("index_type", "category"), ("index_category_id", "cat-b")]).await;
+    assert_eq!(added.status, 200, "{}", added.body);
+    assert_eq!(weight(&settings(&u, plain), "cat-b"), 0.0, "the plain basket's first group");
+}
+
+/// An index row is removed as an asset row is (its ×), shows four pills and "+N" in the lead an asset row's pill and logo
+/// fill, and the composition is always the pie; the index's sheet lists its members, never as a pie.
+#[tokio::test]
+async fn an_index_row_has_its_remove_and_the_sheet_lists_its_members() {
+    let mut u = universe();
+    let id = mixed(&u);
+    let body = page(&mut u, id).await;
+    assert!(body.contains("name=\"bots_dca_multi_asset[remove_index_id]\" type=\"submit\" value=\"nasdaq-100\""), "the index's ×");
+    let stack = segment(&body, "id=\"index_group_nasdaq-100_stack\"", "</a>");
+    assert!(stack.contains("asset-allocation__lead") && stack.contains("title=\"ND3\"") && !stack.contains("label ellipsis"), "{stack}");
+    assert!(body.contains("asset-allocation__lead\">") && body.contains("class=\"asset-logo\""), "an asset's pill and logo");
+    assert!(!body.contains("donut-chart#toggle") && !body.contains("composition-view:"), "the pie alone");
+    let sheet = u.b.get(&u.app, &format!("/bots/{id}/index_groups/nasdaq-100/edit")).await;
+    assert!(sheet.body.contains("modal modal--sheet") && sheet.body.contains("modal__footer") && sheet.body.contains("class=\"index-assets\""), "{}", sheet.body);
+    assert!(!sheet.body.contains("index-pie") && !sheet.body.contains("index-allocation#toggle") && !sheet.body.contains("&quot;display"), "{}", sheet.body);
+    // BTC already at 100 %: the index's × takes it out (with BTC at 50 % the rest would not add up, which is refused).
+    let id = grouped_bot(&u, btc(&u, 1.0), json!([group(ND, 3, 0.0)]));
+    let removed = send(&mut u, id, "PATCH", &format!("/bots/{id}"), &[("bots_dca_multi_asset[remove_index_id]", ND)]).await;
+    assert_eq!(removed.status, 200, "{}", removed.body);
+    assert!(settings(&u, id).get("index_groups").is_none(), "{}", settings(&u, id));
 }

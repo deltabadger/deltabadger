@@ -60,6 +60,25 @@ fn eligible(c: &Connection, basket: &Basket) -> Result<Vec<crate::web::bot::Exch
     Ok(venues.into_iter().filter(|venue| basket.exchange_id.is_none_or(|id| id == venue.id)).collect())
 }
 
+/// Whether some venue could take the selection: one carrying every asset of `basket` (narrowed to its venue), and, with
+/// indexes held (`rows`), admitting them too (grouped::eligible). What Next asks, and what the step warns about before.
+fn common_venue(c: &Connection, app: &App, basket: &Basket, rows: &[i64]) -> Result<bool, WebError> {
+    for venue in eligible(c, basket)? {
+        if rows.is_empty() || grouped::eligible(c, app, venue.id, None, &basket.base_asset_ids, rows)? { return Ok(true) }
+    }
+    Ok(false)
+}
+
+/// The step's warning: a selection holding something that no venue could take as a whole.
+pub(super) fn no_common_warning(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>) -> Result<Option<String>, WebError> {
+    let chosen = chosen(c, config)?;
+    let rows = grouped::mixed_rows(config);
+    if chosen.chips.is_empty() && rows.is_empty() { return Ok(None) }
+    // The basket Next judges: the session's venue as it is.
+    let basket = Basket { exchange_id: exchange_id(config), quote_asset_id: None, base_asset_ids: chosen.ids };
+    Ok((!common_venue(c, app, &basket, &rows)?).then(|| ctx.t("bot.dca_multi_asset.no_common_exchange")))
+}
+
 #[derive(Template)]
 #[template(path = "wizard/pick_buyable_asset.html")]
 struct New<'a> {
@@ -115,7 +134,7 @@ fn page(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>, partial_al
         return Ok((AssetPage { frame_id: format!("assets-page-{offset}"), field_name: FIELD.into(), items, next }.render()?, true));
     }
     let csrf = ctx.csrf_token();
-    let no_common_exchange = (!chosen.chips.is_empty() && eligible(c, &scope)?.is_empty()).then(|| ctx.t("bot.dca_multi_asset.no_common_exchange"));
+    let no_common_exchange = no_common_warning(c, app, ctx, config)?;
     let syncing = (items.is_empty() && chosen.chips.is_empty() && chosen.venue.is_some() && params.query("query").is_none_or(crate::v2::blank))
         .then(|| ctx.t("bot.setup.assets_syncing"));
     let order = StepOrder::new(BotType::Single, chosen.variant);
@@ -236,9 +255,7 @@ pub async fn advance(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> 
         // `basket`: the session's venue as it is, fresh start or not.
         let basket = Basket { exchange_id: exchange_id(config.as_ref()), quote_asset_id: None, base_asset_ids: chosen.ids.clone() };
         let admitted = |c: &Connection, venue: i64| -> Result<bool, WebError> { Ok(rows.is_empty() || grouped::eligible(c, &inner, venue, None, &chosen.ids, &rows)?) };
-        let mut common = false;
-        for venue in eligible(c, &basket)? { if admitted(c, venue.id)? { common = true; break } }
-        if !common { return Ok(Exit::NoCommonExchange) }
+        if !common_venue(c, &inner, &basket, &rows)? { return Ok(Exit::NoCommonExchange) }
         let mut config = config.unwrap_or_else(|| json!({}));
         grouped::write_selection(c, &mut config, &chosen.ids, &rows)?;
         session.lock().bot_config = Some(config.clone());

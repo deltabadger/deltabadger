@@ -4,10 +4,24 @@ cs:
             api_not_available: "API burzy není dostupné"
             connect_to: 'Připojit %{name}'
             assets_syncing: "Synchronizujeme aktiva této burzy – zkus to za chvíli znovu."
+            index_sync:
+                syncing: "Synchronizace…"
+                minutes_left: "Synchronizace… zbývá asi %{minutes} min"
+                under_a_minute: "Synchronizace… zbývá méně než minuta"
+                late: "Synchronizace… trvá to déle, než se čekalo"
+                stopped: "Synchronizace se zastavila před dokončením."
+                next_try: "Synchronizace se zastavila před dokončením. Další pokus v %{time}."
+                sync_now: "Synchronizovat"
+                ask_admin: "Správce ji může zopakovat v Nastavení."
+                all_held: "Přidali jste všechny dostupné indexy."
+                all_held_on: "Přidali jste všechny indexy dostupné na %{exchange}."
+                none: "Žádný index není k dispozici."
+                none_on: "Na %{exchange} není k dispozici žádný index."
             stocks_ask_admin: "Požádej svého administrátora o aktivaci obchodování s akciemi."
             stocks_activate_cta: "Aktivovat obchodování s akciemi v nastavení"
             add_more_assets: "Přidat další aktiva"
             pick_assets: "Vyberte jedno nebo více aktiv"
+            top_coins_description: "Největší kryptoměny podle tržní kapitalizace, bez stablecoinů."
             venue_groups:
                 connected: "Připojené"
                 brokers: "Brokeři"
@@ -15,8 +29,9 @@ cs:
             market_data:
                 intro: "Indexy potřebují živá tržní data. Připojte datové API Deltabadger (akcie i kryptoměny) nebo bezplatný účet CoinGecko (jen kryptoměny)."
                 providers: "Poskytovatelé tržních dat"
+                stock_indexes: "Akciové indexy s Deltabadger API"
                 subscription:
-                    lead_html: "Předplatné <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> zahrnuje:"
+                    lead_html: "Předplatné <a href=\"https://deltabadger.com/cs/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> zahrnuje:"
                     indexes_title: "Akciové a kryptoměnové indexy"
                     indexes: "Indexy vycházejí z tržní kapitalizace svých aktiv a potřebují živé aktualizace."
                     history_title: "Historické ceny"

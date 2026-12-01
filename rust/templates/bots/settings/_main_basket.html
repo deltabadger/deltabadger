@@ -57,7 +57,10 @@
            data-bot--allocation-target="row"
            style="--slider-progress: {{ slider.pill.color }}">
         <div class="index-asset__row">
-          <div class="{{ slider.pill.class }}" style="background-color: {{ slider.pill.color }}" data-ticker-symbol="{{ slider.pill.symbol }}" data-ticker-asset-id="{{ slider.pill.asset_id }}">{{ slider.pill.symbol }}</div>
+          <div class="asset-allocation__lead">
+            <div class="{{ slider.pill.class }} ticker--small" style="background-color: {{ slider.pill.color }}" data-ticker-symbol="{{ slider.pill.symbol }}" data-ticker-asset-id="{{ slider.pill.asset_id }}">{{ slider.pill.symbol }}</div>
+            {{ slider.logo|safe }}
+          </div>
           <div class="slider">
             <input type="range"
                    name="bots_dca_multi_asset[allocations][{{ slider.pill.asset_id }}]"
@@ -108,7 +111,6 @@
   </div>
 {% endif %}
 
-{% if can_add %}
-    <a class="sbutton sbutton--link asset-allocation__add" data-turbo-frame="modal" href="{{ add_path }}">+ {{ v.t("bot.dca_multi_asset.add_asset")|safe }}</a>
-{% endif %}{% if let Some(url) = add_index_path %}    <a class="sbutton sbutton--link asset-allocation__add" data-turbo-frame="modal" href="{{ url }}">+ {{ v.t("bot.dca_multi_asset.add_index")|safe }}</a>
+{% if let Some(url) = add_path %}
+    <a class="sbutton sbutton--link asset-allocation__add" data-turbo-frame="modal" href="{{ url }}">{{ v.t("bot.dca_multi_asset.add_assets")|safe }} +</a>
 {% endif %}{{ composition|safe }}</form>

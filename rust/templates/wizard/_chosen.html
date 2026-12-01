@@ -17,11 +17,13 @@
             </div>
 {%- endfor %}
 {%- for index in held %}
-            <div class="wizard-assets__row">
+            {#- Five pills in one ticker's and a logo's width, so the name starts where an asset's does. #}
+            <div class="wizard-assets__row wizard-assets__row--index">
               <div class="modal--search__cell">
-                <span class="ticker-group ticker-group--many">{% for pill in index.pills %}<span class="ticker ticker--small" style="background-color: {{ pill.color }}" data-ticker-symbol="{{ pill.symbol }}" data-ticker-asset-id="{{ pill.id }}">{{ pill.symbol }}</span>{% endfor %}</span>
+                <span class="ticker-group ticker-group--many">{% for pill in index.pills.iter().take(5) %}<span class="ticker ticker--small" style="background-color: {{ pill.color }}" data-ticker-symbol="{{ pill.symbol }}" data-ticker-asset-id="{{ pill.id }}">{{ pill.symbol }}</span>{% endfor %}</span>
               </div>
               <div class="modal--search__cell modal--search__cell--name">
+                <span class="wizard-assets__logo-room"></span>
                 <span class="modal--search__cell--name__label">{{ index.name }}</span>
               </div>
               <div class="modal--search__cell wizard-assets__action">

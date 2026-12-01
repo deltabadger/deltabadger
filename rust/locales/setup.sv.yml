@@ -4,10 +4,24 @@ sv:
             api_not_available: "Börsens API är inte tillgängligt"
             connect_to: 'Anslut %{name}'
             assets_syncing: "Vi synkroniserar tillgångarna för den här börsen – kom tillbaka om en stund."
+            index_sync:
+                syncing: "Synkroniserar…"
+                minutes_left: "Synkroniserar… cirka %{minutes} min kvar"
+                under_a_minute: "Synkroniserar… mindre än en minut kvar"
+                late: "Synkroniserar… det tar längre tid än väntat"
+                stopped: "Synkroniseringen stoppade innan den var klar."
+                next_try: "Synkroniseringen stoppade innan den var klar. Nästa försök kl. %{time}."
+                sync_now: "Synkronisera nu"
+                ask_admin: "Din administratör kan försöka igen under Inställningar."
+                all_held: "Du har lagt till alla tillgängliga index."
+                all_held_on: "Du har lagt till alla index som finns på %{exchange}."
+                none: "Inget index är tillgängligt."
+                none_on: "Inget index är tillgängligt på %{exchange}."
             stocks_ask_admin: "Be din administratör att aktivera aktiehandel."
             stocks_activate_cta: "Aktivera aktiehandel i inställningarna"
             add_more_assets: "Lägg till fler tillgångar"
             pick_assets: "Välj en eller flera tillgångar"
+            top_coins_description: "De största kryptovalutorna efter börsvärde, utan stablecoins."
             venue_groups:
                 connected: "Anslutna"
                 brokers: "Mäklare"
@@ -15,8 +29,9 @@ sv:
             market_data:
                 intro: "Index behöver marknadsdata i realtid. Anslut Deltabadgers data-API (aktier och krypto) eller ett gratis CoinGecko-konto (bara krypto)."
                 providers: "Leverantörer av marknadsdata"
+                stock_indexes: "Aktieindex med Deltabadger API"
                 subscription:
-                    lead_html: "En <a href=\"https://deltabadger.com\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a>-prenumeration omfattar:"
+                    lead_html: "En <a href=\"https://deltabadger.com/sv/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a>-prenumeration omfattar:"
                     indexes_title: "Aktie- och kryptoindex"
                     indexes: "Index bygger på tillgångarnas börsvärde och kräver liveuppdateringar."
                     history_title: "Historiska priser"
