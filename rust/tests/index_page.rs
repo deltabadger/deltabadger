@@ -273,6 +273,10 @@ async fn the_sheet_opens_with_the_groups_sliders_and_404s_otherwise() {
         assert!(sheet.body.contains(&want), "{want}");
     }
     // The modal's own width, no card inside it, and no Remove (the row's ×).
+    assert!(!sheet.body.contains("modal__description"), "no description, no line");
+    exec(&u.o, "UPDATE indices SET description = 'The hundred largest non-financial Nasdaq companies.' WHERE external_id = 'nasdaq-100'");
+    let described = u.b.get(&u.app, &format!("/bots/{id}/index_groups/nasdaq-100/edit")).await;
+    assert!(described.body.contains("<p class=\"modal__description\">The hundred largest non-financial Nasdaq companies.</p>"), "the index's description under its title");
     for unwanted in ["sheet-dialog", "Change the index", "/index/new", "class=\"widget", "name=\"remove\"", "rbutton--danger"] { assert!(!sheet.body.contains(unwanted), "{unwanted}"); }
     // The not-found answer of a bot page (a visit to the dashboard), for a group the bot does not hold and for an ungrouped bot.
     assert_eq!(u.b.get(&u.app, &format!("/bots/{id}/index_groups/cat-b/edit")).await.status, 302, "not held");

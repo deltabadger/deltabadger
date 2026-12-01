@@ -12,7 +12,7 @@ use crate::web::layout::Ctx;
 use crate::web::{colors, WebError};
 use crate::v2::BigDec;
 use askama::Template;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 const AUTOWIDTH: &str = "data-controller=\"autowidth-input\" data-action=\"input-&gt;form--submit-after-delay#submit input-&gt;autowidth-input#resize\" data-form--move-cursor-to-end-target=\"input\"";
@@ -1193,7 +1193,7 @@ fn rejected_value(value: &Value) -> String {
 #[derive(Template)]
 #[template(path = "bots/index_groups/edit.html")]
 struct GroupSheet<'a> {
-    v: &'a Ctx, csrf: &'a str, name: String, retired: Option<String>, error: Option<String>,
+    v: &'a Ctx, csrf: &'a str, name: String, description: String, retired: Option<String>, error: Option<String>,
     /// PATCH (the sliders) and POST (Custom allocation, Remove, a picked index) of this group.
     path: String, locked: bool, ops_locked: bool, field: String, field_id: String, labelled: bool,
     frozen: bool, num_coins: i64, max_coins: i64, num_coins_progress: i64, flattening: String, flattening_progress: i64, coins: Vec<Coin>, fewer_note: String,
@@ -1206,8 +1206,12 @@ pub fn group_sheet(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, external_id
     let Some(view) = bot.group_view(c, external_id)? else { return Ok(None) };
     let Sliders { frozen, num_coins, max_coins, num_coins_progress, flattening, flattening_progress, coins, fewer_note } = sliders(c, ctx.locale, &view)?;
     let path = ctx.path(&format!("/bots/{}/index_groups/{external_id}", bot.id));
+    // The index's description, as the Index view lists it (Top Coins' row has none of its own).
+    let stored: Option<String> = c.query_row("SELECT description FROM indices WHERE external_id = ?1 AND coalesce(description, '') <> '' ORDER BY id LIMIT 1",
+        [external_id], |r| r.get(0)).optional()?;
+    let description = stored.unwrap_or_else(|| if external_id == "top-coins" { i18n::text(ctx.locale, "bot.setup.top_coins_description", &[]) } else { String::new() });
     Ok(Some(GroupSheet {
-        v: ctx, csrf, error,
+        v: ctx, csrf, error, description,
         name: view.display_index_name().unwrap_or_else(|| i18n::text(ctx.locale, "bot.dca_index.setup.pick_index.top_coins", &[])),
         retired: crate::engine::index::retired(c, external_id).map_err(|e| super::data(format!("{e:?}")))?.then(|| i18n::text(ctx.locale, "bot.dca_index.retired", &[])),
         path, locked: bot.working(), ops_locked: bot.working() || bot.rebalance_pending(),

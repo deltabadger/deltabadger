@@ -4,6 +4,9 @@
   <div class="modal__header">
     <h1 class="modal__title">{{ name }}{% if let Some(retired) = retired %} <span class="text-danger">{{ retired }}</span>{% endif %}</h1>
   </div>
+{%- if !description.is_empty() %}
+  <p class="modal__description">{{ description }}</p>
+{%- endif %}
 {%- if let Some(error) = error %}
   <div class="form__info form__info--invalid">{{ error }}</div>
 {%- endif %}
