@@ -28,7 +28,6 @@ de:
             add_index: "Index hinzufügen"
             index_settings: "%{index}: Einstellungen"
             composition: "Zusammensetzung"
-            composition_pending: "Wird aktualisiert: Das ist die letzte Zusammensetzung."
             composition_empty: "Noch keine Mitglieder: Sie werden bei der nächsten Aktualisierung gewählt."
             toggle_view: "Diagramm oder Liste"
             remove_asset: "Entfernen"
@@ -67,7 +66,8 @@ de:
                 intro: "Einige Orders (%{skipped_count}) lagen unter der minimalen Bestellgröße von %{exchange_name}. So geht der Bot damit um:"
         index_switch:
             follow_index: "Index folgen"
-            custom_allocation: "Eigene Gewichtung"
+            split: "In einzelne Assets aufteilen"
+            split_confirm: "Der Bot hält die Assets dieses Index als einzelne Assets mit der heutigen Gewichtung und folgt dem Index nicht mehr, sodass sie sich nicht mehr mit ihm ändern. Das lässt sich nicht rückgängig machen."
             change_index: "Index wechseln"
             converting: "Wird umgestellt…"
             none: "Kein Index hat genug Assets auf %{exchange} für %{quote}."

@@ -173,7 +173,41 @@ pub fn add_assets_as_v2(body: &str) -> String {
     let lead = regex::Regex::new(r#"<div class="asset-allocation__lead">\s*<div class="([^"]*) ticker--small"([^>]*)>([^<]*)</div>\s*(?:<img [^>]*>|<span class="asset-logo"[^>]*></span>)?\s*</div>"#).unwrap();
     let body = add.replace_all(body, "");
     let body = lead.replace_all(&body, r#"<div class="$1"$2>$3</div>"#);
+    // The bot menu (D-INDEX-MENU): no Follow index (an index is added from "Add assets +"), and an index bot's Custom
+    // allocation is "Split into single assets", confirmed in a dialog; 2.x posts it straight from the menu. Both menus'
+    // index items are taken out on both sides.
+    let picker = regex::Regex::new(r#"<a class="dropdown__item" data-turbo-frame="modal" href="[^"]*/index/new">[^<]*</a>"#).unwrap();
+    let posted = regex::Regex::new(r#"(?s)<div data-controller="converting"[^>]*>.*?/custom_allocation">.*?</form>\s*</div>"#).unwrap();
+    let split = regex::Regex::new(r#"<a class="dropdown__item" data-turbo-frame="modal" href="[^"]*/custom_allocation/edit">[^<]*</a>"#).unwrap();
+    let body = picker.replace_all(&body, "");
+    let body = posted.replace_all(&body, "");
+    let body = split.replace_all(&body, "");
+    let body = picker_as_offer(&body);
+    // An index's members are a list only (D-INDEX-MENU): 2.x's "Chart or list" toggle, its pie and the values that remembered
+    // the choice are taken out of its page.
+    let values = regex::Regex::new(r#"\s*data-index-allocation-(?:bot-id|other-label)-value="[^"]*""#).unwrap();
+    let toggle = regex::Regex::new(r#"(?s)<button type="button" class="sbutton sbutton--link" data-action="index-allocation#toggle">.*?</button>"#).unwrap();
+    let pie = regex::Regex::new(r#"(?s)<div class="index-pie" data-index-allocation-target="pie"[^>]*>.*?</div>"#).unwrap();
+    let list = regex::Regex::new(r#"data-index-allocation-target="assets list" data-action="click-(?:>|&gt;)index-allocation#toggle""#).unwrap();
+    let body = values.replace_all(&body, "");
+    let body = toggle.replace_all(&body, "");
+    let body = pie.replace_all(&body, "");
+    let body = list.replace_all(&body, r#"data-index-allocation-target="assets""#);
     body.replace("style=&quot;display: none;&quot;", r#"style="display: none;""#)
+}
+
+/// D-INDEX-MENU's picker (Change the index, Follow index): the Index view's rows where 2.x drew its grid of tiles. A picker
+/// page is compared by what it offers: where its picks post, the offered indexes in order, and the line saying there are none.
+fn picker_as_offer(body: &str) -> String {
+    if !body.contains("index-picker-layout") && !body.contains("<form class=\"index-rows") { return body.to_string(); }
+    let action = regex::Regex::new(r#"<form class="(?:itiles|index-rows) selectable-options"[^>]*action="([^"]*)""#).unwrap();
+    let id = regex::Regex::new(r#"data-index-category-id="([^"]*)""#).unwrap();
+    let none = regex::Regex::new(r#"<p class="(?:text-center|index-rows__empty)">([^<]*)</p>"#).unwrap();
+    let ids: Vec<&str> = id.captures_iter(body).map(|c| c.get(1).unwrap().as_str()).collect();
+    // With nothing offered 2.x draws no form; this build an empty one.
+    let action = action.captures(body).filter(|_| !ids.is_empty()).map_or("", |c| c.get(1).unwrap().as_str());
+    let none = none.captures(body).map_or("", |c| c.get(1).unwrap().as_str().trim());
+    format!("<p>index picker: {action} [{}] {none}</p>", ids.join(", "))
 }
 
 /// Named divergence D-SYNC-STATUS-STREAM (Jan, 11-29): every signed-in page follows the import toast's stream

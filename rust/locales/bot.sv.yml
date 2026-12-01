@@ -28,7 +28,6 @@ sv:
             add_index: "Lägg till index"
             index_settings: "%{index}: inställningar"
             composition: "Sammansättning"
-            composition_pending: "Uppdateras: det här är den senaste sammansättningen."
             composition_empty: "Inga innehav än: de väljs vid nästa uppdatering."
             toggle_view: "Diagram eller lista"
             remove_asset: "Ta bort"
@@ -67,7 +66,8 @@ sv:
                 intro: "Vissa ordrar (%{skipped_count}) var under %{exchange_name}s minsta orderstorlek. Så här hanterar boten det:"
         index_switch:
             follow_index: "Följ index"
-            custom_allocation: "Egen fördelning"
+            split: "Dela upp i enskilda tillgångar"
+            split_confirm: "Boten behåller indexets tillgångar som enskilda tillgångar med dagens fördelning och slutar följa indexet, så de ändras inte längre med det. Det går inte att ångra."
             change_index: "Byt index"
             converting: "Konverterar…"
             none: "Inget index har tillräckligt med tillgångar på %{exchange} för %{quote}."

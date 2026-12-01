@@ -217,12 +217,16 @@ fn engine(e: crate::engine::EngineError) -> WebError { WebError::Config(format!(
 pub(crate) fn listable(c: &Connection, locale: &str, tiles: Vec<IndexTile>) -> Result<Vec<IndexTile>, WebError> {
     if !crate::jobs::categories::ready(c).map_err(engine)? { return Ok(vec![]) }
     let attested = attested(c)?;
-    let mut tiles: Vec<IndexTile> = tiles.into_iter().filter(|tile| attested.contains(&tile.row_id)).collect();
+    Ok(described(locale, tiles.into_iter().filter(|tile| attested.contains(&tile.row_id)).collect()))
+}
+
+/// `tiles` with Top Coins described (its row has no description of its own).
+pub(crate) fn described(locale: &str, mut tiles: Vec<IndexTile>) -> Vec<IndexTile> {
     for tile in tiles.iter_mut().filter(|tile| tile.top && tile.description.is_empty()) {
         tile.description = i18n::text(locale, "bot.setup.top_coins_description", &[]);
         tile.summary = tile.description.clone();
     }
-    Ok(tiles)
+    tiles
 }
 
 /// The `indices` rows ranked by the provider configured now, under its fingerprint (engine::index::ranked_row's rule).

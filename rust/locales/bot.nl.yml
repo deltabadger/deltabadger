@@ -29,7 +29,6 @@ nl:
             add_index: "Index toevoegen"
             index_settings: "%{index}: instellingen"
             composition: "Samenstelling"
-            composition_pending: "Wordt bijgewerkt: dit is de laatste samenstelling."
             composition_empty: "Nog geen onderdelen: die worden bij de volgende update gekozen."
             toggle_view: "Grafiek of lijst"
             remove_asset: "Verwijderen"
@@ -68,7 +67,8 @@ nl:
                 intro: "Sommige orders (%{skipped_count}) waren onder de minimale ordergrootte van %{exchange_name}. Hier is hoe de bot dit aanpakt:"
         index_switch:
             follow_index: "Index volgen"
-            custom_allocation: "Eigen verdeling"
+            split: "Opsplitsen in losse assets"
+            split_confirm: "De bot houdt de assets van deze index aan als losse assets met de verdeling van vandaag en volgt de index niet meer, dus ze veranderen niet meer mee. Dit kan niet ongedaan worden gemaakt."
             change_index: "Index wijzigen"
             converting: "Bezig met omzetten…"
             none: "Geen index heeft genoeg assets op %{exchange} voor %{quote}."

@@ -1,13 +1,19 @@
-<div class="bot-creation-layout index-picker-layout" data-controller="index-filter converting" data-dialog-size="wide"
-       data-action="turbo:submit-start->converting#show turbo:submit-end->converting#hide">
-    {% include "bots/_converting.html" %}
-    <div class="modal__header">
-      <h1 class="modal__title">{{ title|safe }}</h1>
-    </div>{% if let Some(error) = error %}
-      <div class="form__info form__info--invalid">{{ error }}</div>{% endif %}
-{% if tiles.is_empty() %}
-      <p class="text-center">{{ none }}</p>
-{% else %}
-      {% include "wizard/index/_tiles.html" %}
-{% endif %}
+{#- Change the index / Follow index: the Index picker's rows (wizard/index/_rows.html) with their search, each posting to
+    `action`, or the line saying there are none at this venue and quote. -#}
+<h3 class="label">{{ title|safe }}</h3>
+<div class="bot-creation-layout index-view" data-controller="index-filter converting" data-action="turbo:submit-start->converting#show turbo:submit-end->converting#hide">
+  {% include "bots/_converting.html" %}
+{%- if let Some(error) = error %}
+  <p class="wizard-assets__warning" role="alert">{{ error }}</p>
+{%- endif %}
+  <div class="wizard-assets">
+{%- if !tiles.is_empty() %}
+  <div class="wizard-search">
+    <div class="wizard-search__form">
+      <input autofocus="autofocus" autocomplete="off" placeholder="{{ v.t("utils.search.placeholder.index") }}" class="wizard-search__input" type="text" data-index-filter-target="input" data-action="input-&gt;index-filter#filter" />
+    </div>
   </div>
+{%- endif %}
+{%- include "wizard/index/_rows.html" %}
+  </div>
+</div>

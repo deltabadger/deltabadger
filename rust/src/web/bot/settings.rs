@@ -12,7 +12,7 @@ use crate::web::layout::Ctx;
 use crate::web::{colors, WebError};
 use crate::v2::BigDec;
 use askama::Template;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 const AUTOWIDTH: &str = "data-controller=\"autowidth-input\" data-action=\"input-&gt;form--submit-after-delay#submit input-&gt;autowidth-input#resize\" data-form--move-cursor-to-end-target=\"input\"";
@@ -692,6 +692,8 @@ pub(super) struct Coin {
     pub(super) asset_id: i64,
     symbol: String,
     pub(super) visible: bool,
+    /// The asset's logo, drawn beside its pill as a basket's asset row draws it.
+    logo: String,
 }
 
 #[derive(Template)]
@@ -700,7 +702,6 @@ struct IndexMain<'a> {
     v: &'a Ctx,
     csrf: &'a str,
     path: &'a str,
-    bot_id: i64,
     locked: bool,
     /// D-INDEX-RETIRED-KEPT: the allocation is frozen; the sliders are drawn disabled.
     frozen: bool,
@@ -716,8 +717,6 @@ struct IndexMain<'a> {
     field_id: String,
     /// A grouped basket's sliders carry their labels and the preview a keyboard toggle (PLAN index-as-ingredient slice 5).
     labelled: bool,
-    /// The members' pie and its toggle (always here).
-    pie: bool,
     /// A lone grouped basket: "Add assets +" and its composition, under the sliders.
     lone_extras: String,
     /// A lone grouped basket: the basket's direction control, and its sell sentence while it sells for quote (`sell` 2).
@@ -782,7 +781,7 @@ pub(super) fn index_preview(c: &Connection, bot: &Bot) -> Result<Vec<Coin>, WebE
         if bot.grouped() && coins.iter().any(|coin: &Coin| coin.asset_id == asset.id) { continue; }
         coins.push(Coin {
             color: colors::pill_color(asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", asset.id)))?,
-            market_cap: format::float_to_s(cap), asset_id: asset.id, symbol: asset.symbol().to_string(), visible: (coins.len() as i64) < num_coins,
+            market_cap: format::float_to_s(cap), asset_id: asset.id, symbol: asset.symbol().to_string(), visible: (coins.len() as i64) < num_coins, logo: String::new(),
         });
     }
     Ok(coins)
@@ -817,7 +816,7 @@ fn retired_preview(bot: &Bot) -> Result<(Vec<Coin>, f64), WebError> {
     let coins = members.into_iter().map(|(m, target)| Ok(Coin {
         color: colors::pill_color(m.asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", m.asset.id)))?,
         market_cap: format::float_to_s(((target - f / n) / (1.0 - f)).max(0.0)),
-        asset_id: m.asset.id, symbol: m.asset.symbol().to_string(), visible: true,
+        asset_id: m.asset.id, symbol: m.asset.symbol().to_string(), visible: true, logo: String::new(),
     })).collect::<Result<Vec<_>, WebError>>()?;
     Ok((coins, f))
 }
@@ -843,6 +842,7 @@ pub(super) fn sliders(c: &Connection, locale: &str, view: &Bot) -> Result<Slider
     let max_coins = if frozen { (coins.len() as i64).max(MIN_COINS) } else if coins.is_empty() { view.max_coins() } else { view.max_coins().min(coins.len() as i64) };
     let num_coins = if frozen { coins.len() as i64 } else { shown_coins(view).min(max_coins) };
     let flattening = match frozen_flattening { Some(f) => Num::Float(f), None => view.number("allocation_flattening").unwrap_or(Num::Int(0)) };
+    let logos = crate::web::wizard::chips(c, &coins.iter().map(|coin| coin.asset_id).collect::<Vec<_>>())?;
     let fewer_note = i18n::text(locale, "bot.dca_index.fewer_coins_available", &[
         ("available", Arg::Text(&coins.len().to_string())), ("requested", Arg::Text(&num_coins.to_string())), ("exchange_name", Arg::Text(&view.exchange.name)),
     ]);
@@ -850,7 +850,10 @@ pub(super) fn sliders(c: &Connection, locale: &str, view: &Bot) -> Result<Slider
         frozen, num_coins, max_coins,
         num_coins_progress: if max_coins > MIN_COINS { ((num_coins - MIN_COINS) as f64 / (max_coins - MIN_COINS) as f64 * 100.0).round() as i64 } else { 100 },
         flattening_progress: (flattening.to_f() * 100.0).round() as i64, flattening: flattening.to_s(),
-        coins: coins.into_iter().enumerate().map(|(position, coin)| Coin { visible: (position as i64) < num_coins, ..coin }).collect(), fewer_note,
+        coins: coins.into_iter().enumerate().map(|(position, coin)| {
+            let logo = logos.iter().find(|chip| chip.id == coin.asset_id).map(|chip| chip.logo.clone()).unwrap_or_default();
+            Coin { visible: (position as i64) < num_coins, logo, ..coin }
+        }).collect(), fewer_note,
     })
 }
 
@@ -858,8 +861,8 @@ pub(super) fn sliders(c: &Connection, locale: &str, view: &Bot) -> Result<Slider
 fn index_main(c: &Connection, forms: &Forms, view: &Bot, sentence: Sentence, lone_extras: String) -> Result<String, WebError> {
     let Sliders { frozen, num_coins, max_coins, num_coins_progress, flattening, flattening_progress, coins, fewer_note } = sliders(c, forms.ctx.locale, view)?;
     Ok(IndexMain {
-        v: forms.ctx, csrf: forms.csrf, path: &forms.path, bot_id: view.id, locked: view.working(), frozen, quote: sentence.quote, quote_asset_id: sentence.quote_asset_id, amount_field: sentence.amount_field, interval_words: sentence.interval_words, interval_select: sentence.interval_select,
-        field: view.param_key().to_string(), field_id: view.param_key().to_string(), labelled: sentence.grouped, pie: true, lone_extras,
+        v: forms.ctx, csrf: forms.csrf, path: &forms.path, locked: view.working(), frozen, quote: sentence.quote, quote_asset_id: sentence.quote_asset_id, amount_field: sentence.amount_field, interval_words: sentence.interval_words, interval_select: sentence.interval_select,
+        field: view.param_key().to_string(), field_id: view.param_key().to_string(), labelled: sentence.grouped, lone_extras,
         sell: sentence.sell, grouped: sentence.grouped, reverse_confirm: sentence.reverse_confirm,
         index_name: view.display_index_name().unwrap_or_else(|| i18n::text(forms.ctx.locale, "bot.dca_index.setup.pick_index.top_coins", &[])),
         retired: crate::engine::index::retired(c, &crate::web::wizard::index::followed(Some(&view.settings))).map_err(|e| super::data(format!("{e:?}")))?
@@ -872,7 +875,7 @@ fn index_main(c: &Connection, forms: &Forms, view: &Bot, sentence: Sentence, lon
 struct Chip { class: String, color: String, symbol: String, asset_id: i64 }
 
 /// A group's row on a grouped basket's form (PLAN index-as-ingredient §6.1): its stack (linking to its sheet), name and weight.
-struct GroupSlider { external_id: String, stack_id: String, url: String, label: String, name: String, percent: String, chips: Vec<Chip>, more: usize,
+struct GroupSlider { external_id: String, stack_id: String, url: String, label: String, name: String, percent: String, chips: Vec<Chip>,
                      /// The shown share unrounded, for the total (Normalize is offered on the stored sum, not the drawn one).
                      share: f64 }
 
@@ -895,22 +898,19 @@ fn group_sliders(c: &Connection, ctx: &Ctx, bot: &Bot) -> Result<Vec<GroupSlider
         let preview: Vec<Coin> = index_preview(c, &view)?.into_iter().filter(|coin| coin.visible).collect();
         let rows: Vec<super::GroupRow> = super::group_rows(c, bot.id, &external_id)?.into_iter()
             .filter(|row| row.composed || preview.iter().any(|coin| coin.asset_id == row.asset.id)).collect();
-        let mut chips: Vec<Chip> = if rows.is_empty() {
+        let chips: Vec<Chip> = if rows.is_empty() {
             preview.into_iter().map(|coin| Chip { class: "ticker".into(), color: coin.color, symbol: coin.symbol, asset_id: coin.asset_id }).collect()
         } else {
             rows.iter().map(|row| Ok(Chip { class: colors::ticker_class(row.asset.category.as_deref(), row.asset.color.as_deref()).to_string(),
                 color: colors::pill_color(row.asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", row.asset.id)))?,
                 symbol: row.asset.symbol().to_string(), asset_id: row.asset.id })).collect::<Result<_, WebError>>()?
         };
-        // D-ADD-ASSETS: four pills in a ticker's width and "+N" in the logo's room, so every slider starts where an asset's does.
-        let more = chips.len().saturating_sub(4);
-        chips.truncate(4);
         let stored = view.settings.get("index_groups").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object)
             .find(|g| crate::engine::composition::external_id(Some(g)) == external_id).map_or(0.0, |g| crate::engine::composition::Group::from_settings(Some(g)).weight);
         out.push(GroupSlider {
             stack_id: format!("index_group_{external_id}_stack"), url: ctx.path(&format!("/bots/{}/index_groups/{external_id}/edit", bot.id)),
             label: i18n::text(ctx.locale, "bot.dca_multi_asset.index_settings", &[("index", Arg::Text(&name))]),
-            share: bot.shown_share(None, Some(&external_id), stored), percent: percent_of(bot.shown_share(None, Some(&external_id), stored)), name, external_id, chips, more,
+            share: bot.shown_share(None, Some(&external_id), stored), percent: percent_of(bot.shown_share(None, Some(&external_id), stored)), name, external_id, chips,
         });
     }
     Ok(out)
@@ -921,7 +921,7 @@ fn group_sliders(c: &Connection, ctx: &Ctx, bot: &Bot) -> Result<Vec<GroupSlider
 struct CompositionView<'a> { v: &'a Ctx, data: String, empty: bool, caption: Option<String> }
 
 /// PLAN index-as-ingredient §6.1: what a grouped basket trades, every current member by its target (the pie); a caption
-/// while the composition is pending (the last one shown), or that there is none yet.
+/// while there is none yet. A pending composition shows the last one, uncaptioned.
 pub(super) fn composition(c: &Connection, ctx: &Ctx, bot: &Bot) -> Result<String, WebError> {
     let targets = super::current_targets(c, bot.id)?;
     let mut data = vec![];
@@ -929,10 +929,7 @@ pub(super) fn composition(c: &Connection, ctx: &Ctx, bot: &Bot) -> Result<String
         let color = colors::pill_color(asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", asset.id)))?;
         data.push(serde_json::json!({ "label": asset.symbol(), "name": asset.name, "value": target, "color": color, "symbol": asset.symbol(), "assetId": asset.id }));
     }
-    let caption = if targets.is_empty() { Some("bot.dca_multi_asset.composition_empty") }
-        // Pending: no composition of these settings yet, or a resync owed (a new ranking keeps the digest until it runs).
-        else if bot.transient.get(crate::engine::composition::COMPOSED_OF_KEY).is_none()
-            || bot.transient.get(crate::engine::index::RESYNC_KEY).is_some_and(|v| !v.is_null()) { Some("bot.dca_multi_asset.composition_pending") } else { None };
+    let caption = targets.is_empty().then_some("bot.dca_multi_asset.composition_empty");
     Ok(CompositionView { v: ctx, data: serde_json::to_string(&data).map_err(|e| WebError::Config(e.to_string()))?, empty: targets.is_empty(),
                          caption: caption.map(|key| i18n::text(ctx.locale, key, &[])) }.render()?)
 }
@@ -1196,11 +1193,9 @@ fn rejected_value(value: &Value) -> String {
 #[derive(Template)]
 #[template(path = "bots/index_groups/edit.html")]
 struct GroupSheet<'a> {
-    v: &'a Ctx, csrf: &'a str, bot_id: i64, external_id: String, name: String, retired: Option<String>, error: Option<String>,
+    v: &'a Ctx, csrf: &'a str, name: String, description: String, retired: Option<String>, error: Option<String>,
     /// PATCH (the sliders) and POST (Custom allocation, Remove, a picked index) of this group.
-    path: String, change_path: String, locked: bool, ops_locked: bool, field: String, field_id: String, labelled: bool,
-    /// The members' pie and its toggle (an index bot's page); never in this sheet, which lists them.
-    pie: bool,
+    path: String, locked: bool, ops_locked: bool, field: String, field_id: String, labelled: bool,
     frozen: bool, num_coins: i64, max_coins: i64, num_coins_progress: i64, flattening: String, flattening_progress: i64, coins: Vec<Coin>, fewer_note: String,
 }
 
@@ -1211,12 +1206,16 @@ pub fn group_sheet(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, external_id
     let Some(view) = bot.group_view(c, external_id)? else { return Ok(None) };
     let Sliders { frozen, num_coins, max_coins, num_coins_progress, flattening, flattening_progress, coins, fewer_note } = sliders(c, ctx.locale, &view)?;
     let path = ctx.path(&format!("/bots/{}/index_groups/{external_id}", bot.id));
+    // The index's description, as the Index view lists it (Top Coins' row has none of its own).
+    let stored: Option<String> = c.query_row("SELECT description FROM indices WHERE external_id = ?1 AND coalesce(description, '') <> '' ORDER BY id LIMIT 1",
+        [external_id], |r| r.get(0)).optional()?;
+    let description = stored.unwrap_or_else(|| if external_id == "top-coins" { i18n::text(ctx.locale, "bot.setup.top_coins_description", &[]) } else { String::new() });
     Ok(Some(GroupSheet {
-        v: ctx, csrf, bot_id: bot.id, external_id: external_id.to_string(), error,
+        v: ctx, csrf, error, description,
         name: view.display_index_name().unwrap_or_else(|| i18n::text(ctx.locale, "bot.dca_index.setup.pick_index.top_coins", &[])),
         retired: crate::engine::index::retired(c, external_id).map_err(|e| super::data(format!("{e:?}")))?.then(|| i18n::text(ctx.locale, "bot.dca_index.retired", &[])),
-        change_path: format!("{path}/index/new"), path, locked: bot.working(), ops_locked: bot.working() || bot.rebalance_pending(),
-        field: format!("bots_dca_multi_asset[index_groups][{external_id}]"), field_id: format!("bots_dca_multi_asset_index_groups_{external_id}"), labelled: true, pie: false,
+        path, locked: bot.working(), ops_locked: bot.working() || bot.rebalance_pending(),
+        field: format!("bots_dca_multi_asset[index_groups][{external_id}]"), field_id: format!("bots_dca_multi_asset_index_groups_{external_id}"), labelled: true,
         frozen, num_coins, max_coins, num_coins_progress, flattening, flattening_progress, coins, fewer_note,
     }.render()?))
 }

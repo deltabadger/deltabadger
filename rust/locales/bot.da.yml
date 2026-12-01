@@ -28,7 +28,6 @@ da:
             add_index: "Tilføj indeks"
             index_settings: "%{index}: indstillinger"
             composition: "Sammensætning"
-            composition_pending: "Opdateres: dette er den seneste sammensætning."
             composition_empty: "Ingen beholdninger endnu: de vælges ved næste opdatering."
             toggle_view: "Diagram eller liste"
             remove_asset: "Fjern"
@@ -67,7 +66,8 @@ da:
                 intro: "Nogle ordrer (%{skipped_count}) var under %{exchange_name}s minimumsordrestørrelse. Sådan håndterer botten det:"
         index_switch:
             follow_index: "Følg indeks"
-            custom_allocation: "Egen fordeling"
+            split: "Opdel i enkelte aktiver"
+            split_confirm: "Botten beholder dette indeks' aktiver som enkelte aktiver med dagens fordeling og holder op med at følge indekset, så de ikke længere ændrer sig med det. Det kan ikke fortrydes."
             change_index: "Skift indeks"
             converting: "Konverterer…"
             none: "Intet indeks har nok aktiver på %{exchange} for %{quote}."

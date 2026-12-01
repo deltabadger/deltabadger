@@ -297,27 +297,17 @@ fn one(rows: usize) -> Result<(), WebError> {
 
 #[derive(askama::Template)]
 #[template(path = "bots/indices/new.html")]
-struct Picker<'a> { v: &'a Ctx, title: String, none: String, action: String, csrf: &'a str, tiles: Vec<wizard::index::IndexTile>, error: Option<String> }
+struct Picker<'a> { v: &'a Ctx, title: String, empty: String, stocks_url: Option<String>, action: String, csrf: &'a str, tiles: Vec<wizard::index::IndexTile>, error: Option<String> }
 
-/// bots/indices/new's content: "Change the index" or "Follow index" over the offered indices' tiles, which post to the switch,
-/// or the sentence saying there are none at this venue and quote.
+/// bots/indices/new's content, the bot menu's "Change the index" or "Follow index": the Index picker's rows (what the switch
+/// accepts), which post to the switch, or the sentence saying there are none at this venue and quote.
 pub fn picker(c: &Connection, ctx: &Ctx, bot: &Bot, csrf: &str) -> Result<String, WebError> {
     use askama::Template;
     let title = ctx.t(if bot.kind == super::Kind::Index || bot.lone_group().is_some() { "bot.index_switch.change_index" } else { "bot.index_switch.follow_index" });
+    let action = ctx.path(&format!("/bots/{}/index", bot.id));
     let quote = bot.quote_asset.as_ref().and_then(|asset| asset.symbol.clone()).unwrap_or_default();
-    let none = i18n::text(ctx.locale, "bot.index_switch.none", &[("exchange", i18n::Arg::Text(&bot.exchange.name)), ("quote", i18n::Arg::Text(&quote))]);
-    Ok(Picker { v: ctx, title, none, action: ctx.path(&format!("/bots/{}/index", bot.id)), csrf, tiles: offered(c, ctx, bot.id)?, error: None }.render()?)
-}
-
-/// PLAN index-as-ingredient slice 5: the picker of a grouped basket's Add index (`change`: None) or of one group's Change the
-/// index, every held index left out, posting to `action`; `error`: a refusal, shown above the tiles.
-pub fn group_picker(c: &Connection, ctx: &Ctx, bot: &Bot, csrf: &str, change: Option<&str>, error: Option<String>) -> Result<String, WebError> {
-    use askama::Template;
-    let title = ctx.t(if change.is_some() { "bot.index_switch.change_index" } else { "bot.dca_multi_asset.add_index" });
-    let quote = bot.quote_asset.as_ref().and_then(|asset| asset.symbol.clone()).unwrap_or_default();
-    let none = i18n::text(ctx.locale, "bot.index_switch.none", &[("exchange", i18n::Arg::Text(&bot.exchange.name)), ("quote", i18n::Arg::Text(&quote))]);
-    let action = ctx.path(&match change { Some(id) => format!("/bots/{}/index_groups/{id}", bot.id), None => format!("/bots/{}/index_groups", bot.id) });
-    Ok(Picker { v: ctx, title, none, action, csrf, tiles: offered_except(c, ctx, bot.id, &bot.group_ids())?, error }.render()?)
+    let empty = i18n::text(ctx.locale, "bot.index_switch.none", &[("exchange", i18n::Arg::Text(&bot.exchange.name)), ("quote", i18n::Arg::Text(&quote))]);
+    Ok(Picker { v: ctx, title, empty, stocks_url: None, action, csrf, tiles: wizard::index::described(ctx.locale, offered(c, ctx, bot.id)?), error: None }.render()?)
 }
 
 /// Bots::Botable#set_bot and Bots::IndicesController#require_composition_bot: None for a bot that is not this user's or is

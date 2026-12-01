@@ -55,7 +55,7 @@ pub(super) fn settings_body(c: &Connection, ctx: &Ctx, draft: &Draft) -> Result<
     // redraws the menu, whose index items differ between the two.
     let original = &draft.original;
     let body = if draft.errors.is_empty() && (original.grouped() || bot.grouped()) && original.lone_group().is_some() != bot.lone_group().is_some() {
-        body + &turbo::stream("replace", &bot.dom_id("menu"), &page::menu(ctx, &ctx.csrf_token(), bot, bots::market_data(c, &ctx.app)?.1)?) + "\n"
+        body + &turbo::stream("replace", &bot.dom_id("menu"), &page::menu(ctx, bot)?) + "\n"
     } else { body };
     let body = match draft.notice.as_ref().filter(|_| draft.errors.is_empty()) {
         Some(text) => body + &turbo::prepend_flash(flash::render(&[flash::Message { style: "primary", text: text.clone() }])?.trim_end()) + "\n",
@@ -150,7 +150,7 @@ pub(super) fn archived_streams(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot,
     let count = format!("<svg id=\"bot-count\" class=\"icon-24 icon-24--count\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n  <text class=\"fill--icon\" x=\"12\" y=\"{}\" text-anchor=\"middle\" font-size=\"{size}\">{count}</text>\n</svg>\n",shell::bot_count_baseline(size));
     Ok(bar_streams(bot,&state)
         + "\n" + &button_streams(bot,&state)
-        + "\n" + &turbo::stream("replace",&bot.dom_id("menu"),&page::menu(ctx,csrf,bot,configured)?)
+        + "\n" + &turbo::stream("replace",&bot.dom_id("menu"),&page::menu(ctx,bot)?)
         + "\n" + &turbo::stream("replace","bot-count",&count))
 }
 
@@ -257,6 +257,20 @@ struct Delete<'a> { v: &'a Ctx, csrf: &'a str, bot: &'a Bot, path: String }
 #[derive(Template)]
 #[template(path="bots/archives/edit.html")]
 struct Archive<'a> { v: &'a Ctx, csrf: &'a str, bot: &'a Bot, path: String }
+/// A dialog over the bot's page at the modal's width, `content` in its modal_content frame (bots/_dialog).
+#[derive(Template)]
+#[template(path="bots/_dialog.html")]
+struct Dialog<'a> { close_url: String, close_label: String, content: &'a str }
+pub(super) fn dialog(ctx: &Ctx, close: &str, content: &str) -> Result<String,WebError> {
+    Ok(Dialog { close_url: ctx.path(close), close_label: ctx.t("button.close"), content }.render()?)
+}
+
+/// Split into single assets, confirmed (bots/custom_allocations/edit): an index bot's posts to its own route; a basket's
+/// group's (`group`) to the group's, naming the operation.
+#[derive(Template)]
+#[template(path="bots/custom_allocations/edit.html")]
+pub(super) struct Split<'a> { pub v: &'a Ctx, pub csrf: &'a str, pub action: String, pub group: bool, pub error: Option<String> }
+
 #[derive(Template)]
 #[template(path="bots/starts/edit.html")]
 struct Restart<'a> { bot: &'a Bot, csrf: &'a str, path: String, info: String, skip: String, resume: String }
@@ -267,6 +281,7 @@ pub(super) fn modal(c: &Connection, ctx: &Ctx, bot: &Bot, form: &str, csrf: &str
         "rename" => Rename { v:ctx,csrf,bot,path }.render()?,
         "delete" => Delete { v:ctx,csrf,bot,path }.render()?,
         "archive" => Archive { v:ctx,csrf,bot,path }.render()?,
+        "custom_allocation" => dialog(ctx,&format!("/bots/{}",bot.id),&Split { v:ctx,csrf,action:format!("{path}/custom_allocation"),group:false,error:None }.render()?)?,
         _ if bot.status != BotStatus::Stopped || !bot.restarting() => "<turbo-frame id=\"modal\"></turbo-frame>".into(),
         _ => {
             let on_schedule = within(c,bot,ctx)?;

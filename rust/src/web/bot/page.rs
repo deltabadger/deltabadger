@@ -361,7 +361,7 @@ pub async fn show(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path(s
         let body = Show {
             v: ctx, csrf, preferences: &preferences, bot_updates: &bot_updates, page_stream: &page_stream, prompt_stream, locked_table, path: path.clone(),
             label_id: bot.dom_id("label"), label: &bot.label, other_bots,
-            menu: menu(ctx, csrf, &bot, configured)?, exchange_select: exchange_select(c, ctx, csrf, &bot, user.id)?,
+            menu: menu(ctx, &bot)?, exchange_select: exchange_select(c, ctx, csrf, &bot, user.id)?,
             progress_bar: status.progress, status_bar: status.bar, status_button: status.button, chart: chart(ctx, &bot, hide_money)?, inline_chart, cached, columns_id: bot.dom_id("columns"), working: bot.working(),
             settings, hide_money, metrics, rebalance_halt, order_filter, order_filters_id: bot.dom_id("order_filters"), default_filter, order_filters,
             export_id: bot.dom_id("export"), import_id: bot.dom_id("import"), import_form_id: bot.dom_id("import_form"), has_waiting: bot.has_waiting_orders,
@@ -488,12 +488,7 @@ pub(super) fn exchange_select(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, 
 {% if !archived %}
 {% if index %}
           <a class="dropdown__item" data-turbo-frame="modal" href="{{ path }}/index/new">{{ v.t("bot.index_switch.change_index")|safe }}</a>
-          <div data-controller="converting" data-action="turbo:submit-start->converting#show turbo:submit-end->converting#hide">
-            {% include "bots/_converting.html" %}
-
-            <form class="button_to" method="post" action="{{ path }}/custom_allocation"><button class="dropdown__item" type="submit">{{ v.t("bot.index_switch.custom_allocation")|safe }}</button><input type="hidden" name="authenticity_token" value="{{ csrf }}" /></form>
-</div>{% else if follow_index %}
-          <a class="dropdown__item" data-turbo-frame="modal" href="{{ path }}/index/new">{{ v.t("bot.index_switch.follow_index")|safe }}</a>
+          <a class="dropdown__item" data-turbo-frame="modal" href="{{ path }}/custom_allocation/edit">{{ v.t("bot.index_switch.split")|safe }}</a>
 {% endif %}
 {% if split %}
         <a class="dropdown__item" data-turbo-frame="modal" href="{{ v.path("/bots/split/new") }}?ids%5B%5D={{ id }}">{{ v.t("button.split")|safe }}</a>
@@ -505,12 +500,12 @@ pub(super) fn exchange_select(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, 
     </div>
   </div>
 </div>"##, ext = "html")]
-struct Menu<'a> { v: &'a Ctx, csrf: &'a str, path: String, menu_id: String, archived: bool, index: bool, follow_index: bool, id: i64, split: bool }
+struct Menu<'a> { v: &'a Ctx, path: String, menu_id: String, archived: bool, index: bool, id: i64, split: bool }
 
 /// bots/_menu. D-SPLIT-BOT-MENU: Split, where the dashboard's tile would offer it (`Bot::Split.splittable?`), opens the split
 /// modal for this one bot in the confirmation frame; 2.x's menu has no Split.
-pub(super) fn menu(ctx: &Ctx, csrf: &str, bot: &Bot, configured: bool) -> Result<String, WebError> {
-    Ok(Menu { v: ctx, csrf, path: ctx.path(&format!("/bots/{}",bot.id)), menu_id: bot.dom_id("menu"), id: bot.id,
+pub(super) fn menu(ctx: &Ctx, bot: &Bot) -> Result<String, WebError> {
+    Ok(Menu { v: ctx, path: ctx.path(&format!("/bots/{}",bot.id)), menu_id: bot.dom_id("menu"), id: bot.id,
         split: bot.kind != Kind::Signal && crate::web::bots::mergeable(bot).1,
-        archived: bot.status == BotStatus::Archived, index: bot.kind == Kind::Index || bot.lone_group().is_some(), follow_index: bot.kind == Kind::Basket && !bot.selling() && configured }.render()?)
+        archived: bot.status == BotStatus::Archived, index: bot.kind == Kind::Index || bot.lone_group().is_some() }.render()?)
 }

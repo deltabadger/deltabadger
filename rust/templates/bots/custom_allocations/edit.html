@@ -1,0 +1,14 @@
+{#- Split into single assets, confirmed: an index bot's (the bot menu) or one index of a basket's (its dialog). The bot
+    keeps the index's assets as single assets and stops following it, which nothing undoes. -#}
+<div class="modal__header">
+  <h1 class="modal__title">{{ v.t("bot.index_switch.split") }}</h1>
+</div>
+{%- if let Some(error) = error %}
+<div class="form__info form__info--invalid">{{ error }}</div>
+{%- endif %}
+<p>{{ v.t("bot.index_switch.split_confirm") }}</p>
+<div class="modal__footer" data-controller="converting" data-action="turbo:submit-start->converting#show turbo:submit-end->converting#hide">
+  {% include "bots/_converting.html" %}
+  <button name="button" type="button" class="rbutton rbutton--secondary" data-action="modal--base#animateOutCloseAndCleanUp">{{ v.t("button.cancel") }}</button>
+  <form method="post" action="{{ action }}" data-turbo-stream="true"><input type="hidden" name="authenticity_token" value="{{ csrf }}" />{% if group %}<input type="hidden" name="custom_allocation" value="1" />{% endif %}<button class="rbutton rbutton--danger" type="submit">{{ v.t("bot.index_switch.split") }}</button></form>
+</div>

@@ -1,0 +1,16 @@
+{#- A dialog over the bot's page at the modal's own width: `content` in the modal_content frame, which a refusal's stream
+    updates in place. -#}
+<turbo-frame id="modal">
+  <dialog data-controller="modal--base" data-action="click->modal--base#clickOutside" class="dialog" data-modal--base-close-url-value="{{ close_url }}" data-hw-animate-in="animate-modal-in" data-hw-animate-out="animate-modal-out">
+    <div class="dialog__vertical-center">
+      <div class="modal">
+        <button name="button" type="button" class="modal__close" aria-label="{{ close_label }}" data-action="modal--base#animateOutCloseAndCleanUp">
+          {% include "svg/_24x24_close.html" %}
+        </button>
+        <turbo-frame id="modal_content">
+{{ content|safe }}
+        </turbo-frame>
+      </div>
+    </div>
+  </dialog>
+</turbo-frame>

@@ -1,8 +1,8 @@
 //! PLAN index-as-ingredient slice 5: the index sheet of a grouped basket and its routes. A refusal answers inside the sheet
-//! (422, `update modal_content`), a saved slider redraws the sheet with the page, an operation that changes the content
-//! (Change the index, Custom allocation, Remove, Add index) visits the bot.
+//! (422, `update modal_content`), a saved slider redraws the dialog with the page, an operation that changes the content
+//! (Change the index, Split into single assets) visits the bot. The dialog is the modal's width; the picker is a sheet.
 use super::{action_params::ActionParams, action_view, index_switch::{self, Switched}, page, settings, write::{self, Outcome}, Bot, For};
-use crate::web::{auth, layout::{self, Ctx, Page}, shell::{self, Shell}, turbo, wizard, App, WebError};
+use crate::web::{auth, layout::{self, Ctx, Page}, shell::{self, Shell}, turbo, App, WebError};
 use axum::{extract::{Extension, Path, State}, http::StatusCode, response::{IntoResponse, Response}};
 use rusqlite::{Connection, OptionalExtension};
 
@@ -20,17 +20,16 @@ pub(super) fn basket(c: &Connection, owner: i64, id: i64, locale: &str) -> Resul
     Ok(Bot::find(c, owner, id, For::Settings, locale)?.filter(|bot| bot.kind == super::Kind::Basket && bot.unrendered().is_none()))
 }
 
-/// The sheet's frame content (the stored row), with `error` above the sliders.
-fn sheet_frame(c: &Connection, ctx: &Ctx, owner: i64, id: i64, external_id: &str, error: Option<String>) -> Result<Option<String>, WebError> {
+/// The dialog's content (the stored row), with `error` above the sliders.
+fn dialog_content(c: &Connection, ctx: &Ctx, owner: i64, id: i64, external_id: &str, error: Option<String>) -> Result<Option<String>, WebError> {
     let Some(bot) = grouped(c, owner, id, ctx.locale)? else { return Ok(None) };
-    let Some(content) = settings::group_sheet(c, ctx, &ctx.csrf_token(), &bot, external_id, error)? else { return Ok(None) };
-    Ok(Some(wizard::sheet_frame("", &content)?))
+    settings::group_sheet(c, ctx, &ctx.csrf_token(), &bot, external_id, error)
 }
 
 pub(super) fn in_sheet(frame: &str) -> String { format!("{}\n", turbo::stream("update", "modal_content", &format!("{frame}\n"))) }
 
-/// A full page holding `content` in the sheet over the bot's page (D-SHEET-NO-DIALOG), as `actions::index_new` serves it.
-async fn sheet_page(app: App, ctx: Ctx, segment: String, content: impl FnOnce(&Connection, &Ctx, &Bot, &str) -> Result<Option<String>, WebError> + Send + 'static) -> Result<Response, WebError> {
+/// A full page holding `content` in a dialog over the bot's page.
+async fn dialog_page(app: App, ctx: Ctx, segment: String, content: impl FnOnce(&Connection, &Ctx, &Bot, &str) -> Result<Option<String>, WebError> + Send + 'static) -> Result<Response, WebError> {
     let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
     let Some(id) = super::id_from_path(&segment) else { return Ok(page::not_found(&ctx)) };
     let (inner, mut view, owner) = (app.clone(), ctx.clone(), user.clone());
@@ -40,7 +39,7 @@ async fn sheet_page(app: App, ctx: Ctx, segment: String, content: impl FnOnce(&C
         let Some(bot) = grouped(&tx, owner.id, id, view.locale)? else { return Ok(None) };
         let csrf = view.csrf_token();
         let Some(content) = content(&tx, &view, &bot, &csrf)? else { return Ok(None) };
-        let body = wizard::sheet_to(&view, &format!("/bots/{id}"), "", &content)?;
+        let body = action_view::dialog(&view, &format!("/bots/{id}"), &content)?;
         let shell = Shell::load(&tx, &inner, &owner)?;
         tx.commit()?;
         Ok(Some((body, csrf, shell)))
@@ -52,21 +51,14 @@ async fn sheet_page(app: App, ctx: Ctx, segment: String, content: impl FnOnce(&C
     }
 }
 
-/// GET /bots/:id/index_groups/:external_id/edit: the group's sheet.
+/// GET /bots/:id/index_groups/:external_id/edit: the group's dialog; `?split=1`: Split into single assets, to confirm.
 pub async fn edit(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path((segment, external_id)): Path<(String, String)>) -> Result<Response, WebError> {
-    sheet_page(app, ctx, segment, move |c, ctx, bot, csrf| settings::group_sheet(c, ctx, csrf, bot, &external_id, None)).await
-}
-
-/// GET /bots/:id/index_groups/new: Add index, every held index left out.
-pub async fn new(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path(segment): Path<String>) -> Result<Response, WebError> {
-    sheet_page(app, ctx, segment, |c, ctx, bot, csrf| Ok(Some(index_switch::group_picker(c, ctx, bot, csrf, None, None)?))).await
-}
-
-/// GET /bots/:id/index_groups/:external_id/index/new: Change the index of one group.
-pub async fn change(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path((segment, external_id)): Path<(String, String)>) -> Result<Response, WebError> {
-    sheet_page(app, ctx, segment, move |c, ctx, bot, csrf| {
+    let split = ctx.params.query("split").is_some();
+    dialog_page(app, ctx, segment, move |c, ctx, bot, csrf| {
+        if !split { return settings::group_sheet(c, ctx, csrf, bot, &external_id, None); }
         if !bot.group_ids().contains(&external_id) { return Ok(None); }
-        Ok(Some(index_switch::group_picker(c, ctx, bot, csrf, Some(&external_id), None)?))
+        let action = ctx.path(&format!("/bots/{}/index_groups/{external_id}", bot.id));
+        Ok(Some(askama::Template::render(&action_view::Split { v: ctx, csrf, action, group: true, error: None })?))
     }).await
 }
 
@@ -80,48 +72,20 @@ fn answered(ctx: &Ctx, id: i64, switched: Switched, refused: impl FnOnce(String)
     })
 }
 
-/// POST /bots/:id/index_groups: Add index (`index_category_id`), at 0 % beside the other ingredients.
-pub async fn create(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path(segment): Path<String>) -> Result<Response, WebError> {
-    let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
-    let Some(id) = super::id_from_path(&segment) else { return Ok(page::not_found(&ctx)) };
-    let category = ctx.params.form("index_category_id").unwrap_or_default().to_string();
-    let (inner, view) = (app.clone(), ctx.clone());
-    let result = app.db(move |c| {
-        if grouped(c, user.id, id, view.locale)?.is_none() { return Ok(Err(())); }
-        let switched = index_switch::grouped_ops(c, &view, user.id, id, &[("add_index", &category)])?;
-        if matches!(switched, Switched::Done) { inner.wake_engine(); inner.figure_service.mark(id); }
-        let response = answered(&view, id, switched, |text| {
-            let Some(bot) = grouped(c, user.id, id, view.locale)? else { return Ok(None) };
-            Ok(Some(wizard::sheet_frame("", &index_switch::group_picker(c, &view, &bot, &view.csrf_token(), None, Some(text))?)?))
-        })?;
-        Ok(Ok(response))
-    }).await;
-    match result {
-        Ok(Ok(response)) => Ok(response),
-        Ok(Err(())) => Ok(page::not_found(&ctx)),
-        Err(e) => layout::or_refused(&ctx, e),
-    }
-}
-
-/// POST /bots/:id/index_groups/:external_id: the sheet's operations on that group: a picked index (`index_category_id`:
-/// Change the index), `custom_allocation` (its members become plain assets) or `remove`.
+/// POST /bots/:id/index_groups/:external_id: Split into single assets (`custom_allocation`); refused, the dialog again.
 pub async fn operate(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path((segment, external_id)): Path<(String, String)>) -> Result<Response, WebError> {
     let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
     let Some(id) = super::id_from_path(&segment) else { return Ok(page::not_found(&ctx)) };
     let form = |key: &str| ctx.params.form(key).map(str::to_string);
-    let fields: Vec<(&'static str, String)> = match (form("index_category_id"), form("custom_allocation"), form("remove")) {
-        (Some(to), _, _) => vec![("change_index_id", external_id.clone()), ("change_index_to", to)],
-        (None, Some(_), _) => vec![("ungroup_index_id", external_id.clone())],
-        (None, None, Some(_)) => vec![("remove_index_id", external_id.clone())],
-        _ => return Ok(StatusCode::BAD_REQUEST.into_response()),
-    };
+    if form("custom_allocation").is_none() { return Ok(StatusCode::BAD_REQUEST.into_response()); }
+    let fields = [("ungroup_index_id", external_id.clone())];
     let (inner, view) = (app.clone(), ctx.clone());
     let result = app.db(move |c| {
         if !grouped(c, user.id, id, view.locale)?.is_some_and(|bot| bot.group_ids().contains(&external_id)) { return Ok(Err(())); }
         let posted: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let switched = index_switch::grouped_ops(c, &view, user.id, id, &posted)?;
         if matches!(switched, Switched::Done) { inner.wake_engine(); inner.figure_service.mark(id); }
-        Ok(Ok(answered(&view, id, switched, |text| sheet_frame(c, &view, user.id, id, &external_id, Some(text)))?))
+        Ok(Ok(answered(&view, id, switched, |text| dialog_content(c, &view, user.id, id, &external_id, Some(text)))?))
     }).await;
     match result {
         Ok(Ok(response)) => Ok(response),
@@ -145,16 +109,16 @@ pub async fn update(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path
         // another group's, is refused whole, in the sheet.
         if !scoped {
             let message = crate::web::i18n::text(view.locale, "errors.bots.index_switch.not_offered", &[]);
-            let frame = sheet_frame(c, &view, user.id, id, &external_id, Some(message))?.unwrap_or_default();
+            let frame = dialog_content(c, &view, user.id, id, &external_id, Some(message))?.unwrap_or_default();
             return Ok(Outcome::Invalid(action_view::response(in_sheet(&frame), true), write::Failure::invalid("not_offered", String::new())));
         }
         write::settings(c, &view, user.id, id, &params, |c, ctx, draft| {
             let body = if draft.errors.is_empty() {
-                let sheet = settings::group_sheet(c, ctx, &ctx.csrf_token(), &draft.candidate, &external_id, None)?.map(|content| wizard::sheet_frame("", &content)).transpose()?;
+                let sheet = settings::group_sheet(c, ctx, &ctx.csrf_token(), &draft.candidate, &external_id, None)?;
                 action_view::settings_body(c, ctx, draft)? + &sheet.map(|frame| in_sheet(&frame)).unwrap_or_default()
             } else {
                 let message = crate::v2::to_sentence(&draft.errors.iter().map(|e| e.message.clone()).collect::<Vec<_>>());
-                let sheet = settings::group_sheet(c, ctx, &ctx.csrf_token(), &draft.original, &external_id, Some(message))?.map(|content| wizard::sheet_frame("", &content)).transpose()?;
+                let sheet = settings::group_sheet(c, ctx, &ctx.csrf_token(), &draft.original, &external_id, Some(message))?;
                 sheet.map(|frame| in_sheet(&frame)).unwrap_or_default()
             };
             Ok(write::Prepared { response: action_view::response(body, !draft.errors.is_empty()), broadcasts: vec![], after_scheduling: None })

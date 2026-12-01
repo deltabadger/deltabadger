@@ -4,7 +4,7 @@
     escaping, so the browser reads `style=&quot;display: none;&quot;` as two meaningless attributes
     and hides nothing; the script hides them. Reproduced as 2.x sends it. -#}
 
-<div data-controller="index-allocation" data-index-allocation-bot-id-value="{{ bot_id }}" data-index-allocation-other-label-value="{{ v.t("bot.dca_index.other")|safe }}">
+<div data-controller="index-allocation">
   <form class="widget main-rule main-rule--index" data-turbo-stream="true" data-controller="form--submit form--submit-after-delay form--move-cursor-to-end form--html5-validations" action="{{ path }}" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" /><input type="hidden" name="authenticity_token" value="{{ csrf }}" />
     <div class="conversational flex-justify-center">
       {% if sell == 2 %}{{ v.t("bot.conversational.sell")|safe }} {{ index_name }} {{ v.t("bot.for")|safe }}{% else %}{{ v.t("bot.conversational.invest")|safe }}{% endif %}
