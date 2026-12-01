@@ -163,15 +163,16 @@ pub fn threshold(settings: &Value) -> Result<BigDec, EngineError> {
 
 /// D-REBALANCE-ON-START: a start, or a settings write that turns the rule on or moves its threshold while on, asks the
 /// engine for one evaluation at its next pass (run::run_rebalance_requests) instead of at the next four-hourly fire.
-/// `{"n", "until"}`: `n` tells a request written meanwhile apart (it survives the clear); `until` (µs) is the fire that
-/// evaluates the bot anyway, after which the request is dropped.
+/// `{"n", "until"}`: `n` tells a request written meanwhile apart (it survives the clear); `until` (µs) is the fire after
+/// the next one. The next fire answers the request when it evaluates the bot; the one after is the bound for a request the
+/// next fire did not see (written in a transaction that committed after the fire read its candidates).
 pub const CHECK_KEY: &str = "rust_rebalance_check";
 
 /// The rule as the fire reads it (`rebalance_enabled IN (1, 'true')` on a basket or index bot): Some(threshold) while on,
 /// the threshold None when it cannot be read.
 pub fn rule(c: &rusqlite::Connection, bot_id: i64) -> Result<Option<Option<BigDec>>, EngineError> {
     use rusqlite::OptionalExtension;
-    let row: Option<(bool, String)> = c.query_row("SELECT coalesce(type IN ('Bots::DcaIndex', 'Bots::DcaMultiAsset') AND json_extract(settings, '$.rebalance_enabled') IN (1, 'true'), 0), settings \
+    let row: Option<(bool, String)> = c.query_row("SELECT CASE WHEN json_valid(settings) THEN coalesce(type IN ('Bots::DcaIndex', 'Bots::DcaMultiAsset') AND json_extract(settings, '$.rebalance_enabled') IN (1, 'true'), 0) ELSE 0 END, settings \
                                                    FROM bots WHERE id = ?1", [bot_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     let Some((true, settings)) = row else { return Ok(None) };
     Ok(Some(serde_json::from_str::<Value>(&settings).ok().and_then(|s| threshold(&s).ok())))
@@ -180,7 +181,8 @@ pub fn rule(c: &rusqlite::Connection, bot_id: i64) -> Result<Option<Option<BigDe
 /// Asks for one evaluation of bot `bot_id`, in the caller's transaction, when its rule is on.
 pub fn request_check(c: &rusqlite::Connection, bot_id: i64, now: chrono::DateTime<chrono::Utc>) -> Result<(), EngineError> {
     if rule(c, bot_id)?.is_none() { return Ok(()); }
-    let until = super::run::REBALANCE_SCHEDULE.next_fire(now).timestamp_micros();
+    let next = super::run::REBALANCE_SCHEDULE.next_fire(now);
+    let until = super::run::REBALANCE_SCHEDULE.next_fire(next).timestamp_micros();
     c.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{CHECK_KEY}', \
                         json_object('n', coalesce(json_extract(transient_data, '$.{CHECK_KEY}.n'), 0) + 1, 'until', ?2)) \
                         WHERE id = ?1 AND json_type(transient_data) = 'object'"), rusqlite::params![bot_id, until])?;

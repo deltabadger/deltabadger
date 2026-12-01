@@ -453,7 +453,7 @@ pub fn scrub(tx: &Connection, now: DateTime<Utc>) -> Result<(), ExportError> {
     if crate::engine::rules::table_exists(tx, "exchange_account_standings").map_err(&f)? { tx.execute_batch("DELETE FROM portfolio_snapshots WHERE user_id IN (SELECT user_id FROM exchange_account_standings); DELETE FROM exchange_account_standings").map_err(&f)?; }
     crate::rotation::rebalancing_off(tx).map_err(&f)?;
     // D-REBALANCE-ON-START: a requested evaluation is this install's, never the restored one's.
-    tx.execute_batch(&format!("UPDATE bots SET transient_data = json_remove(transient_data, '$.{0}') WHERE json_type(transient_data, '$.{0}') IS NOT NULL",
+    tx.execute_batch(&format!("UPDATE bots SET transient_data = json_remove(transient_data, '$.{0}') WHERE CASE WHEN json_valid(transient_data) THEN json_type(transient_data, '$.{0}') IS NOT NULL ELSE 0 END",
                               crate::engine::rebalance::CHECK_KEY)).map_err(&f)?;
     let engine = |e: crate::engine::EngineError| ExportError::Failed(format!("scrub: {e:?}"));
     let mut st = tx.prepare("SELECT id, transient_data FROM bots ORDER BY id").map_err(&f)?;

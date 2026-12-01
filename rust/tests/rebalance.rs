@@ -1391,12 +1391,14 @@ async fn a_request_in_the_pass_of_a_fire_adds_no_evaluation() {
 /// A request past the fire it was written before, one whose rule was turned off, or one on an archived bot is dropped.
 #[tokio::test(flavor = "current_thread")]
 async fn an_expired_or_switched_off_request_is_dropped_unevaluated() {
-    for case in ["expired", "off", "archived"] {
+    for case in ["expired", "off", "archived", "null", "until text"] {
         let (d, o, id, _, _) = swap_bot(stopped());
         let t = script(json!({}));
         let when = at(T0) + Duration::minutes(2);
         match case {
-            "expired" => request(&o, id, when - Duration::hours(5)),
+            "expired" => request(&o, id, when - Duration::hours(9)),
+            "null" => { o.primary.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{}', json('null'))", rebalance::CHECK_KEY), []).unwrap(); }
+            "until text" => { request(&o, id, when); o.primary.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{}.until', 'soon')", rebalance::CHECK_KEY), []).unwrap(); }
             "off" => { request(&o, id, when); o.primary.execute("UPDATE bots SET settings = json_set(settings, '$.rebalance_enabled', json('false'))", []).unwrap(); }
             _ => { request(&o, id, when); o.primary.execute("UPDATE bots SET status = 7", []).unwrap(); }
         }
@@ -1420,7 +1422,7 @@ fn a_request_is_written_only_while_the_rule_is_on_and_counts_its_writes() {
     request(&o, id, at(T0));
     let marker = &model::load_bot(&o.primary, id).unwrap().transient[rebalance::CHECK_KEY];
     assert_eq!(marker["n"], 2);
-    assert_eq!(marker["until"], at("2026-09-01T16:30:00Z").timestamp_micros(), "the next fire owns it after");
+    assert_eq!(marker["until"], at("2026-09-01T20:30:00Z").timestamp_micros(), "the fire after the next bounds one the next fire did not see");
 }
 
 /// T1: a started bot's first buy goes first. The request waits while the start's REGULAR orders are open, then sells once.

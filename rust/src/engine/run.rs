@@ -741,16 +741,16 @@ fn check_marker(c: &Connection, id: i64) -> Result<Option<String>, EngineError> 
 }
 
 /// Clears the request only if it is still `read`: one written meanwhile stays, for the next pass.
-fn clear_check(c: &Connection, id: i64, read: &str) -> Result<bool, EngineError> {
+fn clear_check(c: &Connection, id: i64, read: Option<&str>) -> Result<bool, EngineError> {
     let key = super::rebalance::CHECK_KEY;
     model::locked(c, |tx| Ok(tx.execute(&format!("UPDATE bots SET transient_data = json_remove(transient_data, '$.{key}') WHERE id = ?1 \
-                                                  AND json_extract(transient_data, '$.{key}') = ?2"), rusqlite::params![id, read])? == 1))
+                                                  AND json_extract(transient_data, '$.{key}') IS ?2"), rusqlite::params![id, read])? == 1))
 }
 
 /// The fire or an owed buy evaluated the bot: the request read before it is answered, and none runs again this pass.
 fn evaluated<F: VenueFactory>(e: &mut Engine<F>, id: i64, request: Option<String>) -> Result<(), EngineError> {
     e.rebalanced.insert(id);
-    if let Some(read) = request { clear_check(&e.primary, id, &read)?; }
+    if let Some(read) = request { clear_check(&e.primary, id, Some(&read))?; }
     Ok(())
 }
 
@@ -761,9 +761,11 @@ fn evaluated<F: VenueFactory>(e: &mut Engine<F>, id: i64, request: Option<String
 async fn run_rebalance_requests<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, String)], clock: &dyn Clock) -> Result<(), EngineError> {
     use crate::enums::BotStatus::{Archived, Deleted};
     let key = super::rebalance::CHECK_KEY;
-    let mut s = e.primary.prepare(&format!("SELECT id, json_extract(transient_data, '$.{key}'), json_extract(transient_data, '$.{key}.until') FROM bots \
-                                            WHERE json_type(transient_data, '$.{key}') IS NOT NULL ORDER BY id"))?;
-    let marked = s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+    // Per bot, whatever is stored: a row that is not JSON is skipped, a marker that is not `{"n", "until": µs}` is dropped.
+    let mut s = e.primary.prepare(&format!("SELECT id, json_extract(transient_data, '$.{key}'), \
+                                            CASE WHEN json_type(transient_data, '$.{key}.until') = 'integer' THEN json_extract(transient_data, '$.{key}.until') END FROM bots \
+                                            WHERE CASE WHEN json_valid(transient_data) THEN json_type(transient_data, '$.{key}') IS NOT NULL ELSE 0 END ORDER BY id"))?;
+    let marked = s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
     drop(s);
     for (id, read, until) in marked {
         if e.stopping() { break; }
@@ -774,12 +776,13 @@ async fn run_rebalance_requests<F: VenueFactory>(e: &mut Engine<F>, unreadable: 
             Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
             Err(err) => { super::log(&format!("[engine] bot {id}: its rebalance request is skipped: {err:?}")); continue; }
         };
-        if until.is_none_or(|u| now_us >= u) || matches!(bot.status, Deleted | Archived) || super::rebalance::rule(&e.primary, id)?.is_none() {
-            clear_check(&e.primary, id, &read)?;
+        let Some(until) = until.filter(|&u| now_us < u && !matches!(bot.status, Deleted | Archived)) else {
+            clear_check(&e.primary, id, read.as_deref())?;
             continue;
-        }
-        if request_waits(e, &bot, now_us)? { continue; }
-        if !clear_check(&e.primary, id, &read)? { continue; }
+        };
+        if super::rebalance::rule(&e.primary, id)?.is_none() { clear_check(&e.primary, id, read.as_deref())?; continue; }
+        if request_waits(e, &bot, until)? { continue; }
+        if !clear_check(&e.primary, id, read.as_deref())? { continue; }
         let generation = bot.run_generation();
         match rebalance_bot_fenced(e, id, clock, Some(generation)).await {
             Ok(outcome) => super::log(&format!("bot {id}: rebalance on request {outcome:?}")),
@@ -793,12 +796,16 @@ async fn run_rebalance_requests<F: VenueFactory>(e: &mut Engine<F>, unreadable: 
 /// Whether a requested evaluation waits for the bot's own DCA order (its first buy after a start goes first, and nothing is
 /// sized against holdings a buy in flight is about to change), or for any swap of its user's to settle (the fire's
 /// open-buy guard, `rebalance::account_waiting_buys`, has that scope).
-fn request_waits<F: VenueFactory>(e: &Engine<F>, bot: &model::Bot, now_us: i64) -> Result<bool, EngineError> {
+fn request_waits<F: VenueFactory>(e: &Engine<F>, bot: &model::Bot, until: i64) -> Result<bool, EngineError> {
     let id = bot.id;
-    // A working bot's tick has run in this pass, under the run it has now; a continue it has not decided yet may buy.
-    if crate::enums::BOT_WORKING.contains(&bot.status)
-        && (e.stepped.get(&id) != Some(&bot.run_generation()) || bot.transient.get("rust_continue_start").is_some()) { return Ok(true); }
-    if e.retry_at.get(&id).is_some_and(|t| t.value > now_us) { return Ok(true); }
+    // A working bot's tick has run in this pass, under the run it has now; a continue it has not decided yet may buy, and
+    // a run-now wait (a credentials retry, a continue that runs now) or a retry before the fire runs the tick next.
+    // A wait or retry at a later checkpoint (a continue deferred, a rescheduled failure) is no tick of this start's.
+    if crate::enums::BOT_WORKING.contains(&bot.status) {
+        if e.stepped.get(&id) != Some(&bot.run_generation()) || bot.transient.get("rust_continue_start").is_some() { return Ok(true); }
+        if bot.rust_defer_until_us().map_or(true, |t| t.is_some_and(|t| t < until)) { return Ok(true); }
+    }
+    if e.retry_at.get(&id).is_some_and(|t| t.value < until) { return Ok(true); }
     if bot.rust_placement().is_some_and(|v| placement::intent_kind(&v) == Some(amount::TxKind::Regular)) { return Ok(true); }
     if bot.transient.get(super::index::RESYNC_KEY).is_some_and(|v| !v.is_null()) { return Ok(true); }
     let open: bool = e.primary.query_row("SELECT EXISTS (SELECT 1 FROM transactions WHERE bot_id = ?1 AND transaction_type = 'REGULAR' AND status = 0 AND external_status IN (0, 1))",
