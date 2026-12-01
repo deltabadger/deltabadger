@@ -10,7 +10,9 @@ export default class extends Controller {
     this.timer = setTimeout(() => this.refresh(), 10000)
     this.ended = (event) => {
       const stream = event.target
-      if (stream.getAttribute("action") === "remove" && stream.getAttribute("target") === "flash-syncing") this.refresh()
+      // Not over a navigation already under way in the frame (the Asset view asked for).
+      const busy = document.getElementById(this.frameValue)?.hasAttribute("busy")
+      if (stream.getAttribute("action") === "remove" && stream.getAttribute("target") === "flash-syncing" && !busy) this.refresh()
     }
     document.addEventListener("turbo:before-stream-render", this.ended)
   }
@@ -20,14 +22,15 @@ export default class extends Controller {
     document.removeEventListener("turbo:before-stream-render", this.ended)
   }
 
-  // Sync now answered: the button stays off until the view, now syncing, replaces it.
+  // Sync now answered: the button stays off until the view, now syncing, replaces it. A failed post leaves it usable.
   synced(event) {
+    if (!event.detail.success) return
     event.detail.formSubmission?.submitter?.setAttribute("disabled", "disabled")
     this.refresh()
   }
 
+  // The 10 s poll stays set: it retries if this visit fails, and goes with this block when the visit replaces it.
   refresh() {
-    clearTimeout(this.timer)
     Turbo.visit(this.urlValue, { frame: this.frameValue })
   }
 }
