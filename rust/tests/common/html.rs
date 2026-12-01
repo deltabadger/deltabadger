@@ -155,7 +155,7 @@ pub fn flash_toasts_as_rust(v2: &str) -> String {
 }
 
 pub fn normalize(body: &str) -> Vec<String> {
-    let body = sync_status_as_v2(body);
+    let body = lazy_orders_feed_as_v2(&sync_status_as_v2(body));
     let body = login_icon_as_v2(&body);
     let body = add_assets_as_v2(&body);
     let mut lines = Vec::new();
@@ -216,6 +216,14 @@ fn picker_as_offer(body: &str) -> String {
 pub fn sync_status_as_v2(body: &str) -> String {
     let source = regex::Regex::new(r#"<turbo-cable-stream-source channel="Turbo::StreamsChannel" signed-stream-name="([^"]*)"></turbo-cable-stream-source>"#).unwrap();
     source.replace_all(body, |c: &regex::Captures| if signed_name(&c[1]).ends_with(":sync_status]") { String::new() } else { c[0].to_string() }).into_owned()
+}
+
+/// Named divergence D-LAZY-ORDERS-FEED (Jan, 11-30): the bot page's `orders_pagination` frame and the feed's next-page
+/// frame wait to be scrolled into view (`loading="lazy"`), where 2.x loads every page at once; taken out, so the rest is
+/// still compared. 2.x never writes it, so its bodies pass through unchanged.
+#[allow(dead_code)]
+pub fn lazy_orders_feed_as_v2(body: &str) -> String {
+    body.replace(r#"<turbo-frame id="orders_pagination" loading="lazy" src="#, r#"<turbo-frame id="orders_pagination" src="#)
 }
 
 /// Named divergence D-LOGIN-APP-ICON: the login page (and every other sign-in, sign-up, password, confirmation, two-factor

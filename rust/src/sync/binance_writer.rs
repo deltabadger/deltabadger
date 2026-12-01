@@ -85,6 +85,7 @@ fn ownership(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key) -> Result<()
 pub(super) fn mark(c: &FencedTransaction<'_>, now: DateTime<Utc>) -> Result<(),SyncError> {
     if !written(c)? {app_config::set_plain(c,MARKER,"1",now).map_err(SyncError)?;} Ok(())
 }
+/// A file's rows rewrite the account's history: the published walk and what the page showed of it go too.
 fn invalidate(c: &Connection, owner: i64) -> Result<(),SyncError> { crate::tracker::invalidate_user(c,owner)?; Ok(()) }
 /// A row as the writer and the repair compare it: its columns, `tx_id` its venue id wherever its account keeps it, and
 /// for an account 2+'s row `account_id` its account (#710).
@@ -249,7 +250,8 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
         if b.bindings.len()+b.file_twins.len()>LIMIT {return Err(refused("retained bucket exceeds bound"))}
         let after=serde_json::to_string(&b).expect("bucket");if after!=before {mark(c,now)?;app_config::set_plain(c,&name,&after,now).map_err(SyncError)?;}
     }
-    if out.imported>0 {invalidate(c,key.user_id)?;} Ok(out)
+    // Live rows land beside the published walk (its fingerprint moves): the page shows it as updating until the next walk.
+    if out.imported>0 {crate::tracker::invalidate_derived(c,key.user_id)?;} Ok(out)
 }
 
 /// D-BINANCE-DUST-CSV-TWIN: 2.x kept one detail of a dribblet whose details share a transId, and a Binance file stored the

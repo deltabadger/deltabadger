@@ -13,13 +13,15 @@
 // picked again, saved as one grouped basket. With GROUP_SHEET ({ bot, group }), a grouped basket's index sheet (PLAN
 // index-as-ingredient slice 5): opened by Enter on the stack, the count saved 3 → 4 → 3 (each read back from the stored row),
 // a save refused after the bot was started behind the open sheet (the refusal in the sheet, nothing stored), the composition's
-// list toggled by keyboard, and the focus back on the stack once the sheet closes.
+// list toggled by keyboard, and the focus back on the stack once the sheet closes. With FEED_BOT ({ bot, pages, rows }), that bot's
+// orders feed (D-LAZY-ORDERS-FEED): at a fixed viewport its next pages are asked for only as the next-page frame is scrolled
+// into view, never all at once, and the chain ends after `pages` requests with its `rows` activity lines each shown once.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const { BASE_URL, EMAIL, PASSWORD, BOT_ID, UNPORTED_VENUE, TYPING, INDEX_WIZARD, GROUP_SHEET } = process.env;
+const { BASE_URL, EMAIL, PASSWORD, BOT_ID, UNPORTED_VENUE, TYPING, INDEX_WIZARD, GROUP_SHEET, FEED_BOT } = process.env;
 if (!BASE_URL || !EMAIL || !PASSWORD) {
   console.error("set BASE_URL, EMAIL and PASSWORD");
   process.exit(2);
@@ -81,6 +83,7 @@ const complaints = []; // errors the browser logged: failed requests, refused sc
 // Every WebSocket the page opens to /cable, as the browser's network layer reports it: when it was
 // created, when each ping frame arrived, and whether it was closed.
 const cables = new Map();
+const requested = []; // the URL of every request the page sent
 let where = async () => "";
 try {
   const portFile = join(profile, "DevToolsActivePort");
@@ -99,6 +102,7 @@ try {
   const waiting = new Map();
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
+    if (message.method === "Network.requestWillBeSent") requested.push(message.params.request.url);
     if (message.method === "Log.entryAdded" && message.params.entry.level === "error") complaints.push(`${message.params.entry.text} ${message.params.entry.url ?? ""}`);
     const frames = message.params && cables.get(message.params.requestId);
     if (message.method === "Network.webSocketCreated" && new URL(message.params.url).pathname === "/cable") cables.set(message.params.requestId, { pings: [], closed: false });
@@ -503,6 +507,58 @@ try {
     await click(`#modal form[action="${path}/delete"] button`);
     await until("deleted bot returns to list", () => evaluate(`location.pathname === "/bots" && !document.querySelector('#status_button_bots_dca_multi_asset_${BOT_ID}') && !document.querySelector('#modal dialog[open]')`));
     console.log("bot actions: amount, inline error, restart choices, two-tab status/locks, stop, archive, reactivate, delete passed");
+  }
+  if (FEED_BOT) {
+    const { bot, pages, rows: lines } = JSON.parse(FEED_BOT);
+    const path = `/bots/${bot}`;
+    const asked = () => requested.filter((url) => new URL(url).pathname === `${path}.turbo_stream`).length;
+    // Quiet: no new feed request for 1 s (a page answers in well under that here).
+    const settle = async () => {
+      for (let count = asked(); ;) {
+        await sleep(1000);
+        if (asked() === count) return count;
+        count = asked();
+        if (Date.now() > deadline) throw new Error("the feed never stopped asking");
+      }
+    };
+    // The frame that would ask for the next page, and where it is against the viewport; null once its address was asked
+    // for (the last page leaves the frame that asked for it in place).
+    const pending = async () => {
+      const frame = await call(function () {
+        const frame = document.querySelector("turbo-frame#orders_pagination");
+        // Turbo's `src` is the attribute as written: made absolute, as the request was sent.
+        return frame && { src: new URL(frame.getAttribute("src"), location.href).href, top: frame.getBoundingClientRect().top, height: innerHeight, lazy: frame.getAttribute("loading") };
+      });
+      return frame && !requested.includes(frame.src) ? frame : null;
+    };
+    const rows = () => call(function () {
+      const ids = [...document.querySelectorAll("#orders_list tr[id]")].map((row) => row.id);
+      return { count: ids.length, distinct: new Set(ids).size, lines: ids.filter((id) => id.startsWith("bot_activity_log_")).length };
+    });
+    // BOT_ID opened a second tab: a page in the background runs no IntersectionObserver, so no lazy frame would load.
+    await send("Page.bringToFront");
+    await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await send("Page.navigate", { url: BASE_URL + path });
+    await until("the feed bot's page", () => call(function (p) { return location.pathname === p && !!document.querySelector("turbo-frame#orders_pagination"); }, path));
+    let count = await settle();
+    if (count >= pages) throw new Error(`the page asked for all ${count} pages of the feed before any was scrolled to`);
+    for (;;) {
+      const frame = await pending();
+      if (!frame) break;
+      if (frame.lazy !== "lazy") throw new Error(`the next-page frame is not lazy: loading=${frame.lazy}`);
+      if (frame.top <= frame.height) throw new Error(`the feed stopped asking (${count} requests) with the next-page frame in view at ${frame.top}px`);
+      await call(function () { document.querySelector("turbo-frame#orders_pagination").scrollIntoView({ block: "end" }); });
+      await until(`the next page after ${count} requests, once its frame is in view`, () => asked() > count);
+      count = await settle();
+      if (count > pages) throw new Error(`the feed asked ${count} times for ${pages} pages`);
+    }
+    await call(function () { document.querySelector("turbo-frame#orders_pagination")?.scrollIntoView({ block: "end" }); });
+    count = await settle();
+    const shown = await rows();
+    if (count !== pages) throw new Error(`the feed's chain ended after ${count} requests, not ${pages}`);
+    if (shown.count !== shown.distinct) throw new Error(`a row of the feed is shown twice: ${shown.count} rows, ${shown.distinct} distinct`);
+    if (shown.lines !== lines) throw new Error(`the feed shows ${shown.lines} of the bot's ${lines} activity lines`);
+    console.log(`orders feed: ${pages} pages asked for one at a time as the next frame came into view, ${shown.count} rows`);
   }
 } catch (error) {
   problem = String(error?.message ?? error) + (await where().catch(() => "")) + (complaints.length ? `\n  the browser logged:\n    ${complaints.join("\n    ")}` : "");

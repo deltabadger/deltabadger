@@ -463,7 +463,8 @@ fn query_escape(value: &str) -> String {
 /// A sale, a liquidation, a redeploy or a rebalance leg is the same row as a buy: the partials read
 /// the order's status, its venue status and its side, never its type. 2.x picks the merged page
 /// first (BotActivityFeed#page) and reads on from there, so only the ten rows that are shown are
-/// read: the rows after them belong to a later page.
+/// read: the rows after them belong to a later page. D-LAZY-ORDERS-FEED: the frame (and the bot page's first one) is
+/// `loading="lazy"`, so the next page is asked for only when it is scrolled into view; 2.x asks for every page at once.
 pub fn feed(c: &Connection, ctx: &Ctx, bot: &Bot, user: &User) -> Result<String, WebError> {
     let cursor = cursor(ctx.params.query("before"));
     let mut items = load(c, bot, cursor.as_ref())?;
@@ -486,7 +487,7 @@ pub fn feed(c: &Connection, ctx: &Ctx, bot: &Bot, user: &User) -> Result<String,
     if let (true, Some(last)) = (items.len() > PAGE, items.get(PAGE - 1)) {
         let (at, kind, id) = match last { Item::Order(order) => (order.created_at, "transaction", order.id), Item::Log(log) => (log.created_at, "activity", log.id) };
         let next = format!("{}|{kind}|{id}", at.format("%Y-%m-%dT%H:%M:%S%.6fZ"));
-        let frame = format!("<turbo-frame id=\"orders_pagination\" src=\"{}.turbo_stream?before={}\"></turbo-frame>", escape(&ctx.path(&format!("/bots/{}", bot.id))), query_escape(&next));
+        let frame = format!("<turbo-frame id=\"orders_pagination\" loading=\"lazy\" src=\"{}.turbo_stream?before={}\"></turbo-frame>", escape(&ctx.path(&format!("/bots/{}", bot.id))), query_escape(&next));
         body.push_str(&turbo::stream("replace", "orders_pagination", &format!("\n    {frame}\n")));
     }
     Ok(body)

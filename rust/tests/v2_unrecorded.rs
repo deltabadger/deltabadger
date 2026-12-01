@@ -63,8 +63,13 @@ fn lines(c: &Connection, bot: i64) -> Vec<(String, Value)> {
     let mut s = c.prepare("SELECT event, details FROM bot_activity_logs WHERE bot_id = ?1 AND event LIKE 'v2_order_%' ORDER BY id").unwrap();
     s.query_map([bot], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().map(|r| { let (e, d) = r.unwrap(); (e, serde_json::from_str(&d).unwrap()) }).collect()
 }
-/// A finished ledger sync of the key, at `at`.
-fn synced(c: &Connection, key: i64, at: DateTime<Utc>) { deltabadger::jobs::state::record_success(c, deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), at).unwrap(); }
+/// A finished ledger sync of the key, at `at`: a wide one (every pair the account held), as the nightly run reads.
+fn synced(c: &Connection, key: i64, at: DateTime<Utc>) {
+    narrow_synced(c, key, at);
+    deltabadger::jobs::state::record_success(c, "ledger_sync_wide", Some(&key.to_string()), at).unwrap();
+}
+/// A finished order-woken ledger sync of the key, at `at`: it read only the account's traded pairs.
+fn narrow_synced(c: &Connection, key: i64, at: DateTime<Utc>) { deltabadger::jobs::state::record_success(c, deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), at).unwrap(); }
 /// Everything a report must leave alone: no order row, carry, figure or ledger link moves (the money guard, r2.6).
 fn money(c: &Connection) -> Vec<String> {
     let dump = |sql: &str| -> String {
@@ -184,6 +189,47 @@ fn a_line_waits_for_a_ledger_sync_after_the_window_then_is_written_once() {
     assert_eq!(l[0].0, ru::NONE_SEEN);
     assert_eq!(l[0].1, json!({ "when": "around 2026-09-29 14:03 UTC", "venue": "Binance" }));
     assert_eq!(money(&c), before, "nothing but the line is written");
+}
+
+/// Item 3: an order-woken sync reads only the account's traded pairs, so a trade on any other pair in the window may be
+/// unread: only a wide sync after the window answers.
+#[test]
+fn a_narrow_sync_after_the_window_is_no_answer_and_a_wide_one_is() {
+    let c = primary();
+    let s = binance(&c);
+    let b = bot(&c, &s);
+    ambiguous_line(&c, b, AT);
+    ru::collect(&c, &queue(), None, now()).unwrap();
+    narrow_synced(&c, s.api_key_id, now());
+    assert_eq!(ru::report(&c, now()).unwrap(), 0, "a narrow sync is no answer");
+    synced(&c, s.api_key_id, now());
+    assert_eq!(ru::report(&c, now()).unwrap(), 1);
+}
+
+/// Item 3 (Codex r1 #3): every ledger sync before the wide record read wide. The first start after the upgrade (the sync
+/// jobs' registration) seeds each key's wide record from its last ledger sync, so a check pending across the upgrade keeps
+/// that evidence; a wide record already there is kept, and it happens once.
+#[test]
+fn the_first_start_seeds_the_wide_record_from_the_last_ledger_sync() {
+    let c = primary();
+    let s = binance(&c);
+    let b = bot(&c, &s);
+    ambiguous_line(&c, b, AT);
+    ru::collect(&c, &queue(), None, now()).unwrap();
+    // Before the upgrade: key 1's success, and another key whose wide record (somehow) already stands.
+    narrow_synced(&c, s.api_key_id, now());
+    narrow_synced(&c, 777, now());
+    deltabadger::jobs::state::record_success(&c, "ledger_sync_wide", Some("777"), now() - Duration::days(3)).unwrap();
+    let start = || deltabadger::sync::jobs::register(&c, &deltabadger::venue::alpaca::LiveFactory::new(), std::rc::Rc::new(deltabadger::sync::balances::NoPrices)).unwrap();
+    start();
+    let wide = |key: &str| deltabadger::jobs::state::read(&c, "ledger_sync_wide", Some(key)).unwrap().last_success_at;
+    assert_eq!(wide(&s.api_key_id.to_string()), Some(now()), "the last ledger sync was a wide one");
+    assert_eq!(wide("777"), Some(now() - Duration::days(3)), "a wide record is never overwritten");
+    assert_eq!(ru::report(&c, now()).unwrap(), 1, "the window is covered");
+    // Once: a later start never reads a narrow success as a wide one.
+    narrow_synced(&c, 778, now());
+    start();
+    assert_eq!(wide("778"), None);
 }
 
 #[test]

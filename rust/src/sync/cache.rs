@@ -133,6 +133,10 @@ pub fn importing(c: &Connection, user: i64, busy: &dyn Fn(&str, &str) -> bool) -
     Ok(out)
 }
 
+/// `ReadOrigin::ledger_state`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ledger { Current, Importing, Stale }
+
 /// A read's credential set, captured alongside the cached values in one SQLite snapshot.
 /// The reader that owns that snapshot checks again after releasing it, so an intervening
 /// replacement cannot make an old value current through a newly completed cache stamp.
@@ -143,19 +147,25 @@ impl ReadOrigin {
     pub fn producer_stamps(&self)->Value {Value::Array(self.versions.iter().map(CredentialVersion::cache_stamp).collect())}
     /// An account whose key was deleted keeps its rows as final history (ApiKey `dependent: :nullify`): current, as
     /// 2.x shows it. An account with a key but no healthy reading slot is current only while it has no rows.
-    pub fn ledger_is_current(&self,c:&Connection)->Result<bool,EngineError>{
+    pub fn ledger_is_current(&self,c:&Connection)->Result<bool,EngineError>{ Ok(self.ledger_state(c)?==Ledger::Current) }
+    /// `ledger_is_current`, and why not: `Importing` when the only reason is a reading key's import under way (incomplete,
+    /// not stopped), what the tracker page shows as updating; anything else is `Stale`.
+    pub fn ledger_state(&self,c:&Connection)->Result<Ledger,EngineError>{
+        let mut importing=false;
         for account in accounts(c,self.user,&self.scope,false,true)? {
             // The scheduler imports with the account's reader (`reading_key`, the one selector). Keep the complete captured set
             // for rotation fencing, but demand a watermark only from the reader, which produced this account's import.
             let id:Option<i64>=reading_key(c,&account)?;
             let Some(id)=id else {
                 let rows:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM account_transactions a WHERE a.user_id=?1 AND {})",Scope::Account(account).rows("a")),[self.user],|r|r.get(0))?;
-                if rows {return Ok(false)} else {continue}
+                if rows {return Ok(Ledger::Stale)} else {continue}
             };
-            let Some(version)=self.versions.iter().find(|version|version.id==id) else {return Ok(false)};
-            if !ledger_produced_by(c,version.id,version)? || state::read(c,"ledger_sync",Some(&version.id.to_string())).map_err(EngineError::Data)?.incomplete_since.is_some() {return Ok(false)}
+            let Some(version)=self.versions.iter().find(|version|version.id==id) else {return Ok(Ledger::Stale)};
+            if !ledger_produced_by(c,version.id,version)? {return Ok(Ledger::Stale)}
+            let s=state::read(c,"ledger_sync",Some(&version.id.to_string())).map_err(EngineError::Data)?;
+            if s.incomplete_since.is_some() { if halted(&s).is_some() {return Ok(Ledger::Stale)} importing=true; }
         }
-        Ok(true)
+        Ok(if importing {Ledger::Importing} else {Ledger::Current})
     }
     /// Whether `key`, as this read captured it, produced its account's current ledger import (no run left incomplete) and
     /// its account's complete balances: what the tracker's history-gap step asks of an account's reading key.
