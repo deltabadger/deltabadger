@@ -21,6 +21,7 @@ sk:
             stocks_activate_cta: "Aktivovať obchodovanie s akciami v nastaveniach"
             add_more_assets: "Pridať ďalšie aktíva"
             pick_assets: "Vyberte jedno alebo viac aktív"
+            top_coins_description: "Najväčšie kryptomeny podľa trhovej kapitalizácie, bez stablecoinov."
             venue_groups:
                 connected: "Pripojené"
                 brokers: "Brokeri"
@@ -28,6 +29,7 @@ sk:
             market_data:
                 intro: "Indexy potrebujú živé trhové dáta. Pripojte dátové API Deltabadger (akcie aj kryptomeny) alebo bezplatný účet CoinGecko (len kryptomeny)."
                 providers: "Poskytovatelia trhových dát"
+                stock_indexes: "Akciové indexy s Deltabadger API"
                 subscription:
                     lead_html: "Predplatné <a href=\"https://deltabadger.com/sk/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> zahŕňa:"
                     indexes_title: "Akciové a kryptomenové indexy"

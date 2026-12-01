@@ -21,6 +21,7 @@ fr:
             stocks_activate_cta: "Activer le trading d'actions dans les paramètres"
             add_more_assets: "Ajouter d'autres actifs"
             pick_assets: "Choisissez un ou plusieurs actifs"
+            top_coins_description: "Les principales cryptomonnaies par capitalisation, hors stablecoins."
             venue_groups:
                 connected: "Connectés"
                 brokers: "Courtiers"
@@ -28,6 +29,7 @@ fr:
             market_data:
                 intro: "Les indices ont besoin de données de marché en direct. Connectez l’API de données Deltabadger (actions et cryptos) ou un compte CoinGecko gratuit (cryptos uniquement)."
                 providers: "Fournisseurs de données de marché"
+                stock_indexes: "Indices boursiers avec l'API Deltabadger"
                 subscription:
                     lead_html: "Un abonnement <a href=\"https://deltabadger.com/fr/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> comprend :"
                     indexes_title: "Indices actions et crypto"

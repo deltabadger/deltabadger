@@ -21,6 +21,7 @@ it:
             stocks_activate_cta: "Attiva il trading di azioni nelle impostazioni"
             add_more_assets: "Aggiungi altre attività"
             pick_assets: "Scegli uno o più asset"
+            top_coins_description: "Le principali criptovalute per capitalizzazione di mercato, stablecoin escluse."
             venue_groups:
                 connected: "Collegati"
                 brokers: "Broker"
@@ -28,6 +29,7 @@ it:
             market_data:
                 intro: "Gli indici hanno bisogno di dati di mercato in tempo reale. Collega l’API dati di Deltabadger (azioni e cripto) o un account CoinGecko gratuito (solo cripto)."
                 providers: "Fornitori di dati di mercato"
+                stock_indexes: "Indici azionari con l'API Deltabadger"
                 subscription:
                     lead_html: "Un abbonamento <a href=\"https://deltabadger.com/it/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> include:"
                     indexes_title: "Indici di azioni e cripto"

@@ -497,6 +497,14 @@ fn before(dir: &Path, what: &str, cipher: &deltabadger::crypto::Cipher) {
             }
             66
         }
+        // The install's market data switched to a CoinGecko key (crypto only), its catalogue synced.
+        "to_coingecko" => {
+            for (key, value) in [("market_data_provider", "coingecko"), ("coingecko_api_key", "cg-walk-key")] {
+                deltabadger::app_config::set(&c, cipher, key, value, chrono::Utc::now()).unwrap();
+            }
+            before(dir, "catalogue_synced", cipher);
+            1
+        }
         // D-INDEX-SYNC-FIRST: the provider's catalogue not synced yet; synced, but no row of it ranked.
         "catalogue_unsynced" => c.execute("DELETE FROM app_configs WHERE key = ?1", [deltabadger::jobs::categories::READY]).unwrap(),
         "unrank_all" => c.execute("DELETE FROM rust_index_rankings", []).unwrap(),
@@ -5133,15 +5141,15 @@ async fn index_in_wizard_the_index_track_on_each_step_in_both_orders() {
     assert_eq!(went(&answers[5]), (302, "/bots/dca_indexes/add_api_key/new".into()), "a lone index: Next goes on as the pick did");
     assert_eq!(went(&answers[6]), (302, exchange.into()), "no venue yet: the index exchange step");
     in_sheet(&answers[7]);
-    assert_eq!(track(&answers[7]), [format!("BTC ETH SOL:done GET {assets}"), "Exchange:current plain".into(), "Currency:upcoming plain".into()]);
+    assert_eq!(track(&answers[7]), [format!("BTC ETH SOL ADA AVAX …:done GET {assets}"), "Exchange:current plain".into(), "Currency:upcoming plain".into()]);
     let venues = scraper::Html::parse_document(&raw(&answers[7]));
     assert!(venues.select(&select(".sheet__search")).next().is_none(), "D-EXCHANGE-NO-SEARCH: no search on the exchange step");
     assert!(venues.select(&select("turbo-frame#exchange-picker section.exchange-group button.exchange-grid__item")).count() >= 2, "Brokers / Exchanges");
     in_sheet(&answers[9]);
-    assert_eq!(track(&answers[9]), [format!("BTC ETH SOL:done GET {assets}"), "Kraken:current plain".into(), "Currency:upcoming plain".into()]);
+    assert_eq!(track(&answers[9]), [format!("BTC ETH SOL ADA AVAX …:done GET {assets}"), "Kraken:current plain".into(), "Currency:upcoming plain".into()]);
     assert_eq!(went(&answers[10]), (200, "/bots/dca_indexes/pick_spendable_asset/new".into()), "a correct key: on to the quote, in the sheet");
     in_sheet(&answers[11]);
-    assert_eq!(track(&answers[11]), [format!("BTC ETH SOL:done GET {assets}"), format!("Kraken:done GET {exchange}"), "Currency:current plain".into()]);
+    assert_eq!(track(&answers[11]), [format!("BTC ETH SOL ADA AVAX …:done GET {assets}"), format!("Kraken:done GET {exchange}"), "Currency:current plain".into()]);
     let quote = scraper::Html::parse_document(&raw(&answers[11]));
     assert!(quote.select(&select(".sheet__search form[data-turbo-frame=asset-picker][action='/bots/dca_indexes/pick_spendable_asset/new']")).next().is_some(), "the quote's search box");
     assert!(quote.select(&select("turbo-frame#asset-picker button[name='bots_dca_index[quote_asset_id]'] .ticker-group")).next().is_some(), "the rows with their members");
@@ -5155,7 +5163,7 @@ async fn index_in_wizard_the_index_track_on_each_step_in_both_orders() {
     assert_eq!(index_rows(&answers[5]), rows_of(&["nasdaq-100", "top-coins"]), "narrowed to Kraken: Layer 1 is Binance's");
     assert_eq!(went(&answers[7]), (302, "/bots/dca_indexes/add_api_key/new".into()));
     assert_eq!(went(&answers[8]), (302, "/bots/dca_indexes/pick_spendable_asset/new".into()));
-    assert_eq!(track(&answers[9]), [format!("Kraken:done GET {exchange}"), format!("BTC ETH SOL:done GET {assets}"), "Currency:current plain".into()]);
+    assert_eq!(track(&answers[9]), [format!("Kraken:done GET {exchange}"), format!("BTC ETH SOL ADA AVAX …:done GET {assets}"), "Currency:current plain".into()]);
 }
 
 /// D-INDEX-SYNC-FIRST: before the provider's catalogue has synced, the Index view shows the provider's mark and "Syncing…"
@@ -5194,6 +5202,32 @@ async fn index_in_wizard_no_list_before_the_providers_catalogue_has_synced() {
     assert_eq!(text(10, "p.index-rows__empty"), [deltabadger::web::i18n::text("en", "bot.setup.index_sync.all_held", &[])], "every index held: says so");
 }
 
+/// On CoinGecko (crypto only) an admin's Index view leads to the Deltabadger API's card, for stock indexes; on the
+/// Deltabadger API there is no such link.
+#[tokio::test(flavor = "current_thread")]
+async fn index_in_wizard_on_coingecko_the_index_view_leads_to_the_deltabadger_api() {
+    let index_view = format!("{ASSETS}?kind=index");
+    let mut on_coingecko = get(&index_view, "modal_content");
+    on_coingecko["before"] = json!("to_coingecko");
+    let (_dir, answers) = walk("wizard_index_kraken_key", vec![
+        get("/bots/new", "modal"),                                                   // 0
+        get("/bots/dca_single_assets/pick_exchange/new", "modal"),                   // 1
+        post("/bots/dca_single_assets/order", json!({"flow": "asset_first"})),       // 2
+        get(&index_view, "modal_content"),                                           // 3 the Deltabadger API: no link
+        on_coingecko,                                                                // 4 CoinGecko: the link
+        get(&format!("{index_view}&provider=deltabadger"), "modal_content"),         // 5 the card
+    ]).await;
+    let link = |at: usize| scraper::Html::parse_document(&raw(&answers[at])).select(&select("a.index-view__stocks")).next().map(|a| a.value().attr("href").unwrap().to_string());
+    assert_eq!(link(3), None, "the Deltabadger API lists stock indexes already");
+    assert!(!index_rows(&answers[3]).is_empty());
+    assert_eq!(link(4).as_deref(), Some(format!("{index_view}&provider=deltabadger").as_str()));
+    assert!(raw(&answers[4]).contains(&deltabadger::web::i18n::text("en", "bot.setup.market_data.stock_indexes", &[])));
+    assert!(!index_rows(&answers[4]).is_empty(), "the list under the link");
+    assert!(index_rows(&answers[5]).is_empty(), "the card stands in for the list");
+    assert!(link(5).is_none());
+    assert!(raw(&answers[5]).contains("index-view__connect"), "the Deltabadger API's card: {}", raw(&answers[5]));
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn index_in_wizard_a_revisit_lists_the_venues_indices_and_adds_to_the_selection() {
     let top = json!({"index_type": "top", "index_category_id": "", "index_name": ""});
@@ -5214,7 +5248,7 @@ async fn index_in_wizard_a_revisit_lists_the_venues_indices_and_adds_to_the_sele
     let (_dir, answers) = walk("wizard_index_kraken_key", steps).await;
     assert_eq!(switch(&answers[12]), switch_of("", true), "the session's index: the Index view");
     assert_eq!(index_rows(&answers[12]), rows_of(&["nasdaq-100"]), "Kraken's, the held Top left out");
-    assert_eq!(track(&answers[12]), ["BTC ETH SOL:current plain".to_string(), "Kraken:upcoming GET /bots/dca_indexes/pick_exchange/new".into(), "Currency:upcoming plain".into()]);
+    assert_eq!(track(&answers[12]), ["BTC ETH SOL ADA AVAX …:current plain".to_string(), "Kraken:upcoming GET /bots/dca_indexes/pick_exchange/new".into(), "Currency:upcoming plain".into()]);
     for at in [13, 14, 15] {
         assert_eq!(answers[at]["status"], 422, "an index the list does not offer: {at}");
         assert!(raw(&answers[at]).contains(&deltabadger::web::i18n::text("en", "bot.dca_index.setup.pick_index.error", &[])), "{at}");

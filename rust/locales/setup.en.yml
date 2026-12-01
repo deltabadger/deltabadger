@@ -21,6 +21,7 @@ en:
             stocks_activate_cta: "Activate stock trading in Settings"
             add_more_assets: "Add more assets"
             pick_assets: "Pick one or more assets"
+            top_coins_description: "Top cryptocurrencies by market cap, excluding stablecoins."
             venue_groups:
                 connected: "Connected"
                 brokers: "Brokers"
@@ -28,6 +29,7 @@ en:
             market_data:
                 intro: "Indexes need live market data. Connect the Deltabadger data API (stocks and crypto) or a free CoinGecko account (crypto only)."
                 providers: "Market data providers"
+                stock_indexes: "Stock indexes with Deltabadger API"
                 subscription:
                     lead_html: "The <a href=\"https://deltabadger.com/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> subscription includes:"
                     indexes_title: "Stock and crypto indexes"

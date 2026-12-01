@@ -156,7 +156,7 @@ pub enum At { Assets, Exchange, Key, Quote }
 /// current one whose value is chosen goes back to its step.
 pub fn index_track(c: &Connection, ctx: &Ctx, csrf: &str, config: Option<&Value>, at: At, venue: Option<String>) -> Result<String, WebError> {
     let index = index::index_name(c, config, ctx.locale)?;
-    let mut stacks = Some(track_stacks(grouped::held(c, ctx, config)?));
+    let mut stack = Some(shown(vec![], grouped::held(c, ctx, config)?));
     let order: [usize; 3] = if current_variant(config) == Variant::AssetFirst { [1, 0, 2] } else { [0, 1, 2] };
     let current = match at { At::Assets => 1, At::Exchange | At::Key => 0, At::Quote => 2 };
     let current_place = order.iter().position(|item| *item == current).unwrap_or(0);
@@ -170,8 +170,11 @@ pub fn index_track(c: &Connection, ctx: &Ctx, csrf: &str, config: Option<&Value>
             _ => (ctx.t("bot.setup.progress_steps.spendable"), None),
         };
         let action = match back { Some(url) if item != current => Action::get(url, true), _ => Action::plain() };
-        let stacks = if item == 1 { stacks.take().unwrap_or_default() } else { vec![] };
-        items.push(Item { state, label, chips: vec![], more: 0, stack_class: stack_class(stacks.iter().map(|held| held.pills.len()).sum()), stacks, action });
+        let mut entry = Item { state, label, chips: vec![], more: 0, etc: false, stack_class: "", stacks: vec![], action };
+        if let Some(stack) = (item == 1).then(|| stack.take()).flatten() {
+            (entry.stacks, entry.etc, entry.stack_class) = (stack.stacks, stack.etc, stack.stack_class);
+        }
+        items.push(entry);
     }
     Ok(Track { items, csrf }.render()?)
 }
@@ -455,7 +458,7 @@ pub fn track(ctx: &Ctx, current: usize, stops: Vec<Stop>) -> Result<String, WebE
         let state = if place < current { "done" } else if place == current { "current" } else { "upcoming" };
         let more = stop.chips.len().saturating_sub(5);
         let stack_class = stack_class(stop.chips.len());
-        Item { state, label: stop.name.unwrap_or_else(|| ctx.t(&format!("bot.setup.progress_steps.{}", stop.key))), more, stack_class, stacks: vec![],
+        Item { state, label: stop.name.unwrap_or_else(|| ctx.t(&format!("bot.setup.progress_steps.{}", stop.key))), more, etc: false, stack_class, stacks: vec![],
                chips: stop.chips.into_iter().take(5).collect(), action: stop.back.map_or_else(Action::plain, |url| Action::get(url, true)) }
     }).collect();
     Ok(Track { items, csrf: "" }.render()?)
@@ -491,17 +494,25 @@ impl Action {
 /// The ticker-group class for a stack of `pills`.
 fn stack_class(pills: usize) -> &'static str { match pills { 0 | 1 => "", 2 => "ticker-group--2", _ => "ticker-group--many" } }
 
-/// The track draws each held index as its first three members, in the one stack with the assets; an index with none drawn
-/// (gone from the catalogue) adds nothing.
-fn track_stacks(mut stacks: Vec<grouped::Held>) -> Vec<grouped::Held> {
+/// What the track's one stack shows of a selection: its first five pills, the assets' then each held index's members in pick
+/// order; beyond them "+N" when only assets are held (their count is known), "…" when an index is (its members are more
+/// than the track can say). An index with no member drawn (gone from the catalogue) adds no pill, but still "…".
+struct Shown { chips: Vec<Chip>, stacks: Vec<grouped::Held>, more: usize, etc: bool, stack_class: &'static str }
+
+fn shown(chips: Vec<Chip>, mut stacks: Vec<grouped::Held>) -> Shown {
+    const MOST: usize = 5;
+    let (more, etc) = if stacks.is_empty() { (chips.len().saturating_sub(MOST), false) } else { (0, true) };
+    let chips: Vec<Chip> = chips.into_iter().take(MOST).collect();
+    let mut room = MOST - chips.len();
+    for held in &mut stacks { held.pills.truncate(room); room -= held.pills.len(); }
     stacks.retain(|held| !held.pills.is_empty());
-    for held in &mut stacks { held.pills.truncate(3); }
-    stacks
+    let stack_class = stack_class(chips.len() + stacks.iter().map(|held| held.pills.len()).sum::<usize>());
+    Shown { chips, stacks, more, etc, stack_class }
 }
 
 /// One item of the track (D-WIZARD-TRACK r4): Exchange, Assets or Currency, by position done, current or upcoming; its label,
 /// or the venue's name, or the chosen tickers (five at most, `more` beyond); and what it does, by the sentence's slot state.
-pub struct Item { state: &'static str, label: String, chips: Vec<Chip>, more: usize, stack_class: &'static str, stacks: Vec<grouped::Held>, action: Action }
+pub struct Item { state: &'static str, label: String, chips: Vec<Chip>, more: usize, etc: bool, stack_class: &'static str, stacks: Vec<grouped::Held>, action: Action }
 
 #[derive(Template)]
 #[template(path = "wizard/_track.html")]
@@ -558,23 +569,19 @@ pub fn steer(ctx: &Ctx, csrf: &str, of: SentenceOf, actions: bool) -> Result<Ste
     let mut order: Vec<usize> = vec![];
     for step in of.order.steps { let item = item_of(*step); if !order.contains(&item) { order.push(item); } }
     let current = order.iter().position(|item| *item == item_of(of.step));
-    let index_stacks = track_stacks(of.stacks);
-    // Assets alone: five and "+N". With an index: every pill in the one stack, which the sidebar crops.
-    let shown = if index_stacks.is_empty() { 5 } else { of.chips.len() };
-    let more = of.chips.len().saturating_sub(shown);
-    let stack_class = stack_class(of.chips.len().min(shown) + index_stacks.iter().map(|held| held.pills.len()).sum::<usize>());
-    let mut chips = Some(of.chips.into_iter().take(shown).collect::<Vec<_>>());
-    let mut stacks = Some(index_stacks);
+    let mut stack = Some(shown(of.chips, of.stacks));
     let mut actions_by_item = [Some(exchange_action), Some(assets_action), Some(quote_action)];
     let mut items = vec![];
     for (place, item) in order.iter().enumerate() {
         let state = match current { Some(current) if place < current => "done", Some(current) if place == current => "current", _ => "upcoming" };
         let action = actions_by_item[*item].take().filter(|_| actions).unwrap_or_else(Action::plain);
         let key = ["exchange", "assets", "spendable"][*item];
-        let mut entry = Item { state, label: ctx.t(&format!("bot.setup.progress_steps.{key}")), chips: vec![], more: 0, stack_class: "", stacks: vec![], action };
+        let mut entry = Item { state, label: ctx.t(&format!("bot.setup.progress_steps.{key}")), chips: vec![], more: 0, etc: false, stack_class: "", stacks: vec![], action };
         match item {
             0 => if let (Some(name), false) = (&of.exchange, of.step == Step::Exchange) { entry.label = name.clone(); },
-            1 => { entry.chips = chips.take().unwrap_or_default(); entry.more = more; entry.stack_class = stack_class; entry.stacks = stacks.take().unwrap_or_default(); }
+            1 => if let Some(stack) = stack.take() {
+                (entry.chips, entry.stacks, entry.more, entry.etc, entry.stack_class) = (stack.chips, stack.stacks, stack.more, stack.etc, stack.stack_class);
+            },
             _ => {}
         }
         items.push(entry);
@@ -658,6 +665,22 @@ pub async fn order(Extension(ctx): Extension<Ctx>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_track_shows_the_first_five_pills_then_an_ellipsis_with_an_index() {
+        let chip = |id: i64| Chip { id, symbol: format!("A{id}"), name: String::new(), class: "ticker", pill: String::new(), logo: String::new() };
+        let held = |row: i64, n: i64| grouped::Held { row, name: String::new(),
+            pills: (0..n).map(|id| index::Pill { id, symbol: format!("I{row}{id}"), color: String::new() }).collect() };
+        // Assets alone: five, and the count beyond.
+        let s = shown((1..=7).map(chip).collect(), vec![]);
+        assert_eq!((s.chips.len(), s.more, s.etc, s.stack_class), (5, 2, false, "ticker-group--many"));
+        // Two assets and two indexes: the assets, then the members in pick order, five in all, and "…".
+        let s = shown(vec![chip(1), chip(2)], vec![held(1, 5), held(2, 5)]);
+        assert_eq!((s.chips.len(), s.stacks.len(), s.stacks[0].pills.len(), s.more, s.etc), (2, 1, 3, 0, true));
+        // An index gone from the catalogue draws nothing, but the selection still has more than shown.
+        let s = shown(vec![chip(1)], vec![held(1, 0)]);
+        assert_eq!((s.chips.len(), s.stacks.len(), s.etc, s.stack_class), (1, 0, true, ""));
+    }
 
     #[test]
     fn step_order_matches_v2() {

@@ -265,6 +265,8 @@ struct AssetsView<'a> { v: &'a Ctx, switch: String, error: Option<String>, confi
     action: String, csrf: &'a str, tiles: Vec<IndexTile>, syncing: Option<Syncing>, resync_url: String,
     /// The line of an empty list with no search typed (every index held, or none for the venue).
     empty: String,
+    /// On CoinGecko, for an admin: the Deltabadger API's connect card in this view (stock indexes).
+    stocks_url: Option<String>,
     /// The selection (wizard/_chosen.html): its assets, its indexes, the × and Next.
     chosen: Vec<super::Chip>, held: Vec<super::grouped::Held>, remove_url: String, remove_title: String, next_url: String, next_label: String }
 
@@ -274,12 +276,26 @@ pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>,
     let csrf = ctx.csrf_token();
     let admin = ctx.user().is_some_and(|user| user.admin);
     let configured = configured(c, app)?;
+    let deltabadger = crate::web::bots::market_data(c, app)?.0;
     // D-INDEX-CONNECT-IN-VIEW: no market data: the providers as the exchange step's tiles, each opening its connect card.
+    // On CoinGecko (crypto only) an admin may open the Deltabadger API's card too, for stock indexes.
     let provider = ctx.params.query("provider").filter(|p| matches!(*p, "coingecko" | "deltabadger"));
-    let widget = match provider { Some(provider) if !configured && admin => Some(crate::web::settings::keys::market_data(c, app, ctx, &csrf, false, None, Some(provider))?), _ => None };
+    let upgrade = configured && !deltabadger && admin;
+    let widget = match provider {
+        Some(provider) if admin && (!configured || (upgrade && provider == "deltabadger")) => Some(crate::web::settings::keys::market_data(c, app, ctx, &csrf, false, None, Some(provider))?),
+        _ => None,
+    };
+    // The card stands in for the list, as it does before any provider is configured.
+    let configured = configured && widget.is_none();
+    let stocks_url = upgrade.then(|| ctx.path(&format!("{INDEX_VIEW}&provider=deltabadger")));
     let providers = crate::web::settings::sections::market_data_providers(ctx, "modal_content", |key| ctx.path(&format!("{INDEX_VIEW}&provider={key}")));
     let syncing = if configured { syncing(c, app, ctx)? } else { None };
-    let (tiles, any) = if configured && syncing.is_none() { offer(c, app, config)? } else { (vec![], false) };
+    let (mut tiles, any) = if configured && syncing.is_none() { offer(c, app, config)? } else { (vec![], false) };
+    // Top Coins' row carries no description of its own (the ranking writes none): the engine's rule, in the user's language.
+    for tile in tiles.iter_mut().filter(|tile| tile.top && tile.description.is_empty()) {
+        tile.description = i18n::text(ctx.locale, "bot.setup.top_coins_description", &[]);
+        tile.summary = tile.description.clone();
+    }
     let exchange = exchange_name(c, super::assets::venue_in_force(c, config)?)?;
     let empty = match (any, exchange.as_deref()) {
         (true, Some(name)) => i18n::t(ctx.locale, "bot.setup.index_sync.all_held_on", &[("exchange", i18n::Arg::Text(name))]),
@@ -292,7 +308,7 @@ pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>,
     let chosen = chips(c, &chosen_ids(config))?;
     let held = super::grouped::held(c, ctx, config)?;
     let content = AssetsView { v: ctx, switch: super::kind_switch(ctx, true)?, error, configured, admin, widget, providers, action: ctx.path(PICK), csrf: &csrf, tiles,
-                               syncing, resync_url: ctx.path("/settings/resync_assets"), empty,
+                               syncing, resync_url: ctx.path("/settings/resync_assets"), empty, stocks_url,
                                chosen, held, remove_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/remove"), remove_title: ctx.t("bot.dca_multi_asset.remove_asset"),
                                next_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/advance"), next_label: ctx.t("button.next") }.render()?;
     let venue = super::assets::venue_in_force(c, config)?;

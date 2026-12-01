@@ -21,6 +21,7 @@ sv:
             stocks_activate_cta: "Aktivera aktiehandel i inställningarna"
             add_more_assets: "Lägg till fler tillgångar"
             pick_assets: "Välj en eller flera tillgångar"
+            top_coins_description: "De största kryptovalutorna efter börsvärde, utan stablecoins."
             venue_groups:
                 connected: "Anslutna"
                 brokers: "Mäklare"
@@ -28,6 +29,7 @@ sv:
             market_data:
                 intro: "Index behöver marknadsdata i realtid. Anslut Deltabadgers data-API (aktier och krypto) eller ett gratis CoinGecko-konto (bara krypto)."
                 providers: "Leverantörer av marknadsdata"
+                stock_indexes: "Aktieindex med Deltabadger API"
                 subscription:
                     lead_html: "En <a href=\"https://deltabadger.com/sv/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a>-prenumeration omfattar:"
                     indexes_title: "Aktie- och kryptoindex"

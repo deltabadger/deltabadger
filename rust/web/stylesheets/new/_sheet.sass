@@ -221,8 +221,6 @@
     text-align: left
     text-decoration: none
     cursor: default
-    // A button sizes to its content: held to the sidebar's width so the label's stack is cropped there.
-    max-width: 100%
     // The marker, centred on the label's first line.
     &::before
         content: ""
@@ -255,20 +253,12 @@
             display: none
         padding: 0
 
-// The chosen tickers as one stack; from 768px up the sidebar crops it. The crop box reaches 0.5rem past the pills on every
-// side (padding, cancelled by the margin), so their shadows are never cut, only a stack wider than the sidebar.
 .sheet__label--tickers
     display: flex
     align-items: center
     gap: 0.75rem
     .ticker-group
         display: flex
-        flex: none
-    @media (min-width: 768px)
-        min-width: 0
-        margin: -0.5rem
-        padding: 0.5rem
-        overflow: hidden
 .sheet__more-count
     font-size: 1.5rem
     color: var(--stone)
@@ -935,6 +925,9 @@ turbo-frame.sitem
     .ticker-group
         display: flex
         flex: none
+        // Its own stacking context: the pills' z-indexes stay inside it, under the sticky top bar as the list scrolls.
+        position: relative
+        z-index: 0
     &__description
         display: -webkit-box
         -webkit-box-orient: vertical
@@ -971,13 +964,33 @@ turbo-frame.sitem
 .sheet__pane .index-view__connect
     flex: 1
     min-height: 0
+// On CoinGecko: the way to the Deltabadger API's card, for stock indexes, above the list. The Index view's link and rows
+// start where the switch does.
+.index-view__stocks
+    align-self: flex-start
+    margin: 0 var(--sheet-side-padding) 1rem
+    font-size: 1.5rem
+    color: var(--grass)
+    text-decoration: none
+    &:hover
+        text-decoration: underline
+.sheet__pane .index-view
+    .index-row
+        padding-left: var(--sheet-side-padding)
+        padding-right: var(--sheet-side-padding)
+    .index-rows__empty
+        padding-left: var(--sheet-side-padding)
+        padding-right: var(--sheet-side-padding)
 // D-INDEX-SYNC-FIRST: the provider's mark, a thin bar and one line, centred both ways in the pane's space under the switch,
 // while its catalogue syncs (the view fills the pane, as the key step's does).
-.sheet__pane .index-view:has(.index-sync)
-    box-sizing: border-box
-    min-height: 100%
-    > .wizard-assets
-        flex: 1
+// The pane holds the step's heading and then the view: the view takes the height left under it, so nothing scrolls.
+.sheet__pane:has(> .index-view .index-sync)
+    display: flex
+    flex-direction: column
+    > .index-view
+        flex: 1 0 auto
+        > .wizard-assets
+            flex: 1
 .index-sync
     flex: 1
     display: flex
@@ -986,6 +999,7 @@ turbo-frame.sitem
     justify-content: center
     text-align: center
     gap: 1rem
+    // The heading and the switch above it are about 6rem: as much below puts the block in the middle of the pane.
     padding: 2rem 2rem 6rem
     &__mark
         display: flex

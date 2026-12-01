@@ -21,6 +21,7 @@ cs:
             stocks_activate_cta: "Aktivovat obchodování s akciemi v nastavení"
             add_more_assets: "Přidat další aktiva"
             pick_assets: "Vyberte jedno nebo více aktiv"
+            top_coins_description: "Největší kryptoměny podle tržní kapitalizace, bez stablecoinů."
             venue_groups:
                 connected: "Připojené"
                 brokers: "Brokeři"
@@ -28,6 +29,7 @@ cs:
             market_data:
                 intro: "Indexy potřebují živá tržní data. Připojte datové API Deltabadger (akcie i kryptoměny) nebo bezplatný účet CoinGecko (jen kryptoměny)."
                 providers: "Poskytovatelé tržních dat"
+                stock_indexes: "Akciové indexy s Deltabadger API"
                 subscription:
                     lead_html: "Předplatné <a href=\"https://deltabadger.com/cs/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> zahrnuje:"
                     indexes_title: "Akciové a kryptoměnové indexy"

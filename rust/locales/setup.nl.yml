@@ -21,6 +21,7 @@ nl:
             stocks_activate_cta: "Aandelenhandel activeren in de instellingen"
             add_more_assets: "Meer activa toevoegen"
             pick_assets: "Kies een of meer assets"
+            top_coins_description: "De grootste cryptovaluta naar marktkapitalisatie, zonder stablecoins."
             venue_groups:
                 connected: "Verbonden"
                 brokers: "Brokers"
@@ -28,6 +29,7 @@ nl:
             market_data:
                 intro: "Indexen hebben live marktgegevens nodig. Koppel de Deltabadger-data-API (aandelen en crypto) of een gratis CoinGecko-account (alleen crypto)."
                 providers: "Aanbieders van marktgegevens"
+                stock_indexes: "Aandelenindexen met de Deltabadger API"
                 subscription:
                     lead_html: "Een <a href=\"https://deltabadger.com/nl/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a>-abonnement omvat:"
                     indexes_title: "Aandelen- en crypto-indexen"

@@ -21,6 +21,7 @@ bg:
             stocks_activate_cta: "Активирайте търговията с акции в настройките"
             add_more_assets: "Добави още активи"
             pick_assets: "Изберете един или повече активи"
+            top_coins_description: "Най-големите криптовалути по пазарна капитализация, без стейбълкойни."
             venue_groups:
                 connected: "Свързани"
                 brokers: "Брокери"
@@ -28,6 +29,7 @@ bg:
             market_data:
                 intro: "Индексите се нуждаят от пазарни данни в реално време. Свържете API за данни на Deltabadger (акции и криптовалути) или безплатен акаунт в CoinGecko (само криптовалути)."
                 providers: "Доставчици на пазарни данни"
+                stock_indexes: "Фондови индекси с Deltabadger API"
                 subscription:
                     lead_html: "Абонаментът за <a href=\"https://deltabadger.com/bg/self-hosted\" target=\"_blank\" rel=\"noopener\">Deltabadger API</a> включва:"
                     indexes_title: "Индекси на акции и криптовалути"
