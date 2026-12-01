@@ -24,6 +24,7 @@ sv:
             assets_stay: "Tillgångar köpta på andra börser stannar där de är."
         dca_multi_asset:
             add_asset: "Lägg till tillgång"
+            add_assets: "Lägg till tillgångar"
             add_index: "Lägg till index"
             index_settings: "%{index}: inställningar"
             composition: "Sammansättning"

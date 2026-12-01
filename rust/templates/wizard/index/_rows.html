@@ -1,0 +1,31 @@
+{#- The Index view's list: the offered indexes, each posting to `action`, or the line saying why there are none. -#}
+{%- if let Some(url) = stocks_url %}
+  <a class="index-view__stocks" href="{{ url }}" data-turbo-frame="modal_content">{{ v.t("bot.setup.market_data.stock_indexes") }} →</a>
+{%- endif %}
+  {#- The list's keys are the rows' (from the search box too); the switch and the connect form keep their own Enter. #}
+  <form class="index-rows selectable-options" data-controller="arrow-keys-navigation" data-action="keydown@window-&gt;arrow-keys-navigation#navigate" data-turbo-frame="modal_content" action="{{ action }}" accept-charset="UTF-8" method="post"><input type="hidden" name="authenticity_token" value="{{ csrf }}" />
+{%- for tile in tiles %}
+    <button type="submit" name="index_type" value="{{ tile.index_type }}" class="index-row" data-index-filter-target="tile" data-index-order="{{ loop.index0 }}" data-index-name="{{ tile.name }}" data-index-category-id="{{ tile.external_id }}" data-index-description="{{ tile.description }}" data-action="click-&gt;index-filter#select" data-arrow-keys-navigation-target="item button">
+      <span class="index-row__line">
+        <span class="index-row__name">{{ tile.name }}</span>
+{%- if tile.has_coins %}
+        <span class="ticker-group ticker-group--many">
+{%- for pill in tile.pills %}<span class="ticker ticker--small" style="background-color: {{ pill.color }}" data-ticker-symbol="{{ pill.symbol }}" data-ticker-asset-id="{{ pill.id }}">{{ pill.symbol }}</span>{% endfor %}
+{%- if tile.more > 0 %}<span class="ticker ticker--small ticker--more">+{{ tile.more }}</span>{% endif %}
+        </span>
+{%- endif %}
+      </span>
+{%- if !tile.description.is_empty() %}
+      <span class="index-row__description" title="{{ tile.description }}">{{ tile.description }}</span>
+{%- endif %}
+    </button>
+{%- endfor %}
+    <input type="hidden" name="index_category_id" value="" data-index-filter-target="categoryIdField" />
+    <input type="hidden" name="index_name" value="" data-index-filter-target="nameField" />
+  </form>
+{%- if tiles.is_empty() %}
+  <p class="index-rows__empty">{{ empty|safe }}</p>
+{%- endif %}
+  <div class="index-rows__empty" data-index-filter-target="empty" style="display: none;">
+    <p>{{ v.t("utils.search.no_results")|safe }}</p>
+  </div>

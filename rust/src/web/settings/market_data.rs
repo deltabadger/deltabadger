@@ -180,14 +180,22 @@ async fn update(app: App, ctx: Ctx, stream_wanted: bool) -> Result<Response, Web
 }
 
 /// D-INDEX-CONNECT-IN-VIEW: a write from the index wizard's Index view (`wizard=1`) or the tracker's sheet (`wizard=tracker`).
-pub(super) fn in_wizard(ctx: &Ctx) -> bool { ctx.params.form("wizard") == Some("1") || from_tracker(ctx) }
+pub(super) fn in_wizard(ctx: &Ctx) -> bool { ctx.params.form("wizard") == Some("1") || from_tracker(ctx) || from_bot(ctx).is_some() }
+
+/// D-ADD-ASSETS: a bot's Add assets sheet drew the card (its route), or its write posted from there (`wizard=bot:<id>`).
+pub(crate) fn from_bot(ctx: &Ctx) -> Option<i64> {
+    ctx.params.form("wizard").and_then(|w| w.strip_prefix("bot:"))
+        .or_else(|| ctx.params.route_path.strip_prefix("/bots/").and_then(|rest| rest.strip_suffix("/ingredients/new")))
+        .and_then(|id| id.parse().ok())
+}
 
 /// D-TRACKER-MARKET-DATA-PICK: the tracker's sheet drew the card, or its write posted from there.
 pub(super) fn from_tracker(ctx: &Ctx) -> bool { ctx.params.form("wizard") == Some("tracker") || ctx.params.route_path.starts_with("/tracker") }
 
 /// The write that connected market data from the Index view goes on to it, inside the sheet; from the tracker, to the tracker.
 pub(super) fn to_index_view(ctx: &Ctx) -> Response {
-    stream(turbo::redirect(&ctx.path(if from_tracker(ctx) { "/tracker" } else { crate::web::wizard::INDEX_VIEW })))
+    let to = match from_bot(ctx) { Some(id) => crate::web::bot::ingredients::index_view(id), None if from_tracker(ctx) => "/tracker".into(), None => crate::web::wizard::INDEX_VIEW.into() };
+    stream(turbo::redirect(&ctx.path(&to)))
 }
 
 /// D-CG-DISCONNECT-KEEPS-PLATFORM: the provider and the key, not a claimed platform's `market_data_url`/`_token`

@@ -339,6 +339,20 @@ struct Edit<'a> { v: &'a Ctx, csrf: &'a str, search_url: String, bot_url: String
 pub(crate) struct AssetPage { pub(crate) frame_id: String, pub(crate) field_name: String, pub(crate) items: Vec<Item>, pub(crate) next: Option<(String, String)> }
 
 /// GET /bots/:id/asset_search/edit.
+/// The search scope of a basket's Add: its venue and quote, its named members left out.
+pub(crate) fn scope(bot: &super::Bot) -> Basket {
+    let mut members: Vec<i64> = match bot.settings.get("allocations").and_then(serde_json::Value::as_object) {
+        Some(weights) if !weights.is_empty() => weights.keys().map(|key| to_i(key)).collect(),
+        _ => vec![],
+    };
+    if members.is_empty() {
+        members = bot.settings.get("base_asset_ids").and_then(serde_json::Value::as_array).map_or_else(Vec::new, |ids| {
+            ids.iter().map(|id| id.as_i64().unwrap_or_else(|| id.as_str().map_or(0, to_i))).collect()
+        });
+    }
+    Basket { exchange_id: Some(bot.exchange.id), quote_asset_id: bot.setting("quote_asset_id").and_then(serde_json::Value::as_i64), base_asset_ids: members }
+}
+
 pub async fn edit(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path(segment): Path<String>) -> Result<Response, WebError> {
     let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
     let (inner, view, owner) = (app.clone(), ctx.clone(), user.clone());
@@ -350,16 +364,7 @@ pub async fn edit(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path(s
         let params = &view.params;
         let asset_field = params.query("asset_field");
         let side = if asset_field == Some("quote_asset_id") { Side::Quote } else { Side::Base };
-        let mut members: Vec<i64> = match bot.settings.get("allocations").and_then(serde_json::Value::as_object) {
-            Some(weights) if !weights.is_empty() => weights.keys().map(|key| to_i(key)).collect(),
-            _ => vec![],
-        };
-        if members.is_empty() {
-            members = bot.settings.get("base_asset_ids").and_then(serde_json::Value::as_array).map_or_else(Vec::new, |ids| {
-                ids.iter().map(|id| id.as_i64().unwrap_or_else(|| id.as_str().map_or(0, to_i))).collect()
-            });
-        }
-        let basket = Basket { exchange_id: Some(bot.exchange.id), quote_asset_id: bot.setting("quote_asset_id").and_then(serde_json::Value::as_i64), base_asset_ids: members };
+        let basket = scope(&bot);
         let offset = params.query("offset").map_or(0, to_i);
         let all = filtered_rows(&tx, &basket, side, params.query("query"))?;
         let next_offset = offset.saturating_add(PAGE_SIZE as i64);

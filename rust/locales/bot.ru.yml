@@ -25,6 +25,7 @@ ru:
             assets_stay: "Активы, купленные на других биржах, остаются там же."
         dca_multi_asset:
             add_asset: "Добавить актив"
+            add_assets: "Добавить активы"
             add_index: "Добавить индекс"
             index_settings: "%{index}: настройки"
             composition: "Состав"

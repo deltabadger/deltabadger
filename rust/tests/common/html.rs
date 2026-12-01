@@ -157,9 +157,23 @@ pub fn flash_toasts_as_rust(v2: &str) -> String {
 pub fn normalize(body: &str) -> Vec<String> {
     let body = sync_status_as_v2(body);
     let body = login_icon_as_v2(&body);
+    let body = add_assets_as_v2(&body);
     let mut lines = Vec::new();
     walk(Html::parse_document(&body).tree.root(), 0, &mut lines);
     lines
+}
+
+/// Named divergence D-ADD-ASSETS (Jan, 12-01): a basket's "Add assets +" (one sheet for assets and indexes) stands where 2.x
+/// had "+ Add asset", so the link is taken out of both pages; an asset row's lead (its smaller pill beside its logo, the
+/// width an index row's stack takes) is drawn as 2.x's pill. And 2.x's `_index_sliders` wrote its hidden rows' style
+/// escaped (`style=&quot;display: none;&quot;`, an attribute no browser reads); this build writes it as meant.
+#[allow(dead_code)]
+pub fn add_assets_as_v2(body: &str) -> String {
+    let add = regex::Regex::new(r#"<a class="sbutton sbutton--link asset-allocation__add"[^>]*>[^<]*</a>"#).unwrap();
+    let lead = regex::Regex::new(r#"<div class="asset-allocation__lead">\s*<div class="([^"]*) ticker--small"([^>]*)>([^<]*)</div>\s*(?:<img [^>]*>|<span class="asset-logo"[^>]*></span>)?\s*</div>"#).unwrap();
+    let body = add.replace_all(body, "");
+    let body = lead.replace_all(&body, r#"<div class="$1"$2>$3</div>"#);
+    body.replace("style=&quot;display: none;&quot;", r#"style="display: none;""#)
 }
 
 /// Named divergence D-SYNC-STATUS-STREAM (Jan, 11-29): every signed-in page follows the import toast's stream

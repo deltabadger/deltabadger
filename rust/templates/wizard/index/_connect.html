@@ -1,0 +1,17 @@
+{#- No market data: the connect card (`widget`), the providers (an admin) or who to ask. -#}
+{%- if configured %}
+  {#- The list is in the frame above. #}
+{%- else if let Some(widget) = widget %}
+  <div class="bot-creation-layout bot-creation-layout--api index-view__connect">
+    <div class="vt-step-body">
+      {{ widget|safe }}
+    </div>
+  </div>
+{%- else if admin %}
+  <div class="index-view__providers">
+    <p class="index-view__intro">{{ v.t("bot.setup.market_data.intro")|safe }}</p>
+    {{ providers|safe }}
+  </div>
+{%- else %}
+  <p class="sheet__empty">{{ v.t("setup.coingecko_admin_only")|safe }}</p>
+{%- endif %}

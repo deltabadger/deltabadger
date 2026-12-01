@@ -137,8 +137,11 @@ const ASSETS_NEW: &str = "/bots/dca_single_assets/pick_buyable_asset/new";
 struct KindSwitch { label: String, options: [(String, String, bool); 2] }
 
 /// The Asset / Index switch in the Assets step's search row (D-INDEX-IN-ASSETS): two links to the step, the shown one current.
-pub fn kind_switch(ctx: &Ctx, index: bool) -> Result<String, WebError> {
-    let option = |kind: &str, on: bool| (ctx.t(&format!("bot.setup.kind.{kind}")), ctx.path(&format!("{ASSETS_NEW}?kind={kind}")), on);
+pub fn kind_switch(ctx: &Ctx, index: bool) -> Result<String, WebError> { kind_switch_to(ctx, index, ASSETS_NEW) }
+
+/// The switch over `url`'s two views (`?kind=asset`, `?kind=index`): the wizard's Assets step, or a bot's Add assets sheet.
+pub fn kind_switch_to(ctx: &Ctx, index: bool, url: &str) -> Result<String, WebError> {
+    let option = |kind: &str, on: bool| (ctx.t(&format!("bot.setup.kind.{kind}")), ctx.path(&format!("{url}?kind={kind}")), on);
     Ok(KindSwitch { label: ctx.t("bot.setup.progress_steps.assets"), options: [option("asset", !index), option("index", index)] }.render()?)
 }
 

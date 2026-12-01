@@ -24,6 +24,7 @@ bg:
             assets_stay: "Активите, купени на други борси, остават там, където са."
         dca_multi_asset:
             add_asset: "Добавяне на актив"
+            add_assets: "Добавяне на активи"
             add_index: "Добавяне на индекс"
             index_settings: "%{index}: настройки"
             composition: "Състав"

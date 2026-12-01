@@ -74,3 +74,26 @@
     .asset-allocation__remove,
     .asset-allocation__add
         display: none
+
+// D-ADD-ASSETS: a row's lead, as the wizard's selection draws it: an asset's pill and logo, or an index's first four pills
+// in a pill's width and "+N" in the logo's room. One width for both, so every slider starts at the same x.
+.asset-allocation__lead
+    display: flex
+    flex: none
+    align-items: center
+    gap: 1rem
+    width: 14.5rem
+    text-decoration: none
+    > .ticker
+        flex: none
+    &--index
+        gap: 0.5rem
+        .ticker-group
+            width: 11rem
+            .ticker
+                width: auto
+                max-width: 9rem
+.asset-allocation__more
+    font-size: 1.5rem
+    color: var(--stone)
+    white-space: nowrap

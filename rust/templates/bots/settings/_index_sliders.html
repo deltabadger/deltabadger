@@ -53,14 +53,16 @@
       </div>
     </div>
 
-{% if !coins.is_empty() %}{% if labelled %}
+{% if !coins.is_empty() %}{% if pie %}{% if labelled %}
       <button type="button" class="sbutton sbutton--link" data-action="index-allocation#toggle">{{ v.t("bot.dca_multi_asset.toggle_view") }}</button>{% endif %}
       <div class="index-pie" data-index-allocation-target="pie" data-action="click->index-allocation#toggle">
         <svg data-index-allocation-target="pieSvg" style="width: 100%; display: block; margin: -4rem auto -2rem;"></svg>
       </div>
-      <div class="index-assets" data-index-allocation-target="assets list" data-action="click->index-allocation#toggle" data-total-available="{{ coins.len() }}">
+      <div class="index-assets" data-index-allocation-target="assets list" data-action="click->index-allocation#toggle" data-total-available="{{ coins.len() }}">{% else %}
+      {#- An index's sheet on a basket's page: the members as a list only. #}
+      <div class="index-assets" data-index-allocation-target="assets" data-total-available="{{ coins.len() }}">{% endif %}
 {% for coin in coins %}
-          <div class="index-asset" data-color="{{ coin.color }}" data-market-cap="{{ coin.market_cap }}" data-asset-id="{{ coin.asset_id }}" data-index="{{ loop.index0 }}" {% if !coin.visible %}style=&quot;display: none;&quot;{% endif %}>
+          <div class="index-asset" data-color="{{ coin.color }}" data-market-cap="{{ coin.market_cap }}" data-asset-id="{{ coin.asset_id }}" data-index="{{ loop.index0 }}" {% if !coin.visible %}style="display: none;"{% endif %}>
             <div class="index-asset__row">
               <div class="ticker" style="background-color: {{ coin.color }}" data-ticker-symbol="{{ coin.symbol }}" data-ticker-asset-id="{{ coin.asset_id }}">{{ coin.symbol }}</div>
               <div class="slider">
@@ -75,7 +77,7 @@
           </div>
 {% endfor %}
       </div>
-      <p class="index-preview__note" data-index-allocation-target="note" {% if coins.len() as i64 >= num_coins %}style=&quot;display: none;&quot;{% endif %}>
+      <p class="index-preview__note" data-index-allocation-target="note" {% if coins.len() as i64 >= num_coins %}style="display: none;"{% endif %}>
         {{ fewer_note }}
       </p>
 {% endif %}

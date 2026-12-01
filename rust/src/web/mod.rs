@@ -889,6 +889,8 @@ fn routes(app: App) -> Router {
         .route("/bots/{id}/bot_signals/{rule}", only(patch(bot::signal_write::update_rule).delete(bot::signal_write::destroy_rule)))
         .route("/bots/{id}/signal_resolution", only(post(bot::signal_write::resolve)))
         .route("/bots/{id}/asset_search/edit", only(get(bot::search::edit)))
+        .route("/bots/{id}/ingredients/new", only(get(bot::ingredients::new)))
+        .route("/bots/{id}/ingredients", only(post(bot::ingredients::create)))
         .route("/broadcasts/metrics_update", only(post(broadcasts::metrics_update)))
         .route("/broadcasts/pnl_update", only(post(broadcasts::pnl_update)))
         .route("/broadcasts/global_pnl_update", only(post(broadcasts::global_pnl_update)))

@@ -24,6 +24,7 @@ sk:
             assets_stay: "Aktíva nakúpené na iných burzách zostávajú tam, kde sú."
         dca_multi_asset:
             add_asset: "Pridať aktívum"
+            add_assets: "Pridať aktíva"
             add_index: "Pridať index"
             index_settings: "%{index}: nastavenia"
             composition: "Zloženie"

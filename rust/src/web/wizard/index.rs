@@ -196,14 +196,12 @@ pub(crate) fn row_offered(c: &Connection, id: i64, f: &Followable) -> Result<boo
 /// indices naming no venue always, a category when it names the venue's type; nothing on a venue `refusal` refuses.
 /// PLAN index-as-ingredient slice 6: the indexes the selection holds are left out (D-INDEX-JOINS-BASKET: each is held once).
 /// D-INDEX-SYNC-FIRST: only the rows the provider configured now ranked (none before its catalogue is `ready`).
-fn offered(c: &Connection, app: &App, config: Option<&Value>) -> Result<Vec<IndexTile>, WebError> { Ok(offer(c, app, config)?.0) }
+fn offered(c: &Connection, app: &App, config: Option<&Value>) -> Result<Vec<IndexTile>, WebError> { Ok(offer(c, app, "en", config)?.0) }
 
 /// `offered`, and whether the venue offers any index before the held ones are left out (the empty list's line).
-fn offer(c: &Connection, app: &App, config: Option<&Value>) -> Result<(Vec<IndexTile>, bool), WebError> {
-    if !crate::jobs::categories::ready(c).map_err(engine)? { return Ok((vec![], false)) }
-    let attested = attested(c)?;
+fn offer(c: &Connection, app: &App, locale: &str, config: Option<&Value>) -> Result<(Vec<IndexTile>, bool), WebError> {
     let held = super::grouped::held_external_ids(c, app, config)?;
-    let mut all: Vec<IndexTile> = tiles(c, app, None)?.into_iter().filter(|tile| attested.contains(&tile.row_id)).collect();
+    let mut all = listable(c, locale, tiles(c, app, None)?)?;
     if let Some(venue) = super::keys::venue(c, super::assets::venue_in_force(c, config)?)? {
         if refusal(c, app, &venue.class)?.is_some() { return Ok((vec![], false)) }
         all.retain(|tile| tile.top || tile.venues.is_empty() || tile.venues.contains(&venue.class));
@@ -213,6 +211,19 @@ fn offer(c: &Connection, app: &App, config: Option<&Value>) -> Result<(Vec<Index
 }
 
 fn engine(e: crate::engine::EngineError) -> WebError { WebError::Config(format!("{e:?}")) }
+
+/// D-INDEX-SYNC-FIRST: of `tiles`, the ones an Index view may list: none before the provider's catalogue is `ready`, then
+/// the rows it ranked; Top Coins (whose ranking writes no description) described by the engine's rule in `locale`.
+pub(crate) fn listable(c: &Connection, locale: &str, tiles: Vec<IndexTile>) -> Result<Vec<IndexTile>, WebError> {
+    if !crate::jobs::categories::ready(c).map_err(engine)? { return Ok(vec![]) }
+    let attested = attested(c)?;
+    let mut tiles: Vec<IndexTile> = tiles.into_iter().filter(|tile| attested.contains(&tile.row_id)).collect();
+    for tile in tiles.iter_mut().filter(|tile| tile.top && tile.description.is_empty()) {
+        tile.description = i18n::text(locale, "bot.setup.top_coins_description", &[]);
+        tile.summary = tile.description.clone();
+    }
+    Ok(tiles)
+}
 
 /// The `indices` rows ranked by the provider configured now, under its fingerprint (engine::index::ranked_row's rule).
 fn attested(c: &Connection) -> Result<std::collections::HashSet<i64>, WebError> {
@@ -226,13 +237,13 @@ fn attested(c: &Connection) -> Result<std::collections::HashSet<i64>, WebError> 
 /// bar (jobs::progress), or the line saying the sync stopped and when it tries again. The view polls itself meanwhile.
 pub(crate) struct Syncing { pub(crate) mark: String, pub(crate) bar: Option<(String, String)>, pub(crate) line: String, pub(crate) stopped: bool, pub(crate) url: String }
 
-fn syncing(c: &Connection, app: &App, ctx: &Ctx) -> Result<Option<Syncing>, WebError> {
+fn syncing(c: &Connection, app: &App, ctx: &Ctx, view: &str) -> Result<Option<Syncing>, WebError> {
     use crate::jobs::{progress, reference, setup_sync};
     if crate::jobs::categories::ready(c).map_err(engine)? { return Ok(None) }
     let deltabadger = crate::web::bots::market_data(c, app)?.0;
     let mark = if deltabadger { format!("{}<span>deltabadger</span>", include_str!("../../../templates/svg/_40x30_logo.html")) }
                else { include_str!("../../../templates/svg/_coingecko_wordmark.html").to_string() };
-    let url = ctx.path(INDEX_VIEW);
+    let url = ctx.path(view);
     let at = |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     if let Some(p) = progress::snapshot() {
         // The bar's controller runs linearly from start to end: start is where `fraction` of the run lies behind now.
@@ -270,10 +281,14 @@ struct AssetsView<'a> { v: &'a Ctx, switch: String, error: Option<String>, confi
     /// The selection (wizard/_chosen.html): its assets, its indexes, the × and Next.
     chosen: Vec<super::Chip>, held: Vec<super::grouped::Held>, remove_url: String, remove_title: String, next_url: String, next_label: String }
 
-/// D-INDEX-IN-ASSETS: the Assets step's Index view, as the sheet: the Asset / Index switch, then the index list (market data
-/// configured), Settings' market-data widget (an admin), or who to ask. The track is the DCA one until an index is chosen.
-pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>, error: Option<String>) -> Result<String, WebError> {
-    let csrf = ctx.csrf_token();
+/// What an Index view draws besides its list, wherever it is (the wizard's Assets step, a bot's Add assets sheet), `view`
+/// being its own URL (`?kind=index`): with no market data the connect card of the `provider` asked (an admin), else the
+/// providers' tiles; while the provider's catalogue syncs, that (polling `view`); on CoinGecko, for an admin, the way to the
+/// Deltabadger API's card (stock indexes). `configured`: the list is drawn (market data, and no card in its place).
+pub(crate) struct Pane { pub(crate) configured: bool, pub(crate) admin: bool, pub(crate) widget: Option<String>, pub(crate) providers: String,
+                         pub(crate) syncing: Option<Syncing>, pub(crate) stocks_url: Option<String>, pub(crate) resync_url: String }
+
+pub(crate) fn pane(c: &Connection, app: &App, ctx: &Ctx, csrf: &str, view: &str) -> Result<Pane, WebError> {
     let admin = ctx.user().is_some_and(|user| user.admin);
     let configured = configured(c, app)?;
     let deltabadger = crate::web::bots::market_data(c, app)?.0;
@@ -282,20 +297,23 @@ pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>,
     let provider = ctx.params.query("provider").filter(|p| matches!(*p, "coingecko" | "deltabadger"));
     let upgrade = configured && !deltabadger && admin;
     let widget = match provider {
-        Some(provider) if admin && (!configured || (upgrade && provider == "deltabadger")) => Some(crate::web::settings::keys::market_data(c, app, ctx, &csrf, false, None, Some(provider))?),
+        Some(provider) if admin && (!configured || (upgrade && provider == "deltabadger")) => Some(crate::web::settings::keys::market_data(c, app, ctx, csrf, false, None, Some(provider))?),
         _ => None,
     };
     // The card stands in for the list, as it does before any provider is configured.
     let configured = configured && widget.is_none();
-    let stocks_url = upgrade.then(|| ctx.path(&format!("{INDEX_VIEW}&provider=deltabadger")));
-    let providers = crate::web::settings::sections::market_data_providers(ctx, "modal_content", |key| ctx.path(&format!("{INDEX_VIEW}&provider={key}")));
-    let syncing = if configured { syncing(c, app, ctx)? } else { None };
-    let (mut tiles, any) = if configured && syncing.is_none() { offer(c, app, config)? } else { (vec![], false) };
-    // Top Coins' row carries no description of its own (the ranking writes none): the engine's rule, in the user's language.
-    for tile in tiles.iter_mut().filter(|tile| tile.top && tile.description.is_empty()) {
-        tile.description = i18n::text(ctx.locale, "bot.setup.top_coins_description", &[]);
-        tile.summary = tile.description.clone();
-    }
+    let stocks_url = upgrade.then(|| ctx.path(&format!("{view}&provider=deltabadger")));
+    let providers = crate::web::settings::sections::market_data_providers(ctx, "modal_content", |key| ctx.path(&format!("{view}&provider={key}")));
+    let syncing = if configured { syncing(c, app, ctx, view)? } else { None };
+    Ok(Pane { configured, admin, widget, providers, syncing, stocks_url, resync_url: ctx.path("/settings/resync_assets") })
+}
+
+/// D-INDEX-IN-ASSETS: the Assets step's Index view, as the sheet: the Asset / Index switch, then the index list (market data
+/// configured), Settings' market-data widget (an admin), or who to ask. The track is the DCA one until an index is chosen.
+pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>, error: Option<String>) -> Result<String, WebError> {
+    let csrf = ctx.csrf_token();
+    let Pane { configured, admin, widget, providers, syncing, stocks_url, resync_url } = pane(c, app, ctx, &csrf, INDEX_VIEW)?;
+    let (tiles, any) = if configured && syncing.is_none() { offer(c, app, ctx.locale, config)? } else { (vec![], false) };
     let exchange = exchange_name(c, super::assets::venue_in_force(c, config)?)?;
     let empty = match (any, exchange.as_deref()) {
         (true, Some(name)) => i18n::t(ctx.locale, "bot.setup.index_sync.all_held_on", &[("exchange", i18n::Arg::Text(name))]),
@@ -308,7 +326,7 @@ pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>,
     let chosen = chips(c, &chosen_ids(config))?;
     let held = super::grouped::held(c, ctx, config)?;
     let content = AssetsView { v: ctx, switch: super::kind_switch(ctx, true)?, error, configured, admin, widget, providers, action: ctx.path(PICK), csrf: &csrf, tiles,
-                               syncing, resync_url: ctx.path("/settings/resync_assets"), empty, stocks_url,
+                               syncing, resync_url, empty, stocks_url,
                                chosen, held, remove_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/remove"), remove_title: ctx.t("bot.dca_multi_asset.remove_asset"),
                                next_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/advance"), next_label: ctx.t("button.next") }.render()?;
     let venue = super::assets::venue_in_force(c, config)?;

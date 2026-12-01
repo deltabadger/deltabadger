@@ -25,6 +25,7 @@ fr:
             assets_stay: "Les actifs achetés sur d'autres plateformes restent où ils sont."
         dca_multi_asset:
             add_asset: "Ajouter un actif"
+            add_assets: "Ajouter des actifs"
             add_index: "Ajouter un indice"
             index_settings: "%{index} : réglages"
             composition: "Composition"
