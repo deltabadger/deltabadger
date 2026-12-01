@@ -161,6 +161,40 @@ pub fn threshold(settings: &Value) -> Result<BigDec, EngineError> {
     }
 }
 
+/// D-REBALANCE-ON-START: a start, or a settings write that turns the rule on or moves its threshold while on, asks the
+/// engine for one evaluation at its next pass (run::run_rebalance_requests) instead of at the next four-hourly fire.
+/// `{"n", "until"}`: `n` tells a request written meanwhile apart (it survives the clear); `until` (µs) is the fire that
+/// evaluates the bot anyway, after which the request is dropped.
+pub const CHECK_KEY: &str = "rust_rebalance_check";
+
+/// The rule as the fire reads it (`rebalance_enabled IN (1, 'true')` on a basket or index bot): Some(threshold) while on,
+/// the threshold None when it cannot be read.
+pub fn rule(c: &rusqlite::Connection, bot_id: i64) -> Result<Option<Option<BigDec>>, EngineError> {
+    use rusqlite::OptionalExtension;
+    let row: Option<(bool, String)> = c.query_row("SELECT coalesce(type IN ('Bots::DcaIndex', 'Bots::DcaMultiAsset') AND json_extract(settings, '$.rebalance_enabled') IN (1, 'true'), 0), settings \
+                                                   FROM bots WHERE id = ?1", [bot_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let Some((true, settings)) = row else { return Ok(None) };
+    Ok(Some(serde_json::from_str::<Value>(&settings).ok().and_then(|s| threshold(&s).ok())))
+}
+
+/// Asks for one evaluation of bot `bot_id`, in the caller's transaction, when its rule is on.
+pub fn request_check(c: &rusqlite::Connection, bot_id: i64, now: chrono::DateTime<chrono::Utc>) -> Result<(), EngineError> {
+    if rule(c, bot_id)?.is_none() { return Ok(()); }
+    let until = super::run::REBALANCE_SCHEDULE.next_fire(now).timestamp_micros();
+    c.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{CHECK_KEY}', \
+                        json_object('n', coalesce(json_extract(transient_data, '$.{CHECK_KEY}.n'), 0) + 1, 'until', ?2)) \
+                        WHERE id = ?1 AND json_type(transient_data) = 'object'"), rusqlite::params![bot_id, until])?;
+    Ok(())
+}
+
+/// After a settings write: a request when the rule is on and was off, or its threshold moved (`before` is `rule` read
+/// before the write).
+pub fn request_if_moved(c: &rusqlite::Connection, bot_id: i64, before: Option<Option<BigDec>>, now: chrono::DateTime<chrono::Utc>) -> Result<(), EngineError> {
+    let after = rule(c, bot_id)?;
+    if after.is_some() && after != before { request_check(c, bot_id, now)?; }
+    Ok(())
+}
+
 /// Bot::Rebalanceable#rebalance_due?: on, no swap pending, buying, not `blocked` (a liquidation or redeploy in flight),
 /// and the drift strictly above the threshold.
 pub fn due(settings: &Value, transient: &Value, blocked: bool, drift: Option<&BigDec>) -> Result<bool, EngineError> {
@@ -492,6 +526,12 @@ pub fn candidate(bot: &Bot) -> bool {
 /// new is decided, and a REBALANCE one still unknown a full absence window after it was sent halts the swap as 2.x
 /// halts an unknown placement outright (the sanctioned divergence: 2.x halts at once, the engine asks the venue first).
 pub async fn run<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn Clock, cx: &TickContext<'_>) -> Result<Outcome, EngineError> {
+    run_fenced(c, venue, bot_id, clock, cx, None).await
+}
+
+/// `run`, whose orders are also fenced on the bot's run generation being `generation` (D-REBALANCE-ON-START: a start landing
+/// while a requested evaluation is sized refuses its intent; that start asks for its own evaluation).
+pub async fn run_fenced<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn Clock, cx: &TickContext<'_>, generation: Option<i64>) -> Result<Outcome, EngineError> {
     let handle = crate::venue::Handle::new(venue, cx.credential_version.clone());
     let venue = &handle;
     let bot = super::model::load_bot(c, bot_id)?;
@@ -511,7 +551,7 @@ pub async fn run<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn C
     }
     let bot = super::model::load_bot(c, bot_id)?;
     // The pass's one read of what it decides from, before its first await (the clock below).
-    let mut claim = Claim { composition: super::placement::composition_snapshot(c, &bot)?, bot, refused: None };
+    let mut claim = Claim { composition: super::placement::composition_snapshot(c, &bot)?, bot, refused: None, generation };
     let bot = &claim.bot;
     // The placement barrier: nothing is sized while a reversal's cancels are not recorded (begin refuses it anyway).
     if super::reversal::barred(bot) { return Ok(Outcome::Skipped("reversal_pending")); }
@@ -547,7 +587,9 @@ pub async fn run<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn C
 /// with what it wrote, read under that write's lock.
 pub(crate) struct Claim { pub(crate) bot: Bot, pub(crate) composition: Value,
                          /// A grouped bot's refresh refused this pass (PLAN index-as-ingredient §3.4): nothing new is sized from it.
-                         pub(crate) refused: Option<String> }
+                         pub(crate) refused: Option<String>,
+                         /// The run generation its orders are fenced on (`run_fenced`); None for the fire's own evaluations.
+                         pub(crate) generation: Option<i64> }
 
 /// Bot::Rebalancer#rebalance!.
 async fn rebalance<V: Venue + Attributed>(c: &Connection, venue: &V, mut claim: Claim, clock: &dyn Clock, cx: &TickContext<'_>) -> Result<Outcome, EngineError> {
@@ -868,7 +910,7 @@ async fn place<V: Venue + Attributed>(c: &Connection, venue: &V, claim: &Claim, 
         Ok(hold) => hold,
         Err(e) => return Ok(Outcome::Failed(e.rejection().map_or_else(|| format!("{e:?}"), crate::v2::to_sentence))),
     };
-    let begun = super::placement::begin_rebalance(c, bot, plan, &[&plan.ticker], &claim.composition, reconciled, &cx.credential_version, venue.placement_identity(), intent_state, loss, hold.as_ref(), clock);
+    let begun = super::placement::begin_rebalance(c, bot, plan, &[&plan.ticker], &claim.composition, reconciled, &cx.credential_version, venue.placement_identity(), intent_state, loss, hold.as_ref(), claim.generation, clock);
     drop(hold);
     let intent = match begun? {
         Begun::Intent(intent) => intent,

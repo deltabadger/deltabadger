@@ -149,6 +149,7 @@ fn settings_inner<T>(
     let class: Option<String> = tx.query_row("SELECT type FROM bots WHERE id=?1 AND user_id=?2 AND status<>3 AND type IN ('Bots::DcaMultiAsset','Bots::DcaIndex')", (id,owner), |r| r.get(0)).optional()?;
     let Some(class) = class else { return Ok(Outcome::Missing) };
     let kind = if class == "Bots::DcaIndex" { Kind::Index } else { Kind::Basket };
+    let rule_before = crate::engine::rebalance::rule(&tx, id)?;
     let fields = submitted.permitted(kind);
     let Some(mut draft) = Draft::load(&tx, owner, id, ctx.locale)? else { return Ok(Outcome::Missing) };
     // PLAN index-as-ingredient §6.2: an index bot's form takes no ingredient operation; refused whole, not filtered away.
@@ -355,6 +356,8 @@ fn settings_inner<T>(
     // Bots::DcaIndex#resync_index_composition: an index-definition key or the exchange changed.
     let redefined = INDEX_DEFINITION_KEYS.iter().any(|key| !super::draft::equal(draft.raw_settings.get(*key).unwrap_or(&Value::Null), final_settings.get(*key).unwrap_or(&Value::Null)));
     if draft.candidate.kind == Kind::Index && (redefined || exchange_changed) { crate::engine::index::mark_resync(&tx, id, ctx.now)?; }
+    // D-REBALANCE-ON-START: the rule turned on, or its threshold moved while on, is evaluated at the engine's next pass.
+    crate::engine::rebalance::request_if_moved(&tx, id, rule_before, ctx.now)?;
     if let Err(refusal) = eligibility::guard(&tx, &ctx.app.cipher, Some(id)) {
         let reason = refusal.reason();
         draft.errors.push(FieldError { field: "base".into(), message: i18n::text(ctx.locale, "engine.write_refused", &[("reason", i18n::Arg::Text(&reason))]) });
@@ -714,6 +717,8 @@ pub fn lifecycle_in<T>(
                 let prepared=response_builder(tx,ctx,&view)?;
                 return Ok(Step::Done(Outcome::GuardRefused(prepared.response)));
             }
+            // D-REBALANCE-ON-START: a start evaluates the rule at the engine's next pass, after the start's first buy.
+            crate::engine::rebalance::request_check(tx,id,ctx.now)?;
             if !fresh {
                 // PR #457 accepted requested_at; preserve the original status too, so a
                 // created bot with a historical stamp cannot inherit stopped-only scheduling.

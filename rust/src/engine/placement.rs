@@ -78,7 +78,7 @@ impl Intent {
         // An intent written before selling existed names no side: it was a buy. Anything else unreadable is refused.
         let side = match v.get("side") { None | Some(Value::Null) => Side::Buy, Some(x) if x == "buy" => Side::Buy, Some(x) if x == "sell" => Side::Sell, _ => return Err(bad()) };
         // An intent written before rebalancing existed names no kind: it was a REGULAR order.
-        let kind = match v.get("transaction_type") { None | Some(Value::Null) => TxKind::Regular, Some(x) => x.as_str().and_then(TxKind::parse).ok_or_else(bad)? };
+        let kind = intent_kind(v).ok_or_else(bad)?;
         let source = match v.get("source") { None | Some(Value::Null) => None, Some(Value::String(s)) => Some(s.clone()), Some(_) => return Err(bad()) };
         // D-679: an intent written before origins existed was sized as 2.x sizes it, and is read as a base quantity: its
         // volume is never re-derived. One with no wire price was never crossed (every venue before Gemini).
@@ -224,7 +224,7 @@ pub fn begin(c: &Connection, bot: &Bot, plan: &OrderPlan, clock: &dyn Clock) -> 
 
 /// Tests only: an operation context and a sale's loss verdict, driven without the sizing fence.
 pub fn begin_unfenced(c: &Connection, bot: &Bot, plan: &OrderPlan, op: Option<Op<'_>>, loss: bool, clock: &dyn Clock) -> Result<Intent, EngineError> {
-    match begin_checked(c, bot, plan, clock, None, None, None, op, loss, None)? {
+    match begin_checked(c, bot, plan, clock, None, None, None, op, loss, None, None)? {
         Begun::Intent(intent) => Ok(*intent),
         Begun::BelowMinimum(_) => Err(EngineError::Data("order below minimum after exact cap guard".into())),
         Begun::Refused(why) => Err(EngineError::Data(why)),
@@ -234,7 +234,7 @@ pub fn begin_unfenced(c: &Connection, bot: &Bot, plan: &OrderPlan, op: Option<Op
 
 /// Tests only: `begin` with the sending venue's `identity` and `hold` (an IBKR order's, `Venue::placement_hold`), unfenced.
 pub fn begin_held(c: &Connection, bot: &Bot, plan: &OrderPlan, identity: Option<Value>, hold: Option<&crate::venue::PlacementHold>, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c, bot, plan, clock, None, None, identity, None, false, hold)
+    begin_checked(c, bot, plan, clock, None, None, identity, None, false, hold, None)
 }
 
 /// `begin`, fenced: under the same write lock, the bot must still be working and its composition (exchange, quote asset and
@@ -247,7 +247,7 @@ pub fn begin_held(c: &Connection, bot: &Bot, plan: &OrderPlan, identity: Option<
 /// edit: it places an order sized before an edit landed, a divergence. The fence only ever removes such
 /// an order; what it would have bought stays owed through pending_quote_amount.
 pub fn begin_unless_changed(c: &Connection, sized_from: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c, sized_from, plan, clock, Some((tickers, composition, reconciled)), None, None, None, false, None)
+    begin_checked(c, sized_from, plan, clock, Some((tickers, composition, reconciled)), None, None, None, false, None, None)
 }
 
 /// BelowMinimum: the exact-cap guard (amount::guard_exact_cap) reduced the order below the venue minimum; the
@@ -268,7 +268,12 @@ pub enum Begun { Intent(Box<Intent>), Changed, Fenced, CredentialsChanged, Below
 /// in the intent's own transaction, after every fence (D-WASH-CLAIM-WITH-INTENT).
 /// `hold`: what the venue read for this order under its lock (`Venue::placement_hold`), checked in the intent's transaction.
 pub fn begin_with_credentials(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, loss: bool, hold: Option<&crate::venue::PlacementHold>, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c,bot,plan,clock,Some((tickers,composition,reconciled)),Some(version),identity,None,loss,hold)
+    begin_checked(c,bot,plan,clock,Some((tickers,composition,reconciled)),Some(version),identity,None,loss,hold,None)
+}
+
+/// An intent's order kind; one written before rebalancing existed names none: it was a REGULAR order. None: unreadable.
+pub fn intent_kind(v: &Value) -> Option<TxKind> {
+    match v.get("transaction_type") { None | Some(Value::Null) => Some(TxKind::Regular), Some(x) => x.as_str().and_then(TxKind::parse) }
 }
 
 /// A REBALANCE order's intent (Bot::Rebalancer#place_rebalance_order). It belongs to no DCA run: a stopped bot rebalances.
@@ -279,22 +284,27 @@ pub fn begin_with_credentials(c: &Connection, bot: &Bot, plan: &OrderPlan, ticke
 /// for a sell, mark_buy_attempted! for a buy), so a crash after the send always leaves both the intent and the phase.
 #[allow(clippy::too_many_arguments)]
 /// A sell's `loss` claims the lock and rewrites 2.x's three keys in the same transaction.
-pub fn begin_rebalance(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, state: &super::rebalance::Pending, loss: bool, hold: Option<&crate::venue::PlacementHold>, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c,bot,plan,clock,Some((tickers,composition,reconciled)),Some(version),identity,Some(Op::Rebalance(state)),loss,hold)
+pub fn begin_rebalance(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, state: &super::rebalance::Pending, loss: bool, hold: Option<&crate::venue::PlacementHold>, generation: Option<i64>, clock: &dyn Clock) -> Result<Begun, EngineError> {
+    begin_checked(c,bot,plan,clock,Some((tickers,composition,reconciled)),Some(version),identity,Some(Op::Rebalance(state)),loss,hold,generation)
 }
 /// A composition operation's intent, with the same snapshot, credential and reversal fences as rebalance.
 #[allow(clippy::too_many_arguments)]
 pub fn begin_operation(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, op: Op<'_>, loss: bool, hold: Option<&crate::venue::PlacementHold>, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c, bot, plan, clock, Some((tickers, composition, reconciled)), Some(version), identity, Some(op), loss, hold)
+    begin_checked(c, bot, plan, clock, Some((tickers, composition, reconciled)), Some(version), identity, Some(op), loss, hold, None)
 }
 #[allow(clippy::too_many_arguments)]
-fn begin_checked(c: &Connection, bot: &Bot, plan: &OrderPlan, clock: &dyn Clock, fence: Option<(&[&model::Ticker], &Value, &super::splits::Snapshot)>, version: Option<&Option<model::CredentialVersion>>, identity: Option<Value>, op: Option<Op<'_>>, loss: bool, hold: Option<&crate::venue::PlacementHold>) -> Result<Begun, EngineError> {
+fn begin_checked(c: &Connection, bot: &Bot, plan: &OrderPlan, clock: &dyn Clock, fence: Option<(&[&model::Ticker], &Value, &super::splits::Snapshot)>, version: Option<&Option<model::CredentialVersion>>, identity: Option<Value>, op: Option<Op<'_>>, loss: bool, hold: Option<&crate::venue::PlacementHold>, generation: Option<i64>) -> Result<Begun, EngineError> {
     let context_matches = matches!((plan.kind, op),
         (TxKind::Regular, None) | (TxKind::Rebalance, Some(Op::Rebalance(_))) |
         (TxKind::Liquidation, Some(Op::Liquidation { .. })) | (TxKind::Redeploy, Some(Op::Redeploy)));
     if !context_matches { return Err(EngineError::Data("order kind does not match its operation context".into())); }
     let tx = model::immediate(c)?; // check-and-set under one write lock
     let current = model::load_bot(&tx, bot.id)?;
+    // D-REBALANCE-ON-START: a requested evaluation is refused by a start (or stop) since its wait check.
+    if generation.is_some_and(|g| current.run_generation() != g) {
+        super::log(&format!("[engine] bot {}: {} order not placed: the bot was started or stopped after it was sized", bot.id, plan.ticker.ticker));
+        return Ok(Begun::Fenced);
+    }
     if plan.kind == TxKind::Rebalance && (current.transient["rebalance_pending"]["phase"] == "ambiguous"
         || current.transient["rust_rebalance_resolution"] != bot.transient["rust_rebalance_resolution"]) { return Ok(Begun::Changed); }
     if current.rust_placement().is_some() {

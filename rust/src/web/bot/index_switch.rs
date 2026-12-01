@@ -146,6 +146,7 @@ fn switch(tx: &Connection, ctx: &Ctx, owner: i64, id: i64, draft: &draft::Draft,
     // The carry the source computes (set_missed_quote_amount), capped as on any settings edit (Bot::Accountable).
     let carry = write::pending(tx, &draft.original, now)?;
     let at = codec::format_time(now);
+    let rule_before = crate::engine::rebalance::rule(tx, id)?;
     // becomes!: the row is loaded as the target over the source's initialised settings (`becomes!` shares the attributes), so
     // a default the source computed (a Smart Intervals amount off its venue minimums) is kept, not recomputed for the target.
     one(tx.execute("UPDATE bots SET type=?1, settings=?2 WHERE id=?3 AND user_id=?4 AND type=?5 AND status<>3",
@@ -175,6 +176,8 @@ fn switch(tx: &Connection, ctx: &Ctx, owner: i64, id: i64, draft: &draft::Draft,
             one(tx.execute("UPDATE bots SET transient_data=json_set(transient_data,?1,json(?2)) WHERE id=?3", (format!("$.{key}"), value.to_string(), id))?)?;
         }
     }
+    // D-REBALANCE-ON-START, as a settings save.
+    crate::engine::rebalance::request_if_moved(tx, id, rule_before, now)?;
     let switched = Bot::find(tx, owner, id, For::Page, ctx.locale)?.ok_or_else(|| super::data("switched bot disappeared".into()))?;
     // `target.save!`: the target class's validations over the switched row, as its settings save runs them; RecordInvalid
     // is Refused with the full messages, and the caller's transaction is dropped unwritten.

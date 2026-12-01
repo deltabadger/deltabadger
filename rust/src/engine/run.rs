@@ -70,6 +70,10 @@ pub struct Engine<F: VenueFactory> {
     owed_buys: std::collections::HashSet<(i64, i64)>,
     /// The composition resyncs' retry waits and once-only logs.
     resyncs: Resyncs,
+    /// D-REBALANCE-ON-START, this pass only: the bots the fire or an owed buy evaluated (a request skips them), and the
+    /// working bots `step_bot` ran, with the run generation it read (a request waits for a bot's tick to go first).
+    rebalanced: HashSet<i64>,
+    stepped: HashMap<i64, i64>,
     /// The last process's API order requests are still unswept: none is taken until they are (api_orders::sweep_orders).
     sweep_pending: bool,
 }
@@ -106,7 +110,8 @@ impl<F: VenueFactory> Engine<F> {
         Self { sweep_pending, primary, factory, cipher, lock, started: false, attempts: HashMap::new(), run_keys: HashMap::new(), retry_at: HashMap::new(), closed_until: HashMap::new(), condition_at: HashMap::new(), cache_insert_step:None, polls: HashMap::new(), reconcile_at: HashMap::new(),
                prices: PriceCache::default(), process_start: None, wake: Arc::new(Notify::new()), stop: Arc::new(AtomicBool::new(false)),
                stopped: Arc::new(tokio::sync::watch::Sender::new(false)), writers_guarded: false, stale_logged: HashMap::new(), defer_refused: HashSet::new(),
-               events: EngineEvents::default(), settle_scan_at: 0, rebalance_at: None, owed_buys: Default::default(), resyncs: Resyncs::default() }
+               events: EngineEvents::default(), settle_scan_at: 0, rebalance_at: None, owed_buys: Default::default(), resyncs: Resyncs::default(),
+               rebalanced: HashSet::new(), stepped: HashMap::new() }
     }
     /// Tests only: the start sweep failed, so the next pass retries it (api_orders::sweep_orders).
     #[doc(hidden)] pub fn inject_sweep_pending(&mut self) { self.sweep_pending = true; }
@@ -362,6 +367,8 @@ pub async fn step<F: VenueFactory>(e: &mut Engine<F>, clock: &dyn Clock) -> Resu
     }
 
     let mut wake = clock.now().timestamp_micros() + IDLE_US;
+    e.rebalanced.clear();
+    e.stepped.clear();
     run_reversals(e, clock).await?;
     run_commands(e, clock).await?;
     run_api_orders(e, clock).await?;
@@ -379,13 +386,16 @@ pub async fn step<F: VenueFactory>(e: &mut Engine<F>, clock: &dyn Clock) -> Resu
         if e.stopping() { break; }
         // Between bots too, so one slow bot never holds an API order past its window.
         run_api_orders(e, clock).await?;
-        if let Err(err) = step_bot(e, id, clock, &mut wake).await {
+        let stepped = step_bot(e, id, clock, &mut wake).await;
+        if stepped.is_err() { e.stepped.remove(&id); }
+        if let Err(err) = stepped {
             // Lease/store errors end the engine. Sqlite errors stay per bot and are retried next pass; a replay after an
             // accepted order is prevented by the early last_action_job_at write and the persisted intent.
             if matches!(err, EngineError::Lease(_) | EngineError::Store(_)) { return Err(err); }
             super::log(&format!("[engine] bot {id}: {err:?}; retrying at the next pass"));
         }
     }
+    run_rebalance_requests(e, &report.unreadable, clock).await?;
     // Every terminal sell fill this pass committed, once per bot (polling::apply_in noted it in the fill's transaction).
     for bot_id in polling::settled_sales(&e.primary)? { e.events.send(EngineEvent::SaleSettled { bot_id }); }
     // Polls queued during this pass (a placement, a recovered intent) must pull the wake in too.
@@ -695,7 +705,10 @@ async fn run_rebalances<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, 
     for (id, sell) in owed_buys(&e.primary)? {
         if e.stopping() { break; }
         if unreadable.iter().any(|(u, _)| *u == id) || !e.owed_buys.insert((id, sell)) { continue; }
-        match rebalance_bot(e, id, clock).await {
+        let request = check_marker(&e.primary, id)?;
+        let done = rebalance_bot(e, id, clock).await;
+        evaluated(e, id, request)?;
+        match done {
             Ok(outcome) => super::log(&format!("bot {id}: rebalance buy after its sell {outcome:?}")),
             Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
             Err(err) => super::log(&format!("[engine] bot {id}: rebalance buy after its sell failed: {err:?}; evaluated again at the next fire")),
@@ -710,7 +723,9 @@ async fn run_rebalances<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, 
     for id in rebalance_candidates(&e.primary)? {
         if e.stopping() { break; }
         if unreadable.iter().any(|(u, _)| *u == id) { continue; }
+        let request = check_marker(&e.primary, id)?;
         let done = rebalance_bot(e, id, clock).await;
+        evaluated(e, id, request)?;
         match done {
             Ok(outcome) => super::log(&format!("bot {id}: rebalance {outcome:?}")),
             Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
@@ -720,8 +735,87 @@ async fn run_rebalances<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, 
     Ok(())
 }
 
+/// The bot's evaluation request as stored (JSON text), if any (rebalance::CHECK_KEY).
+fn check_marker(c: &Connection, id: i64) -> Result<Option<String>, EngineError> {
+    Ok(c.query_row(&format!("SELECT json_extract(transient_data, '$.{}') FROM bots WHERE id = ?1", super::rebalance::CHECK_KEY), [id], |r| r.get(0)).optional()?.flatten())
+}
+
+/// Clears the request only if it is still `read`: one written meanwhile stays, for the next pass.
+fn clear_check(c: &Connection, id: i64, read: &str) -> Result<bool, EngineError> {
+    let key = super::rebalance::CHECK_KEY;
+    model::locked(c, |tx| Ok(tx.execute(&format!("UPDATE bots SET transient_data = json_remove(transient_data, '$.{key}') WHERE id = ?1 \
+                                                  AND json_extract(transient_data, '$.{key}') = ?2"), rusqlite::params![id, read])? == 1))
+}
+
+/// The fire or an owed buy evaluated the bot: the request read before it is answered, and none runs again this pass.
+fn evaluated<F: VenueFactory>(e: &mut Engine<F>, id: i64, request: Option<String>) -> Result<(), EngineError> {
+    e.rebalanced.insert(id);
+    if let Some(read) = request { clear_check(&e.primary, id, &read)?; }
+    Ok(())
+}
+
+/// D-REBALANCE-ON-START: each requested evaluation (rebalance::CHECK_KEY), after the ticks, as the fire runs it
+/// (`rebalance_bot`), unless the bot's own DCA order must go first. A request that waits is kept and looked at again at
+/// the next pass (at most a minute away); one past its `until` is the fire's, which evaluates the bot anyway. Any outcome
+/// ends a request: the fire is its retry.
+async fn run_rebalance_requests<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, String)], clock: &dyn Clock) -> Result<(), EngineError> {
+    use crate::enums::BotStatus::{Archived, Deleted};
+    let key = super::rebalance::CHECK_KEY;
+    let mut s = e.primary.prepare(&format!("SELECT id, json_extract(transient_data, '$.{key}'), json_extract(transient_data, '$.{key}.until') FROM bots \
+                                            WHERE json_type(transient_data, '$.{key}') IS NOT NULL ORDER BY id"))?;
+    let marked = s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+    drop(s);
+    for (id, read, until) in marked {
+        if e.stopping() { break; }
+        if e.rebalanced.contains(&id) || unreadable.iter().any(|(u, _)| *u == id) { continue; }
+        let now_us = clock.now().timestamp_micros();
+        let bot = match model::load_bot(&e.primary, id) {
+            Ok(bot) => bot,
+            Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
+            Err(err) => { super::log(&format!("[engine] bot {id}: its rebalance request is skipped: {err:?}")); continue; }
+        };
+        if until.is_none_or(|u| now_us >= u) || matches!(bot.status, Deleted | Archived) || super::rebalance::rule(&e.primary, id)?.is_none() {
+            clear_check(&e.primary, id, &read)?;
+            continue;
+        }
+        if request_waits(e, &bot, now_us)? { continue; }
+        if !clear_check(&e.primary, id, &read)? { continue; }
+        let generation = bot.run_generation();
+        match rebalance_bot_fenced(e, id, clock, Some(generation)).await {
+            Ok(outcome) => super::log(&format!("bot {id}: rebalance on request {outcome:?}")),
+            Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
+            Err(err) => super::log(&format!("[engine] bot {id}: rebalance on request failed: {err:?}; evaluated again at the next fire")),
+        }
+    }
+    Ok(())
+}
+
+/// Whether a requested evaluation waits for the bot's own DCA order (its first buy after a start goes first, and nothing is
+/// sized against holdings a buy in flight is about to change), or for any swap of its user's to settle (the fire's
+/// open-buy guard, `rebalance::account_waiting_buys`, has that scope).
+fn request_waits<F: VenueFactory>(e: &Engine<F>, bot: &model::Bot, now_us: i64) -> Result<bool, EngineError> {
+    let id = bot.id;
+    // A working bot's tick has run in this pass, under the run it has now; a continue it has not decided yet may buy.
+    if crate::enums::BOT_WORKING.contains(&bot.status)
+        && (e.stepped.get(&id) != Some(&bot.run_generation()) || bot.transient.get("rust_continue_start").is_some()) { return Ok(true); }
+    if e.retry_at.get(&id).is_some_and(|t| t.value > now_us) { return Ok(true); }
+    if bot.rust_placement().is_some_and(|v| placement::intent_kind(&v) == Some(amount::TxKind::Regular)) { return Ok(true); }
+    if bot.transient.get(super::index::RESYNC_KEY).is_some_and(|v| !v.is_null()) { return Ok(true); }
+    let open: bool = e.primary.query_row("SELECT EXISTS (SELECT 1 FROM transactions WHERE bot_id = ?1 AND transaction_type = 'REGULAR' AND status = 0 AND external_status IN (0, 1))",
+                                         [id], |r| r.get(0))?;
+    if open { return Ok(true); }
+    let mut s = e.primary.prepare("SELECT transient_data FROM bots WHERE user_id = ?1 AND status <> ?2")?;
+    let swaps = s.query_map(rusqlite::params![bot.user_id, crate::enums::BotStatus::Deleted as i64], |r| r.get::<_, Option<String>>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(swaps.iter().flatten().any(|t| serde_json::from_str::<serde_json::Value>(t).is_ok_and(|t| super::rebalance::is_pending(&t))))
+}
+
 /// One Bot::RebalanceJob, with the engine's price cache and credentials; what it placed is polled and announced.
 pub async fn rebalance_bot<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &dyn Clock) -> Result<super::rebalance::Outcome, EngineError> {
+    rebalance_bot_fenced(e, id, clock, None).await
+}
+
+/// `rebalance_bot`, its orders fenced on the run generation (rebalance::run_fenced).
+async fn rebalance_bot_fenced<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &dyn Clock, generation: Option<i64>) -> Result<super::rebalance::Outcome, EngineError> {
     let bot = model::load_bot(&e.primary, id)?;
     let (venue, producer) = e.venue_for(&bot)?;
     let start = crate::codec::format_time(clock.now());
@@ -730,7 +824,7 @@ pub async fn rebalance_bot<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &
     let stopping = move || stop.load(Ordering::SeqCst);
     let cx = TickContext { credential_version: producer.clone(), prices: &e.prices, process_start: e.process_start.ok_or_else(|| EngineError::Data("engine start time missing".into()))?,
                            stopping: &stopping, below_minimum: &|_, _| {}, claimed: &|_| {} };
-    let outcome = super::rebalance::run(&e.primary, &venue, id, clock, &cx).await;
+    let outcome = super::rebalance::run_fenced(&e.primary, &venue, id, clock, &cx, generation).await;
     e.events.send(EngineEvent::OrderUpdated { bot_id: id });
     // An order recovered for an earlier intent carries that intent's time: found by its id instead.
     let recovered = match &outcome { Ok(super::rebalance::Outcome::Placed(tx)) => Some(*tx), _ => None };
@@ -1005,6 +1099,7 @@ fn wait_index(c: &Connection, ids: &[Option<String>]) -> Result<String, EngineEr
 
 async fn step_bot<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &dyn Clock, wake: &mut i64) -> Result<(), EngineError> {
     let mut bot = model::load_bot(&e.primary, id)?;
+    e.stepped.insert(id, bot.run_generation());
     let now_us = clock.now().timestamp_micros();
     // A persisted deferral is a schedule decision: one this build cannot read (null, garbage or out of range) refuses
     // the bot and is kept, never removed, so a restart cannot turn it into an early buy.
