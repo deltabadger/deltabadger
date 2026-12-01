@@ -243,13 +243,23 @@ pub(crate) struct Syncing { pub(crate) mark: String, pub(crate) bar: Option<(Str
 
 fn syncing(c: &Connection, app: &App, ctx: &Ctx, view: &str) -> Result<Option<Syncing>, WebError> {
     use crate::jobs::{progress, reference, setup_sync};
-    if crate::jobs::categories::ready(c).map_err(engine)? { return Ok(None) }
+    let status = crate::app_config::get(c, &app.cipher, "setup_sync_status").map_err(WebError::Config)?;
+    let listed = app.job_wakers().map(|w| w.listing()).unwrap_or_default();
+    let busy = listed.iter().any(|l| [setup_sync::NAME, reference::TICKERS, reference::ASSETS, reference::INDICES].contains(&l.name) && (l.running || l.woken));
+    // A request just made (the save that connected the provider), before the runner lists its wake.
+    let asked: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM app_configs WHERE key = ?1 AND updated_at >= ?2)",
+        rusqlite::params![setup_sync::REQUEST, crate::codec::format_time(ctx.now - chrono::Duration::minutes(2))], |r| r.get(0))?;
+    let snapshot = progress::snapshot();
+    // In step with the "syncing" toast (shown while in_progress, removed when the run ends): a resync of a ready catalogue
+    // keeps the view syncing until the toast goes, while a run is live (a status a timed-out run left never hides the list).
+    let resyncing = status.as_deref() == Some("in_progress") && (snapshot.is_some() || busy || asked);
+    if !resyncing && crate::jobs::categories::ready(c).map_err(engine)? { return Ok(None) }
     let deltabadger = crate::web::bots::market_data(c, app)?.0;
     let mark = if deltabadger { format!("{}<span>deltabadger</span>", include_str!("../../../templates/svg/_40x30_logo.html")) }
                else { include_str!("../../../templates/svg/_coingecko_wordmark.html").to_string() };
     let url = ctx.path(view);
     let at = |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    if let Some(p) = progress::snapshot() {
+    if let Some(p) = snapshot {
         // The bar's controller runs linearly from start to end: start is where `fraction` of the run lies behind now.
         let done = if p.fraction > 0.0 { p.remaining * p.fraction / (1.0 - p.fraction) } else { 0.0 };
         let (start, end) = (ctx.now - chrono::Duration::milliseconds((done * 1000.0) as i64), ctx.now + chrono::Duration::milliseconds((p.remaining * 1000.0) as i64));
@@ -258,12 +268,7 @@ fn syncing(c: &Connection, app: &App, ctx: &Ctx, view: &str) -> Result<Option<Sy
                    else { i18n::t(ctx.locale, "bot.setup.index_sync.minutes_left", &[("minutes", i18n::Arg::Text(&((p.remaining / 60.0).ceil() as i64).to_string()))]) };
         return Ok(Some(Syncing { mark, bar: Some((at(start), at(end))), line, stopped: false, url }));
     }
-    let listed = app.job_wakers().map(|w| w.listing()).unwrap_or_default();
-    let busy = listed.iter().any(|l| [setup_sync::NAME, reference::TICKERS, reference::ASSETS, reference::INDICES].contains(&l.name) && (l.running || l.woken));
-    let pending = matches!(crate::app_config::get(c, &app.cipher, "setup_sync_status").map_err(WebError::Config)?.as_deref(), Some("pending" | "in_progress"));
-    // A request just made (the save that connected the provider), before the runner lists its wake.
-    let asked: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM app_configs WHERE key = ?1 AND updated_at >= ?2)",
-        rusqlite::params![setup_sync::REQUEST, crate::codec::format_time(ctx.now - chrono::Duration::minutes(2))], |r| r.get(0))?;
+    let pending = matches!(status.as_deref(), Some("pending" | "in_progress"));
     if busy || pending || asked { return Ok(Some(Syncing { mark, bar: None, line: ctx.t("bot.setup.index_sync.syncing"), stopped: false, url })) }
     let next = listed.iter().find(|l| l.name == reference::INDICES && l.scope.is_none()).and_then(|l| l.retry_at.or(l.scheduled));
     let zone = ctx.user().map_or("UTC", |user| user.time_zone.as_str());

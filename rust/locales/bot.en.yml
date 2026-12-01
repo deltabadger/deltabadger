@@ -66,8 +66,6 @@ en:
                 intro: "Some orders (%{skipped_count}) were below the %{exchange_name} minimum order size. Here's how the bot handles it:"
         index_switch:
             follow_index: "Follow index"
-            split: "Split into single assets"
-            split_confirm: "The bot will hold this index's assets as single assets at today's allocation and stop following the index, so they no longer change with it. This can't be undone."
             change_index: "Change the index"
             converting: "Converting…"
             none: "No index has enough assets on %{exchange} for %{quote}."

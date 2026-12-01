@@ -1095,9 +1095,10 @@ async fn a_lone_grouped_row_renders_the_index_view_under_the_basket_root() {
     let page = u.b.get(&u.app, &format!("/bots/{id}")).await;
     assert_eq!(page.status, 200, "{}", page.body);
     for want in ["data-controller=\"index-allocation\"", "name=\"bots_dca_multi_asset[num_coins]\"", "name=\"bots_dca_multi_asset[num_coins_rendered]\"",
-                 "name=\"bots_dca_multi_asset[allocation_flattening]\"", "ND3", "class=\"reverse-toggle\"", "/custom_allocation", "/index/new"] {
+                 "name=\"bots_dca_multi_asset[allocation_flattening]\"", "ND3", "class=\"reverse-toggle\"", "/index/new"] {
         assert!(page.body.contains(want), "{want}");
     }
+    assert!(!page.body.contains("/custom_allocation"), "no Split into single assets");
     assert!(!page.body.contains("bots_dca_index[") && !page.body.contains("bots_dca_multi_asset[allocations]"), "the index view, not a basket's sliders");
     seed::insert_bot(&u.o.primary, &u.s, &BotSpec::weekly(60.0, "2026-09-01 14:00:00")); // two bots: the list is shown
     let list = u.b.get(&u.app, "/bots").await;

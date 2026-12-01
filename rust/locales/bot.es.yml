@@ -67,8 +67,6 @@ es:
                 intro: "Algunas órdenes (%{skipped_count}) estaban por debajo del tamaño mínimo de orden de %{exchange_name}. Así es como el bot lo maneja:"
         index_switch:
             follow_index: "Seguir un índice"
-            split: "Dividir en activos individuales"
-            split_confirm: "El bot mantendrá los activos de este índice como activos individuales con la asignación de hoy y dejará de seguir el índice, así que ya no cambiarán con él. Esto no se puede deshacer."
             change_index: "Cambiar el índice"
             converting: "Convirtiendo…"
             none: "Ningún índice tiene suficientes activos en %{exchange} para %{quote}."

@@ -1,5 +1,5 @@
-{#- An index's dialog on a basket's page: its title, the sliders and the members as a list, then Split into single assets
-    (confirmed first). Removing it is the row's ×; another index is added from Add assets. -#}
+{#- An index's dialog on a basket's page: its title and description, the sliders and the members as a list. Removing it
+    is the row's ×; assets and other indexes are added from Add assets. -#}
 <div data-controller="index-allocation">
   <div class="modal__header">
     <h1 class="modal__title">{{ name }}{% if let Some(retired) = retired %} <span class="text-danger">{{ retired }}</span>{% endif %}</h1>
@@ -13,11 +13,4 @@
   <form class="main-rule main-rule--index" data-turbo-stream="true" data-controller="form--submit" action="{{ path }}" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" /><input type="hidden" name="authenticity_token" value="{{ csrf }}" />
 {% include "bots/settings/_index_sliders.html" %}
   </form>
-  <div class="modal__footer">
-{%- if ops_locked %}
-    <button class="rbutton rbutton--secondary" type="button" disabled>{{ v.t("bot.index_switch.split") }}</button>
-{%- else %}
-    <a class="rbutton rbutton--secondary" data-turbo-frame="modal_content" href="{{ path }}/edit?split=1">{{ v.t("bot.index_switch.split") }}</a>
-{%- endif %}
-  </div>
 </div>

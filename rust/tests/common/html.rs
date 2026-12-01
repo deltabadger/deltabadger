@@ -173,15 +173,12 @@ pub fn add_assets_as_v2(body: &str) -> String {
     let lead = regex::Regex::new(r#"<div class="asset-allocation__lead">\s*<div class="([^"]*) ticker--small"([^>]*)>([^<]*)</div>\s*(?:<img [^>]*>|<span class="asset-logo"[^>]*></span>)?\s*</div>"#).unwrap();
     let body = add.replace_all(body, "");
     let body = lead.replace_all(&body, r#"<div class="$1"$2>$3</div>"#);
-    // The bot menu (D-INDEX-MENU): no Follow index (an index is added from "Add assets +"), and an index bot's Custom
-    // allocation is "Split into single assets", confirmed in a dialog; 2.x posts it straight from the menu. Both menus'
-    // index items are taken out on both sides.
+    // The bot menu (D-INDEX-MENU): no Follow index (an index is added from "Add assets +") and no Custom allocation (an
+    // index leaves by the row's ×); 2.x's are taken out of its menu.
     let picker = regex::Regex::new(r#"<a class="dropdown__item" data-turbo-frame="modal" href="[^"]*/index/new">[^<]*</a>"#).unwrap();
     let posted = regex::Regex::new(r#"(?s)<div data-controller="converting"[^>]*>.*?/custom_allocation">.*?</form>\s*</div>"#).unwrap();
-    let split = regex::Regex::new(r#"<a class="dropdown__item" data-turbo-frame="modal" href="[^"]*/custom_allocation/edit">[^<]*</a>"#).unwrap();
     let body = picker.replace_all(&body, "");
     let body = posted.replace_all(&body, "");
-    let body = split.replace_all(&body, "");
     let body = picker_as_offer(&body);
     // An index's members are a list only (D-INDEX-MENU): 2.x's "Chart or list" toggle, its pie and the values that remembered
     // the choice are taken out of its page.

@@ -1,7 +1,7 @@
 //! PLAN index-as-ingredient slice 5: the index sheet of a grouped basket and its routes. A refusal answers inside the sheet
 //! (422, `update modal_content`), a saved slider redraws the dialog with the page, an operation that changes the content
 //! (Change the index, Split into single assets) visits the bot. The dialog is the modal's width; the picker is a sheet.
-use super::{action_params::ActionParams, action_view, index_switch::{self, Switched}, page, settings, write::{self, Outcome}, Bot, For};
+use super::{action_params::ActionParams, action_view, page, settings, write::{self, Outcome}, Bot, For};
 use crate::web::{auth, layout::{self, Ctx, Page}, shell::{self, Shell}, turbo, App, WebError};
 use axum::{extract::{Extension, Path, State}, http::StatusCode, response::{IntoResponse, Response}};
 use rusqlite::{Connection, OptionalExtension};
@@ -51,47 +51,9 @@ async fn dialog_page(app: App, ctx: Ctx, segment: String, content: impl FnOnce(&
     }
 }
 
-/// GET /bots/:id/index_groups/:external_id/edit: the group's dialog; `?split=1`: Split into single assets, to confirm.
+/// GET /bots/:id/index_groups/:external_id/edit: the group's dialog.
 pub async fn edit(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path((segment, external_id)): Path<(String, String)>) -> Result<Response, WebError> {
-    let split = ctx.params.query("split").is_some();
-    dialog_page(app, ctx, segment, move |c, ctx, bot, csrf| {
-        if !split { return settings::group_sheet(c, ctx, csrf, bot, &external_id, None); }
-        if !bot.group_ids().contains(&external_id) { return Ok(None); }
-        let action = ctx.path(&format!("/bots/{}/index_groups/{external_id}", bot.id));
-        Ok(Some(askama::Template::render(&action_view::Split { v: ctx, csrf, action, group: true, error: None })?))
-    }).await
-}
-
-/// An operation's answer: a visit to the bot when done (the content changed), a refusal inside the sheet (`refused`).
-fn answered(ctx: &Ctx, id: i64, switched: Switched, refused: impl FnOnce(String) -> Result<Option<String>, WebError>) -> Result<Response, WebError> {
-    Ok(match switched {
-        Switched::Done => action_view::response(turbo::redirect(&ctx.path(&format!("/bots/{id}"))), false),
-        Switched::Refused(text) => match refused(text)? { Some(frame) => action_view::response(in_sheet(&frame), true), None => page::not_found(ctx) },
-        Switched::Unported(reason) => layout::refused(ctx, reason),
-        Switched::Missing | Switched::NotIndex => page::not_found(ctx),
-    })
-}
-
-/// POST /bots/:id/index_groups/:external_id: Split into single assets (`custom_allocation`); refused, the dialog again.
-pub async fn operate(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path((segment, external_id)): Path<(String, String)>) -> Result<Response, WebError> {
-    let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
-    let Some(id) = super::id_from_path(&segment) else { return Ok(page::not_found(&ctx)) };
-    let form = |key: &str| ctx.params.form(key).map(str::to_string);
-    if form("custom_allocation").is_none() { return Ok(StatusCode::BAD_REQUEST.into_response()); }
-    let fields = [("ungroup_index_id", external_id.clone())];
-    let (inner, view) = (app.clone(), ctx.clone());
-    let result = app.db(move |c| {
-        if !grouped(c, user.id, id, view.locale)?.is_some_and(|bot| bot.group_ids().contains(&external_id)) { return Ok(Err(())); }
-        let posted: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let switched = index_switch::grouped_ops(c, &view, user.id, id, &posted)?;
-        if matches!(switched, Switched::Done) { inner.wake_engine(); inner.figure_service.mark(id); }
-        Ok(Ok(answered(&view, id, switched, |text| dialog_content(c, &view, user.id, id, &external_id, Some(text)))?))
-    }).await;
-    match result {
-        Ok(Ok(response)) => Ok(response),
-        Ok(Err(())) => Ok(page::not_found(&ctx)),
-        Err(e) => layout::or_refused(&ctx, e),
-    }
+    dialog_page(app, ctx, segment, move |c, ctx, bot, csrf| settings::group_sheet(c, ctx, csrf, bot, &external_id, None)).await
 }
 
 /// PATCH /bots/:id/index_groups/:external_id: the sheet's sliders through the one settings writer. Saved: the page's

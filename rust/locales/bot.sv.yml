@@ -66,8 +66,6 @@ sv:
                 intro: "Vissa ordrar (%{skipped_count}) var under %{exchange_name}s minsta orderstorlek. Så här hanterar boten det:"
         index_switch:
             follow_index: "Följ index"
-            split: "Dela upp i enskilda tillgångar"
-            split_confirm: "Boten behåller indexets tillgångar som enskilda tillgångar med dagens fördelning och slutar följa indexet, så de ändras inte längre med det. Det går inte att ångra."
             change_index: "Byt index"
             converting: "Konverterar…"
             none: "Inget index har tillräckligt med tillgångar på %{exchange} för %{quote}."

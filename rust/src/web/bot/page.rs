@@ -488,7 +488,6 @@ pub(super) fn exchange_select(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, 
 {% if !archived %}
 {% if index %}
           <a class="dropdown__item" data-turbo-frame="modal" href="{{ path }}/index/new">{{ v.t("bot.index_switch.change_index")|safe }}</a>
-          <a class="dropdown__item" data-turbo-frame="modal" href="{{ path }}/custom_allocation/edit">{{ v.t("bot.index_switch.split")|safe }}</a>
 {% endif %}
 {% if split %}
         <a class="dropdown__item" data-turbo-frame="modal" href="{{ v.path("/bots/split/new") }}?ids%5B%5D={{ id }}">{{ v.t("button.split")|safe }}</a>
