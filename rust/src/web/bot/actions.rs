@@ -135,6 +135,7 @@ modal!(edit,"rename");
 modal!(delete_edit,"delete");
 modal!(archive_edit,"archive");
 modal!(start_edit,"start");
+modal!(custom_allocation_edit,"custom_allocation");
 
 /// POST /bots/:id/custom_allocation (Bots::CustomAllocationsController#create): one write transaction (index_switch::customize),
 /// then Turbo visits the bot as a portfolio. A refusal is the flash 2.x prepends, with 422.

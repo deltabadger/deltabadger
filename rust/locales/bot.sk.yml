@@ -67,7 +67,8 @@ sk:
                 intro: "Niektoré príkazy (%{skipped_count}) boli pod minimálnou veľkosťou príkazu na %{exchange_name}. Takto to bot rieši:"
         index_switch:
             follow_index: "Sledovať index"
-            custom_allocation: "Vlastná alokácia"
+            split: "Rozdeliť na jednotlivé aktíva"
+            split_confirm: "Bot bude držať aktíva tohto indexu ako jednotlivé aktíva v dnešnej alokácii a prestane index sledovať, takže sa s ním už nebudú meniť. Túto akciu nemožno vrátiť."
             change_index: "Zmeniť index"
             converting: "Prevádzam…"
             none: "Žiadny index nemá dosť aktív na %{exchange} pre %{quote}."

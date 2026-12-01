@@ -67,7 +67,8 @@ it:
                 intro: "Alcuni ordini (%{skipped_count}) erano al di sotto della dimensione minima dell'ordine di %{exchange_name}. Ecco come il bot lo gestisce:"
         index_switch:
             follow_index: "Segui un indice"
-            custom_allocation: "Allocazione personalizzata"
+            split: "Dividi in asset singoli"
+            split_confirm: "Il bot terrà gli asset di questo indice come asset singoli con l'allocazione di oggi e smetterà di seguire l'indice, quindi non cambieranno più con esso. Questa azione non può essere annullata."
             change_index: "Cambia indice"
             converting: "Conversione…"
             none: "Nessun indice ha abbastanza asset su %{exchange} per %{quote}."

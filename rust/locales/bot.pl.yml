@@ -68,7 +68,8 @@ pl:
                 intro: "Niektóre zlecenia (%{skipped_count}) były poniżej minimalnego rozmiaru zlecenia %{exchange_name}. Oto jak bot to obsługuje:"
         index_switch:
             follow_index: "Śledź indeks"
-            custom_allocation: "Własna alokacja"
+            split: "Rozdziel na pojedyncze aktywa"
+            split_confirm: "Bot zatrzyma aktywa tego indeksu jako pojedyncze aktywa według dzisiejszej alokacji i przestanie śledzić indeks, więc nie będą się już z nim zmieniać. Tego nie można cofnąć."
             change_index: "Zmień indeks"
             converting: "Konwertowanie…"
             none: "Żaden indeks nie ma wystarczająco aktywów na %{exchange} dla %{quote}."

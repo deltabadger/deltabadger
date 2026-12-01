@@ -1,6 +1,6 @@
 //! PLAN index-as-ingredient slice 5: the bot page of a basket stored with index groups, through the real routes: a group row
-//! per index (stack, name, weight), the index sheet (count, flattening, preview; Change the index, Custom allocation,
-//! Remove), "Add assets +" (D-ADD-ASSETS), the composition chart and the titles. Plain baskets and index bots draw none of it.
+//! per index (stack, name, weight), the index dialog (count, flattening, preview; Change the index, Split into single
+//! assets after its confirmation), "Add assets +" (D-ADD-ASSETS), the composition chart and the titles. Plain baskets and index bots draw none of it.
 mod common;
 use common::seed::{self, BotSpec};
 use common::web::{Answer, Browser, Csrf};
@@ -244,34 +244,16 @@ async fn adding_an_asset_to_a_lone_group_replaces_the_menu() {
     assert_eq!(saved.status, 200, "{}", saved.body);
     assert!(saved.body.contains(&format!("action=\"replace\" target=\"{menu}\"")), "the menu of a mixed bot: {}", saved.body);
     let body = page(&mut u, id).await;
-    assert!(body.contains("Follow index") && !body.contains(&format!("{id}/index/new\">Change the index")), "a mixed bot's menu");
+    assert!(!body.contains("Follow index") && !body.contains(&format!("{id}/index/new\">Change the index")), "a mixed bot's menu");
 }
 
 #[tokio::test]
-async fn add_index_picker_omits_held_indexes_and_follow_keeps_todays_offer() {
+async fn the_follow_picker_is_the_index_rows_with_todays_offer() {
     let mut u = universe();
     let id = mixed(&u);
-    let add = u.b.get(&u.app, &format!("/bots/{id}/index_groups/new")).await;
-    assert_eq!(add.status, 200, "{}", add.body);
-    assert!(add.body.contains("data-index-category-id=\"cat-b\"") && !add.body.contains("data-index-category-id=\"nasdaq-100\""), "{}", add.body);
-    assert!(add.body.contains(&format!("action=\"/bots/{id}/index_groups\"")));
     let follow = u.b.get(&u.app, &format!("/bots/{id}/index/new")).await;
     assert!(follow.body.contains("data-index-category-id=\"nasdaq-100\""), "the whole-bot Follow picker is unchanged");
-}
-
-#[tokio::test]
-async fn add_index_through_its_route_and_its_refusal_stays_in_the_sheet() {
-    let mut u = universe();
-    let id = mixed(&u);
-    let added = send(&mut u, id, "POST", &format!("/bots/{id}/index_groups"), &[("index_type", "category"), ("index_category_id", "cat-b")]).await;
-    assert_eq!(added.status, 200, "{}", added.body);
-    assert!(added.body.contains("action=\"redirect\""), "{}", added.body);
-    assert_eq!(weight(&settings(&u, id), "cat-b"), 0.0);
-    let before = settings(&u, id);
-    let refused = send(&mut u, id, "POST", &format!("/bots/{id}/index_groups"), &[("index_type", "category"), ("index_category_id", "cat-b")]).await;
-    assert_eq!(refused.status, 422, "{}", refused.body);
-    assert!(refused.body.contains("action=\"update\" target=\"modal_content\"") && refused.body.contains("form__info--invalid"), "{}", refused.body);
-    assert_eq!(settings(&u, id), before);
+    assert!(follow.body.contains("class=\"index-row\"") && follow.body.contains("wizard-search__input") && !follow.body.contains("itile"), "{}", follow.body);
 }
 
 #[tokio::test]
@@ -281,17 +263,18 @@ async fn the_sheet_opens_with_the_groups_sliders_and_404s_otherwise() {
     let sheet = u.b.get(&u.app, &format!("/bots/{id}/index_groups/nasdaq-100/edit")).await;
     assert_eq!(sheet.status, 200, "{}", sheet.body);
     for want in [format!("name=\"{ROW}[num_coins]\""), format!("name=\"{ROW}[num_coins_rendered]\""), format!("name=\"{ROW}[num_coins_ceiling]\""),
-                 format!("name=\"{ROW}[allocation_flattening]\""), format!("action=\"/bots/{id}/index_groups/nasdaq-100\""), "sheet-dialog".into(),
-                 "data-controller=\"index-allocation\"".into(), "aria-label=\"Number of coins\"".into(), "Change the index".into(), "Custom allocation".into(),
-                 format!("href=\"/bots/{id}/index_groups/nasdaq-100/index/new\"")] {
+                 format!("name=\"{ROW}[allocation_flattening]\""), format!("action=\"/bots/{id}/index_groups/nasdaq-100\""), "<div class=\"modal\">".into(),
+                 "data-controller=\"index-allocation\"".into(), "aria-label=\"Number of coins\"".into(), "Change the index".into(), "Split into single assets".into(),
+                 format!("href=\"/bots/{id}/index_groups/nasdaq-100/index/new\""), format!("href=\"/bots/{id}/index_groups/nasdaq-100/edit?split=1\"")] {
         assert!(sheet.body.contains(&want), "{want}");
     }
+    // The modal's own width, no card inside it, and no Remove (the row's ×).
+    for unwanted in ["sheet-dialog", "class=\"widget", "name=\"remove\"", "rbutton--danger"] { assert!(!sheet.body.contains(unwanted), "{unwanted}"); }
     // The not-found answer of a bot page (a visit to the dashboard), for a group the bot does not hold and for an ungrouped bot.
     assert_eq!(u.b.get(&u.app, &format!("/bots/{id}/index_groups/cat-b/edit")).await.status, 302, "not held");
     let mut spec = BotSpec::weekly(60.0, "2026-09-01 14:00:00"); spec.status = 2;
     let plain = seed::insert_bot(&u.o.primary, &u.s, &spec);
     assert_eq!(u.b.get(&u.app, &format!("/bots/{plain}/index_groups/nasdaq-100/edit")).await.status, 302);
-    assert_eq!(u.b.get(&u.app, &format!("/bots/{plain}/index_groups/new")).await.status, 302);
 }
 
 #[tokio::test]
@@ -357,6 +340,13 @@ async fn custom_allocation_from_the_sheet_ungroups_that_group() {
     let id = mixed(&u);
     seat(&u, id, ND, &[(0, 0.6, 0.3), (1, 0.4, 0.2)]);
     compose(&u, id, json!({ "assets": {}, "groups": {} }));
+    // Confirmed first: the dialog's button only asks.
+    let ask = u.b.get(&u.app, &format!("/bots/{id}/index_groups/nasdaq-100/edit?split=1")).await;
+    assert_eq!(ask.status, 200, "{}", ask.body);
+    let confirm = segment(&ask.body, "id=\"modal_content\"", "</turbo-frame>");
+    assert!(confirm.contains("be undone") && confirm.contains("name=\"custom_allocation\" value=\"1\"") && confirm.contains("rbutton--danger")
+            && confirm.contains(&format!("action=\"/bots/{id}/index_groups/nasdaq-100\"")) && !confirm.contains("index-allocation"), "{confirm}");
+    assert_eq!(settings(&u, id)["index_groups"].as_array().unwrap().len(), 1, "asking changes nothing");
     let done = send(&mut u, id, "POST", &format!("/bots/{id}/index_groups/nasdaq-100"), &[("custom_allocation", "1")]).await;
     assert_eq!(done.status, 200, "{}", done.body);
     let s = settings(&u, id);
@@ -365,19 +355,13 @@ async fn custom_allocation_from_the_sheet_ungroups_that_group() {
 }
 
 #[tokio::test]
-async fn remove_from_the_sheet_and_weights_first_in_the_sheet() {
+async fn the_dialog_has_no_remove_operation() {
     let mut u = universe();
     let id = mixed(&u);
     let before = settings(&u, id);
-    let refused = send(&mut u, id, "POST", &format!("/bots/{id}/index_groups/nasdaq-100"), &[("remove", "1")]).await;
-    assert_eq!(refused.status, 422, "{}", refused.body);
-    assert!(refused.body.contains("action=\"update\" target=\"modal_content\""), "{}", refused.body);
+    let answer = send(&mut u, id, "POST", &format!("/bots/{id}/index_groups/nasdaq-100"), &[("remove", "1")]).await;
+    assert_eq!(answer.status, 400, "{}", answer.body);
     assert_eq!(settings(&u, id), before);
-    let id = grouped_bot(&u, btc(&u, 1.0), json!([group(ND, 3, 0.0)]));
-    let removed = send(&mut u, id, "POST", &format!("/bots/{id}/index_groups/nasdaq-100"), &[("remove", "1")]).await;
-    assert_eq!(removed.status, 200, "{}", removed.body);
-    assert!(removed.body.contains("action=\"redirect\""));
-    assert!(settings(&u, id).get("index_groups").is_none());
 }
 
 #[tokio::test]
@@ -439,13 +423,12 @@ async fn a_deleted_or_archived_bot_has_no_index_sheet() {
         page(&mut u, id).await;
         exec(&u.o, &format!("UPDATE bots SET status = {status} WHERE id = {id}"));
         let before = settings(&u, id);
-        for path in [format!("/bots/{id}/index_groups/nasdaq-100/edit"), format!("/bots/{id}/index_groups/new"), format!("/bots/{id}/index_groups/nasdaq-100/index/new")] {
+        for path in [format!("/bots/{id}/index_groups/nasdaq-100/edit"), format!("/bots/{id}/index_groups/nasdaq-100/edit?split=1"), format!("/bots/{id}/index_groups/nasdaq-100/index/new")] {
             assert_eq!(u.b.get(&u.app, &path).await.status, 302, "{status}: {path}");
         }
         let patched = u.b.send(&u.app, "PATCH", &format!("/bots/{id}/index_groups/nasdaq-100"), Some(&[(&format!("{ROW}[num_coins]"), "4")]), Csrf::Header, &TURBO).await;
-        let removed = u.b.send(&u.app, "POST", &format!("/bots/{id}/index_groups/nasdaq-100"), Some(&[("remove", "1")]), Csrf::Header, &TURBO).await;
-        let added = u.b.send(&u.app, "POST", &format!("/bots/{id}/index_groups"), Some(&[("index_category_id", "cat-b")]), Csrf::Header, &TURBO).await;
-        for answer in [patched, removed, added] { assert_eq!(answer.status, 302, "{status}: {}", answer.body); }
+        let split = u.b.send(&u.app, "POST", &format!("/bots/{id}/index_groups/nasdaq-100"), Some(&[("custom_allocation", "1")]), Csrf::Header, &TURBO).await;
+        for answer in [patched, split] { assert_eq!(answer.status, 302, "{status}: {}", answer.body); }
         assert_eq!(settings(&u, id), before);
     }
 }
@@ -592,7 +575,7 @@ async fn an_index_row_has_its_remove_and_the_sheet_lists_its_members() {
     assert!(body.contains("asset-allocation__lead\">") && body.contains("class=\"asset-logo\""), "an asset's pill and logo");
     assert!(!body.contains("donut-chart#toggle") && !body.contains("composition-view:"), "the pie alone");
     let sheet = u.b.get(&u.app, &format!("/bots/{id}/index_groups/nasdaq-100/edit")).await;
-    assert!(sheet.body.contains("modal modal--sheet") && sheet.body.contains("modal__footer") && sheet.body.contains("class=\"index-assets\""), "{}", sheet.body);
+    assert!(sheet.body.contains("<div class=\"modal\">") && sheet.body.contains("modal__footer") && sheet.body.contains("class=\"index-assets\""), "{}", sheet.body);
     assert!(!sheet.body.contains("index-pie") && !sheet.body.contains("index-allocation#toggle") && !sheet.body.contains("&quot;display"), "{}", sheet.body);
     // BTC already at 100 %: the index's × takes it out (with BTC at 50 % the rest would not add up, which is refused).
     let id = grouped_bot(&u, btc(&u, 1.0), json!([group(ND, 3, 0.0)]));
