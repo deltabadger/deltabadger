@@ -84,7 +84,8 @@
     flex: none
     align-items: center
     gap: 1rem
-    width: 14.5rem
+    // An asset's pill (8rem), the gap (1rem) and its logo (2.5rem).
+    width: 11.5rem
     text-decoration: none
     > .ticker
         flex: none
@@ -93,8 +94,7 @@
 // between pills follows the count; a pill overflows its slot.
 .ticker-stack
     display: flex
-    // An asset's pill (8rem), the gap (1rem) and its logo (2.5rem): the stack ends where the logo does.
-    width: 11.5rem
+    width: 100%
     isolation: isolate
     &__slot
         position: relative
