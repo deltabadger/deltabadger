@@ -1,5 +1,5 @@
-{#- An index's dialog on a basket's page: its title, the sliders and the members as a list (never the pie), then Change the
-    index (the Index picker's sheet) and Split into single assets (confirmed first). Removing it is the row's ×. -#}
+{#- An index's dialog on a basket's page: its title, the sliders and the members as a list, then Split into single assets
+    (confirmed first). Removing it is the row's ×; another index is added from Add assets. -#}
 <div data-controller="index-allocation">
   <div class="modal__header">
     <h1 class="modal__title">{{ name }}{% if let Some(retired) = retired %} <span class="text-danger">{{ retired }}</span>{% endif %}</h1>
@@ -11,7 +11,6 @@
 {% include "bots/settings/_index_sliders.html" %}
   </form>
   <div class="modal__footer">
-    <a class="rbutton rbutton--secondary" data-turbo-frame="modal" href="{{ change_path }}">{{ v.t("bot.index_switch.change_index") }}</a>
 {%- if ops_locked %}
     <button class="rbutton rbutton--secondary" type="button" disabled>{{ v.t("bot.index_switch.split") }}</button>
 {%- else %}

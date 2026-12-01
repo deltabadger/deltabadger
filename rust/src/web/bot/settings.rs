@@ -1201,7 +1201,7 @@ fn rejected_value(value: &Value) -> String {
 struct GroupSheet<'a> {
     v: &'a Ctx, csrf: &'a str, name: String, retired: Option<String>, error: Option<String>,
     /// PATCH (the sliders) and POST (Custom allocation, Remove, a picked index) of this group.
-    path: String, change_path: String, locked: bool, ops_locked: bool, field: String, field_id: String, labelled: bool,
+    path: String, locked: bool, ops_locked: bool, field: String, field_id: String, labelled: bool,
     frozen: bool, num_coins: i64, max_coins: i64, num_coins_progress: i64, flattening: String, flattening_progress: i64, coins: Vec<Coin>, fewer_note: String,
 }
 
@@ -1216,7 +1216,7 @@ pub fn group_sheet(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, external_id
         v: ctx, csrf, error,
         name: view.display_index_name().unwrap_or_else(|| i18n::text(ctx.locale, "bot.dca_index.setup.pick_index.top_coins", &[])),
         retired: crate::engine::index::retired(c, external_id).map_err(|e| super::data(format!("{e:?}")))?.then(|| i18n::text(ctx.locale, "bot.dca_index.retired", &[])),
-        change_path: format!("{path}/index/new"), path, locked: bot.working(), ops_locked: bot.working() || bot.rebalance_pending(),
+        path, locked: bot.working(), ops_locked: bot.working() || bot.rebalance_pending(),
         field: format!("bots_dca_multi_asset[index_groups][{external_id}]"), field_id: format!("bots_dca_multi_asset_index_groups_{external_id}"), labelled: true,
         frozen, num_coins, max_coins, num_coins_progress, flattening, flattening_progress, coins, fewer_note,
     }.render()?))

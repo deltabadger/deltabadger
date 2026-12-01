@@ -299,25 +299,15 @@ fn one(rows: usize) -> Result<(), WebError> {
 #[template(path = "bots/indices/new.html")]
 struct Picker<'a> { v: &'a Ctx, title: String, empty: String, stocks_url: Option<String>, action: String, csrf: &'a str, tiles: Vec<wizard::index::IndexTile>, error: Option<String> }
 
-/// bots/indices/new's content, the Index picker's rows: `title` over `tiles` (what the switch accepts), which post to
-/// `action`, or the sentence saying there are none at this venue and quote; `error`: a refusal, above the rows.
-fn render_picker(ctx: &Ctx, bot: &Bot, csrf: &str, (title, action): (String, String), tiles: Vec<wizard::index::IndexTile>, error: Option<String>) -> Result<String, WebError> {
+/// bots/indices/new's content, the bot menu's "Change the index" or "Follow index": the Index picker's rows (what the switch
+/// accepts), which post to the switch, or the sentence saying there are none at this venue and quote.
+pub fn picker(c: &Connection, ctx: &Ctx, bot: &Bot, csrf: &str) -> Result<String, WebError> {
     use askama::Template;
+    let title = ctx.t(if bot.kind == super::Kind::Index || bot.lone_group().is_some() { "bot.index_switch.change_index" } else { "bot.index_switch.follow_index" });
+    let action = ctx.path(&format!("/bots/{}/index", bot.id));
     let quote = bot.quote_asset.as_ref().and_then(|asset| asset.symbol.clone()).unwrap_or_default();
     let empty = i18n::text(ctx.locale, "bot.index_switch.none", &[("exchange", i18n::Arg::Text(&bot.exchange.name)), ("quote", i18n::Arg::Text(&quote))]);
-    Ok(Picker { v: ctx, title, empty, stocks_url: None, action, csrf, tiles: wizard::index::described(ctx.locale, tiles), error }.render()?)
-}
-
-/// The bot menu's "Change the index" or "Follow index", posting to the switch.
-pub fn picker(c: &Connection, ctx: &Ctx, bot: &Bot, csrf: &str) -> Result<String, WebError> {
-    let title = ctx.t(if bot.kind == super::Kind::Index || bot.lone_group().is_some() { "bot.index_switch.change_index" } else { "bot.index_switch.follow_index" });
-    render_picker(ctx, bot, csrf, (title, ctx.path(&format!("/bots/{}/index", bot.id))), offered(c, ctx, bot.id)?, None)
-}
-
-/// PLAN index-as-ingredient slice 5: Change the index of group `external_id` of a grouped basket, every held index left out.
-pub fn group_picker(c: &Connection, ctx: &Ctx, bot: &Bot, csrf: &str, external_id: &str, error: Option<String>) -> Result<String, WebError> {
-    let action = ctx.path(&format!("/bots/{}/index_groups/{external_id}", bot.id));
-    render_picker(ctx, bot, csrf, (ctx.t("bot.index_switch.change_index"), action), offered_except(c, ctx, bot.id, &bot.group_ids())?, error)
+    Ok(Picker { v: ctx, title, empty, stocks_url: None, action, csrf, tiles: wizard::index::described(ctx.locale, offered(c, ctx, bot.id)?), error: None }.render()?)
 }
 
 /// Bots::Botable#set_bot and Bots::IndicesController#require_composition_bot: None for a bot that is not this user's or is

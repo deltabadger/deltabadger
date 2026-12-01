@@ -2,7 +2,7 @@
 //! (422, `update modal_content`), a saved slider redraws the dialog with the page, an operation that changes the content
 //! (Change the index, Split into single assets) visits the bot. The dialog is the modal's width; the picker is a sheet.
 use super::{action_params::ActionParams, action_view, index_switch::{self, Switched}, page, settings, write::{self, Outcome}, Bot, For};
-use crate::web::{auth, layout::{self, Ctx, Page}, shell::{self, Shell}, turbo, wizard, App, WebError};
+use crate::web::{auth, layout::{self, Ctx, Page}, shell::{self, Shell}, turbo, App, WebError};
 use axum::{extract::{Extension, Path, State}, http::StatusCode, response::{IntoResponse, Response}};
 use rusqlite::{Connection, OptionalExtension};
 
@@ -28,9 +28,8 @@ fn dialog_content(c: &Connection, ctx: &Ctx, owner: i64, id: i64, external_id: &
 
 pub(super) fn in_sheet(frame: &str) -> String { format!("{}\n", turbo::stream("update", "modal_content", &format!("{frame}\n"))) }
 
-/// A full page holding `content` over the bot's page: in the sheet (D-SHEET-NO-DIALOG, as `actions::index_new` serves it), or
-/// in a dialog (`dialog`).
-async fn sheet_page(app: App, ctx: Ctx, segment: String, dialog: bool, content: impl FnOnce(&Connection, &Ctx, &Bot, &str) -> Result<Option<String>, WebError> + Send + 'static) -> Result<Response, WebError> {
+/// A full page holding `content` in a dialog over the bot's page.
+async fn dialog_page(app: App, ctx: Ctx, segment: String, content: impl FnOnce(&Connection, &Ctx, &Bot, &str) -> Result<Option<String>, WebError> + Send + 'static) -> Result<Response, WebError> {
     let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
     let Some(id) = super::id_from_path(&segment) else { return Ok(page::not_found(&ctx)) };
     let (inner, mut view, owner) = (app.clone(), ctx.clone(), user.clone());
@@ -40,8 +39,7 @@ async fn sheet_page(app: App, ctx: Ctx, segment: String, dialog: bool, content: 
         let Some(bot) = grouped(&tx, owner.id, id, view.locale)? else { return Ok(None) };
         let csrf = view.csrf_token();
         let Some(content) = content(&tx, &view, &bot, &csrf)? else { return Ok(None) };
-        let close = format!("/bots/{id}");
-        let body = if dialog { action_view::dialog(&view, &close, &content)? } else { wizard::sheet_to(&view, &close, "", &content)? };
+        let body = action_view::dialog(&view, &format!("/bots/{id}"), &content)?;
         let shell = Shell::load(&tx, &inner, &owner)?;
         tx.commit()?;
         Ok(Some((body, csrf, shell)))
@@ -56,19 +54,11 @@ async fn sheet_page(app: App, ctx: Ctx, segment: String, dialog: bool, content: 
 /// GET /bots/:id/index_groups/:external_id/edit: the group's dialog; `?split=1`: Split into single assets, to confirm.
 pub async fn edit(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path((segment, external_id)): Path<(String, String)>) -> Result<Response, WebError> {
     let split = ctx.params.query("split").is_some();
-    sheet_page(app, ctx, segment, true, move |c, ctx, bot, csrf| {
+    dialog_page(app, ctx, segment, move |c, ctx, bot, csrf| {
         if !split { return settings::group_sheet(c, ctx, csrf, bot, &external_id, None); }
         if !bot.group_ids().contains(&external_id) { return Ok(None); }
         let action = ctx.path(&format!("/bots/{}/index_groups/{external_id}", bot.id));
         Ok(Some(askama::Template::render(&action_view::Split { v: ctx, csrf, action, group: true, error: None })?))
-    }).await
-}
-
-/// GET /bots/:id/index_groups/:external_id/index/new: Change the index of one group.
-pub async fn change(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path((segment, external_id)): Path<(String, String)>) -> Result<Response, WebError> {
-    sheet_page(app, ctx, segment, false, move |c, ctx, bot, csrf| {
-        if !bot.group_ids().contains(&external_id) { return Ok(None); }
-        Ok(Some(index_switch::group_picker(c, ctx, bot, csrf, &external_id, None)?))
     }).await
 }
 
@@ -82,29 +72,20 @@ fn answered(ctx: &Ctx, id: i64, switched: Switched, refused: impl FnOnce(String)
     })
 }
 
-/// POST /bots/:id/index_groups/:external_id: the operations on that group: a picked index (`index_category_id`: Change the
-/// index; refused, the picker again) or `custom_allocation` (Split into single assets; refused, the dialog).
+/// POST /bots/:id/index_groups/:external_id: Split into single assets (`custom_allocation`); refused, the dialog again.
 pub async fn operate(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path((segment, external_id)): Path<(String, String)>) -> Result<Response, WebError> {
     let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
     let Some(id) = super::id_from_path(&segment) else { return Ok(page::not_found(&ctx)) };
     let form = |key: &str| ctx.params.form(key).map(str::to_string);
-    let fields: Vec<(&'static str, String)> = match (form("index_category_id"), form("custom_allocation")) {
-        (Some(to), _) => vec![("change_index_id", external_id.clone()), ("change_index_to", to)],
-        (None, Some(_)) => vec![("ungroup_index_id", external_id.clone())],
-        _ => return Ok(StatusCode::BAD_REQUEST.into_response()),
-    };
-    let picked = fields[0].0 == "change_index_id";
+    if form("custom_allocation").is_none() { return Ok(StatusCode::BAD_REQUEST.into_response()); }
+    let fields = [("ungroup_index_id", external_id.clone())];
     let (inner, view) = (app.clone(), ctx.clone());
     let result = app.db(move |c| {
         if !grouped(c, user.id, id, view.locale)?.is_some_and(|bot| bot.group_ids().contains(&external_id)) { return Ok(Err(())); }
         let posted: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let switched = index_switch::grouped_ops(c, &view, user.id, id, &posted)?;
         if matches!(switched, Switched::Done) { inner.wake_engine(); inner.figure_service.mark(id); }
-        Ok(Ok(answered(&view, id, switched, |text| {
-            if !picked { return dialog_content(c, &view, user.id, id, &external_id, Some(text)); }
-            let Some(bot) = grouped(c, user.id, id, view.locale)? else { return Ok(None) };
-            Ok(Some(wizard::sheet_frame("", &index_switch::group_picker(c, &view, &bot, &view.csrf_token(), &external_id, Some(text))?)?))
-        })?))
+        Ok(Ok(answered(&view, id, switched, |text| dialog_content(c, &view, user.id, id, &external_id, Some(text)))?))
     }).await;
     match result {
         Ok(Ok(response)) => Ok(response),

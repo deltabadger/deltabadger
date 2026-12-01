@@ -268,12 +268,12 @@ async fn the_sheet_opens_with_the_groups_sliders_and_404s_otherwise() {
     assert_eq!(sheet.status, 200, "{}", sheet.body);
     for want in [format!("name=\"{ROW}[num_coins]\""), format!("name=\"{ROW}[num_coins_rendered]\""), format!("name=\"{ROW}[num_coins_ceiling]\""),
                  format!("name=\"{ROW}[allocation_flattening]\""), format!("action=\"/bots/{id}/index_groups/nasdaq-100\""), "<div class=\"modal\">".into(),
-                 "data-controller=\"index-allocation\"".into(), "aria-label=\"Number of coins\"".into(), "Change the index".into(), "Split into single assets".into(),
-                 format!("href=\"/bots/{id}/index_groups/nasdaq-100/index/new\""), format!("href=\"/bots/{id}/index_groups/nasdaq-100/edit?split=1\"")] {
+                 "data-controller=\"index-allocation\"".into(), "aria-label=\"Number of coins\"".into(), "Split into single assets".into(),
+                 format!("href=\"/bots/{id}/index_groups/nasdaq-100/edit?split=1\"")] {
         assert!(sheet.body.contains(&want), "{want}");
     }
     // The modal's own width, no card inside it, and no Remove (the row's ×).
-    for unwanted in ["sheet-dialog", "class=\"widget", "name=\"remove\"", "rbutton--danger"] { assert!(!sheet.body.contains(unwanted), "{unwanted}"); }
+    for unwanted in ["sheet-dialog", "Change the index", "/index/new", "class=\"widget", "name=\"remove\"", "rbutton--danger"] { assert!(!sheet.body.contains(unwanted), "{unwanted}"); }
     // The not-found answer of a bot page (a visit to the dashboard), for a group the bot does not hold and for an ungrouped bot.
     assert_eq!(u.b.get(&u.app, &format!("/bots/{id}/index_groups/cat-b/edit")).await.status, 302, "not held");
     let mut spec = BotSpec::weekly(60.0, "2026-09-01 14:00:00"); spec.status = 2;
@@ -321,21 +321,6 @@ async fn a_sheet_refusal_is_422_in_the_sheet_and_unchanged() {
     assert_eq!(refused.status, 422, "{}", refused.body);
     assert!(refused.body.contains("action=\"update\" target=\"modal_content\"") && refused.body.contains("form__info--invalid"), "{}", refused.body);
     assert_eq!(settings(&u, id), before);
-}
-
-#[tokio::test]
-async fn change_from_the_sheet_keeps_the_weight() {
-    let mut u = universe();
-    let id = mixed(&u);
-    let picker = u.b.get(&u.app, &format!("/bots/{id}/index_groups/nasdaq-100/index/new")).await;
-    assert_eq!(picker.status, 200, "{}", picker.body);
-    assert!(picker.body.contains("data-index-category-id=\"cat-b\"") && !picker.body.contains("data-index-category-id=\"nasdaq-100\""));
-    assert!(picker.body.contains(&format!("action=\"/bots/{id}/index_groups/nasdaq-100\"")));
-    let changed = send(&mut u, id, "POST", &format!("/bots/{id}/index_groups/nasdaq-100"), &[("index_type", "category"), ("index_category_id", "cat-b")]).await;
-    assert_eq!(changed.status, 200, "{}", changed.body);
-    let s = settings(&u, id);
-    assert_eq!(weight(&s, "cat-b"), 0.5, "{s}");
-    assert_eq!(s["index_groups"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -427,7 +412,7 @@ async fn a_deleted_or_archived_bot_has_no_index_sheet() {
         page(&mut u, id).await;
         exec(&u.o, &format!("UPDATE bots SET status = {status} WHERE id = {id}"));
         let before = settings(&u, id);
-        for path in [format!("/bots/{id}/index_groups/nasdaq-100/edit"), format!("/bots/{id}/index_groups/nasdaq-100/edit?split=1"), format!("/bots/{id}/index_groups/nasdaq-100/index/new")] {
+        for path in [format!("/bots/{id}/index_groups/nasdaq-100/edit"), format!("/bots/{id}/index_groups/nasdaq-100/edit?split=1")] {
             assert_eq!(u.b.get(&u.app, &path).await.status, 302, "{status}: {path}");
         }
         let patched = u.b.send(&u.app, "PATCH", &format!("/bots/{id}/index_groups/nasdaq-100"), Some(&[(&format!("{ROW}[num_coins]"), "4")]), Csrf::Header, &TURBO).await;
