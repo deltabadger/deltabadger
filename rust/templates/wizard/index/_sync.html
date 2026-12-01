@@ -12,6 +12,6 @@
     {#- One line: syncing, with the time left once known; or why it stopped and when it tries again. #}
     <p class="index-sync__line">{{ s.line|safe }}{% if s.stopped && !admin %} {{ v.t("bot.setup.index_sync.ask_admin") }}{% endif %}</p>
 {%- if s.stopped && admin %}
-    <form action="{{ resync_url }}" accept-charset="UTF-8" method="post" data-turbo-stream="true"><input type="hidden" name="authenticity_token" value="{{ csrf }}" /><button type="submit" class="rbutton rbutton--secondary">{{ v.t("bot.setup.index_sync.sync_now") }}</button></form>
+    <form action="{{ resync_url }}" accept-charset="UTF-8" method="post" data-turbo-stream="true" data-action="turbo:submit-end-&gt;index-sync#synced"><input type="hidden" name="authenticity_token" value="{{ csrf }}" /><button type="submit" class="rbutton rbutton--secondary">{{ v.t("bot.setup.index_sync.sync_now") }}</button></form>
 {%- endif %}
   </div>

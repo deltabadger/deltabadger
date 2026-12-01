@@ -508,6 +508,12 @@ fn before(dir: &Path, what: &str, cipher: &deltabadger::crypto::Cipher) {
         // D-INDEX-SYNC-FIRST: the provider's catalogue not synced yet; synced, but no row of it ranked.
         "catalogue_unsynced" => c.execute("DELETE FROM app_configs WHERE key = ?1", [deltabadger::jobs::categories::READY]).unwrap(),
         "unrank_all" => c.execute("DELETE FROM rust_index_rankings", []).unwrap(),
+        // A resync under way ("syncing" toast up), then ended.
+        "resync_running" | "resync_done" => {
+            let status = if what == "resync_running" { "in_progress" } else { "completed" };
+            deltabadger::app_config::set(&c, cipher, "setup_sync_status", status, chrono::Utc::now()).unwrap();
+            1
+        }
         // D-INDEX-SYNC-FIRST: the provider's catalogue as its first sync leaves it: every row ranked, the catalogue ready.
         "catalogue_synced" => {
             let Some(fingerprint) = deltabadger::engine::provider::fingerprint(&c).unwrap() else { return };
@@ -5185,6 +5191,8 @@ async fn index_in_wizard_no_list_before_the_providers_catalogue_has_synced() {
         pick("category", "layer-1"),                                                 // 8
         pick("category", "nasdaq-100"),                                              // 9
         get(&index_view, "modal_content"),                                           // 10 every index held
+        before(get(&index_view, "modal_content"), "resync_running"),                 // 11 a resync: syncing
+        before(get(&index_view, "modal_content"), "resync_done"),                    // 12 ended: the view again
     ]).await;
     let page = |at: usize| scraper::Html::parse_document(&raw(&answers[at]));
     let text = |at: usize, css: &str| page(at).select(&select(css)).map(|e| e.text().collect::<String>()).collect::<Vec<_>>();
@@ -5200,6 +5208,8 @@ async fn index_in_wizard_no_list_before_the_providers_catalogue_has_synced() {
     for at in [7, 8, 9] { assert_eq!(went(&answers[at]).0, 302, "{at}: {}", raw(&answers[at])); }
     assert!(index_rows(&answers[10]).is_empty());
     assert_eq!(text(10, "p.index-rows__empty"), [deltabadger::web::i18n::text("en", "bot.setup.index_sync.all_held", &[])], "every index held: says so");
+    assert!(page(11).select(&select(".index-sync")).next().is_some(), "a resync of a synced catalogue syncs while its toast shows");
+    assert!(page(12).select(&select(".index-sync")).next().is_none() && !text(12, "p.index-rows__empty").is_empty(), "and ends with it");
 }
 
 /// On CoinGecko (crypto only) an admin's Index view leads to the Deltabadger API's card, for stock indexes; on the

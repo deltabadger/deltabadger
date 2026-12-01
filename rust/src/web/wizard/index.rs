@@ -243,7 +243,10 @@ pub(crate) struct Syncing { pub(crate) mark: String, pub(crate) bar: Option<(Str
 
 fn syncing(c: &Connection, app: &App, ctx: &Ctx, view: &str) -> Result<Option<Syncing>, WebError> {
     use crate::jobs::{progress, reference, setup_sync};
-    if crate::jobs::categories::ready(c).map_err(engine)? { return Ok(None) }
+    let status = crate::app_config::get(c, &app.cipher, "setup_sync_status").map_err(WebError::Config)?;
+    // In step with the "syncing" toast (shown while in_progress, removed when the run ends): a resync of a ready catalogue
+    // keeps the view syncing until the toast goes.
+    if status.as_deref() != Some("in_progress") && crate::jobs::categories::ready(c).map_err(engine)? { return Ok(None) }
     let deltabadger = crate::web::bots::market_data(c, app)?.0;
     let mark = if deltabadger { format!("{}<span>deltabadger</span>", include_str!("../../../templates/svg/_40x30_logo.html")) }
                else { include_str!("../../../templates/svg/_coingecko_wordmark.html").to_string() };
@@ -260,7 +263,7 @@ fn syncing(c: &Connection, app: &App, ctx: &Ctx, view: &str) -> Result<Option<Sy
     }
     let listed = app.job_wakers().map(|w| w.listing()).unwrap_or_default();
     let busy = listed.iter().any(|l| [setup_sync::NAME, reference::TICKERS, reference::ASSETS, reference::INDICES].contains(&l.name) && (l.running || l.woken));
-    let pending = matches!(crate::app_config::get(c, &app.cipher, "setup_sync_status").map_err(WebError::Config)?.as_deref(), Some("pending" | "in_progress"));
+    let pending = matches!(status.as_deref(), Some("pending" | "in_progress"));
     // A request just made (the save that connected the provider), before the runner lists its wake.
     let asked: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM app_configs WHERE key = ?1 AND updated_at >= ?2)",
         rusqlite::params![setup_sync::REQUEST, crate::codec::format_time(ctx.now - chrono::Duration::minutes(2))], |r| r.get(0))?;
