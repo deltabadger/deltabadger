@@ -711,12 +711,15 @@ async fn run_rebalances<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, 
     // D-REBALANCE-INSTANT-BUY (AUDIT #7): a swap whose sell has filled buys at once, not at the next fire (2.x waits for
     // it, up to four hours, while the proceeds sit idle). D-REBALANCE-SETTLE-AT-FILL: a swap whose buy has filled with
     // nothing or only dust left owed ends at once too, not at the next fire, which a closed market can put a day away. One try per order: one that does not get on is the fire's again.
+    // The swaps the leg ended this pass: the fire, if due, does not evaluate them again (one evaluation per pass).
+    let mut ended = vec![];
     for (id, tx, buy) in owed_buys(&e.primary)? {
         if e.stopping() { break; }
         if unreadable.iter().any(|(u, _)| *u == id) || !e.owed_buys.insert((id, tx)) { continue; }
         let request = check_marker(&e.primary, id)?;
         let done = rebalance_bot_fenced(e, id, clock, None, buy.then_some(tx)).await;
         evaluated(e, id, request)?;
+        if buy && swap_marker(&e.primary, id)?.is_none() { ended.push(id); }
         let leg = if buy { "settle after its buy" } else { "buy after its sell" };
         match done {
             Ok(outcome) => super::log(&format!("bot {id}: rebalance {leg} {outcome:?}")),
@@ -732,8 +735,7 @@ async fn run_rebalances<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, 
     *wake = (*wake).min(next);
     for id in rebalance_candidates(&e.primary)? {
         if e.stopping() { break; }
-        // One evaluation per pass: a bot the leg above just evaluated is the next fire's.
-        if unreadable.iter().any(|(u, _)| *u == id) || e.rebalanced.contains(&id) { continue; }
+        if unreadable.iter().any(|(u, _)| *u == id) || ended.contains(&id) { continue; }
         let request = check_marker(&e.primary, id)?;
         let done = rebalance_bot(e, id, clock).await;
         evaluated(e, id, request)?;

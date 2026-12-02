@@ -869,8 +869,9 @@ async fn resume_buying<V: Venue + Attributed>(c: &Connection, venue: &V, claim: 
         if claim.refused.is_some() { return Ok(Outcome::Skipped("buy_unavailable")); }
         return Ok(match size_pending_buy(c, venue, claim, &remaining, clock, cx).await? {
             Sized::Skip(outcome) => outcome,
-            Sized::Order(..) => Outcome::Skipped("remainder_for_fire"),
-            Sized::Below(plan) => {
+            // Under the minimum only because the member or the free cash capped it: not dust, the fire's.
+            Sized::Order(..) | Sized::Below(_, false) => Outcome::Skipped("remainder_for_fire"),
+            Sized::Below(plan, true) => {
                 if !transition_claimed(c,bot,&p,grouped_claim(claim),|tx| { super::model::log_activity(tx, bot.id, "rebalance_dust", Level::Info, plan.log_details(), now)?; clear_pending(tx, bot.id) })? {return Ok(Outcome::Skipped("changed"));}
                 Outcome::Skipped("below_minimum")
             }
@@ -900,7 +901,7 @@ async fn place_pending_buy<V: Venue + Attributed>(c: &Connection, venue: &V, cla
     let (plan, reconciled) = match size_pending_buy(c, venue, claim, &owed, clock, cx).await? {
         Sized::Skip(outcome) => return Ok(outcome),
         Sized::Order(plan, reconciled) => (plan, reconciled),
-        Sized::Below(plan) => {
+        Sized::Below(plan, _) => {
             // #abandon_below_minimum!(buying): the user's own cash left unconvertible, said once.
             let now = clock.now();
             if !transition_claimed(c,bot,&p,grouped_claim(claim),|tx| { super::model::log_activity(tx, bot_id, "rebalance_dust", Level::Info, plan.log_details(), now)?; clear_pending(tx, bot_id) })? {return Ok(Outcome::Skipped("changed"));}
@@ -913,7 +914,8 @@ async fn place_pending_buy<V: Venue + Attributed>(c: &Connection, venue: &V, cla
 }
 
 /// What an owed buy comes to: an order, one under the venue's minimum, or no order this pass.
-enum Sized { Order(OrderPlan, super::splits::Snapshot), Below(OrderPlan), Skip(Outcome) }
+/// `Below` carries whether it is the whole of `owed` (not capped by the member's shortfall or the free quote).
+enum Sized { Order(OrderPlan, super::splits::Snapshot), Below(OrderPlan, bool), Skip(Outcome) }
 
 /// #rebalance_buy_order_data: `owed` into the most underweight member, capped by its shortfall against the cash-inclusive
 /// total and by the settled quote on the venue. Nothing is written.
@@ -934,7 +936,7 @@ async fn size_pending_buy<V: Venue + Attributed>(c: &Connection, venue: &V, clai
     let amount = spend.div(&price).expect("the price is positive");
     let (plan, below) = super::amount::size_order(&ticker, Side::Buy, &price, &amount, &spend, venue.rules().minimum_logic, TxKind::Rebalance)?;
     let plan = plan.with_wire_price(venue.rules(), &price, true)?;
-    Ok(if below { Sized::Below(plan) } else { Sized::Order(plan, reconciled) })
+    Ok(if below { Sized::Below(plan, spend == *owed) } else { Sized::Order(plan, reconciled) })
 }
 
 /// #place_rebalance_order: the intent and the pending phase in one transaction (placement::begin_rebalance), one send, and
