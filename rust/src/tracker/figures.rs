@@ -421,7 +421,9 @@ pub fn compute_on(c: &Connection, user_id: i64, scope: &super::Scope, ledger: &S
         // kept: a bot's buy between two syncs is not a missing price).
         // Plan r10 L12: an arrival no evidence identifies has no price, not its cost (the figures say so, the day is partial).
         let unidentified = ledger.labels.unknown.contains(&symbol);
-        let priced = (price.is_some() || (since_sync && !unidentified)) && every_row_valued;
+        // Held at cost is a value only while the cost is known: units nobody could price, or no position, value nothing.
+        let costed = position.is_some_and(|p| !p.unpriced.is_positive());
+        let priced = (price.is_some() || (since_sync && !unidentified && costed)) && every_row_valued;
         holdings.push(Holding { asset, symbol, quantity: held, unrealised: Some((&value - &cost)?), value, cost: Some(cost), cash: false, note, priced });
     }
     // `sort_by { -value }`.
@@ -519,9 +521,17 @@ mod tests {
         assert_eq!(priced(&[balance("BTC", "Cryptocurrency", "Alpaca", None)], &[]), [("BTC".to_string(), false)]);
         assert_eq!(priced(&[balance("BTC", "Cryptocurrency", "Kraken", Some("60000")), balance("BTC", "Cryptocurrency", "Alpaca", None)], &[]),
                    [("BTC".to_string(), false)], "one venue's row with no value");
-        assert_eq!(priced(&[], &[("SOL".to_string(), Dec::one())]), [("SOL".to_string(), true)], "arrived since the sync: at cost under its own note");
-        // Plan r10 L12: an arrival no evidence identifies has no price, not its cost.
+        let sol = |unpriced: &str| super::super::walk::Position { symbol: "SOL".into(), quantity: Dec::one(), cost: Dec::strict("150").unwrap(), avg_cost: Dec::strict("150").unwrap(),
+                                                                 opened_at: None, estimated: false, unpriced: Dec::strict(unpriced).unwrap() };
         let mut ledger = Summary::empty();
+        ledger.positions = vec![sol("0")];
+        assert_eq!(priced_with(&[], &[("SOL".to_string(), Dec::one())], &ledger), [("SOL".to_string(), true)], "arrived since the sync: at cost under its own note");
+        // Held at cost is a value only while the cost is known.
+        ledger.positions = vec![sol("1")];
+        assert_eq!(priced_with(&[], &[("SOL".to_string(), Dec::one())], &ledger), [("SOL".to_string(), false)], "units nobody could price");
+        assert_eq!(priced(&[], &[("SOL".to_string(), Dec::one())]), [("SOL".to_string(), false)], "no position: no cost");
+        // Plan r10 L12: an arrival no evidence identifies has no price, not its cost.
+        ledger.positions = vec![sol("0")];
         ledger.labels.unknown = vec!["ZZZ".into()];
         assert_eq!(priced_with(&[], &[("SOL".to_string(), Dec::one()), ("ZZZ".to_string(), Dec::one())], &ledger),
                    [("SOL".to_string(), true), ("ZZZ".to_string(), false)], "an unidentified arrival");

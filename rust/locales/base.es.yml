@@ -561,8 +561,6 @@ es:
             missing: "No hay precio de mercado para %{assets} en %{venue}."
             missing_anywhere: "No hay precio de mercado para %{assets}."
             chart_missing: "El gráfico no muestra el valor de mercado de %{assets} en %{venue} los días sin precio."
-            opening_unknown: "El valor inicial de %{assets} en %{venue} es desconocido."
-            chart_incomplete: "Algunos días del gráfico están incompletos."
             chart_missing_causes: "Ocurre cuando no está claro qué activo se tenía o no hay un precio utilizable, por ejemplo tras una exclusión de cotización, un cambio de nombre o la falta de un tipo de cambio. Desaparece cuando esos activos puedan valorarse."
             transfer_conflict: "La transferencia de %{assets} del %{date} no se pudo emparejar con su otro lado, así que cada lado se cuenta donde se registró."
             chart_stale: "Es posible que el gráfico aún muestre valores anteriores a un cambio reciente en cómo se identifican los activos. Se actualizará cuando se haya recalculado su historial."

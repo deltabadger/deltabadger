@@ -24,6 +24,29 @@ fn normalise(out: &mut Value) {
     for (k, v) in tables.iter_mut() { if k.starts_with("snapshot_price_generation_") && !v.is_null() { *v = Value::Bool(true); } }
 }
 
+/// Calculation 9 (backfill::CALCULATION): a day is partial only for a holding with no price. 2.x also marks one partial for
+/// an unknown cost (the ledger's `incomplete`) or a quantity below zero; such a row of 2.x's, equal to Rust's in every
+/// other column, reads as Rust's, in the scenarios reviewed for it (each has an unknown cost and a valued day) and no other,
+/// so the exception never decides from the result under test alone. A row Rust marks partial and 2.x does not still differs.
+const PARTIAL_IS_VALUE: &[&str] = &["backfill_old_eur_cash_without_current_fx", "borrowed_only_history", "cg_endpoint_429", "cg_failure_stores_nothing",
+    "cg_window_wholly_before", "coin_fee_unpriced", "ecb_fails_then_loads_backfill", "fx_missing_btc_cross", "kraken_style_fiat_leg_fee_buy_no_rate",
+    "kraken_style_fiat_leg_fee_sell_no_rate", "standalone_fiat_fee_missing_fx", "unnamed_coin", "wash_fee_only_missing", "wash_global_missing_located_empty",
+    "wash_mixed_priced_unpriced_lots_loss", "wash_priced_buy_unpriced_sale"];
+
+fn partial_is_value(v2: &mut Value, rust: &Value) {
+    for table in ["portfolio_snapshots", "portfolio_venue_snapshots"] {
+        let (Some(rows), Some(theirs)) = (v2["tables"][table].as_array_mut(), rust["tables"][table].as_array()) else { continue };
+        if rows.len() != theirs.len() { continue }
+        for (row, other) in rows.iter_mut().zip(theirs) {
+            let truthy = |v: &Value| v == &json!(1) || v == &json!(true);
+            if !truthy(&row["partial"]) || truthy(&other["partial"]) { continue }
+            let mut whole = row.clone();
+            whole["partial"] = other["partial"].clone();
+            if &whole == other { *row = whole; }
+        }
+    }
+}
+
 fn cipher() -> Arc<deltabadger::crypto::Cipher> {
     Arc::new(deltabadger::crypto::Cipher::new(&deltabadger::crypto::EncryptionKeys::resolve(&|_| None, "tracker-parity").unwrap()))
 }
@@ -232,6 +255,7 @@ async fn v2_and_rust_state_identical_figures_snapshots_and_locks_across_the_trac
         let mut v2_out = read(&d.join("expected.json"));
         normalise(&mut v2_out);
         normalise(&mut rust_out);
+        if PARTIAL_IS_VALUE.contains(&name.as_str()) { partial_is_value(&mut v2_out, &rust_out); }
         // A transport failure ends both runs with it: 2.x raises Client::TransientNetworkError wrapping Faraday's error, Rust
         // states the transport's message. The text is each side's own; that both ended on it is compared.
         if scenario["transport_failure"] == true {

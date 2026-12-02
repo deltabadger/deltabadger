@@ -31,8 +31,9 @@ pub fn rate_limited_key(user_id: i64) -> String { format!("rust_snapshot_prices_
 /// days the provider left unstored are asked of its venues (D-VENUE-HISTORY-FALLBACK). 5: a security's corporate action
 /// never restates a coin's lots under the symbol they share (#1061). 6: a timed Alpaca CFEE stands after its fill and an
 /// unknown opening value is recorded (D-TAX-CFEE-MATCHED-FILL). 7: coins are priced by identity from asset_prices, an
-/// unidentified leg is unpriced (D-TRACKER-COIN-PRICE-KEYS).
-pub const CALCULATION: &str = "8";
+/// unidentified leg is unpriced (D-TRACKER-COIN-PRICE-KEYS). 9: a day is partial only for a holding with no price; an
+/// unknown cost (an incomplete term) or a quantity below zero (history the venue never gave) values the day as it is.
+pub const CALCULATION: &str = "9";
 pub fn calculation_key(user_id: i64) -> String { format!("snapshot_calculation_version_{user_id}") }
 /// Where a sweep's venue history reads resume after the budget cut one off (Rust only, D-VENUE-HISTORY-FALLBACK).
 pub fn venue_cursor_key(user_id: i64) -> String { format!("rust_venue_history_cursor_{user_id}") }
@@ -391,10 +392,8 @@ pub fn prices_by_day(c: &Connection, plan: &Plan, last: NaiveDate) -> Result<Pri
 
 /// A sweep's output: every day's whole-account row, and each account's rows once its history has begun (account id; an
 /// account with no row yet, minus its exchange id: `store` makes the row). `unpriced` (Rust only): per account, the
-/// symbols held on some swept day with no price that day; `openings`, the symbols whose opening had no value; `unnamed`,
-/// the accounts with a partial day of no cause it can name.
-pub struct Swept { pub whole: Vec<(NaiveDate, Day)>, pub venue: Vec<(i64, NaiveDate, Day)>, pub unpriced: super::unpriced::ByVenue, pub openings: super::unpriced::ByVenue,
-                   pub unnamed: std::collections::BTreeSet<i64> }
+/// symbols held on some swept day with no price that day.
+pub struct Swept { pub whole: Vec<(NaiveDate, Day)>, pub venue: Vec<(i64, NaiveDate, Day)>, pub unpriced: super::unpriced::ByVenue }
 
 /// Quantities per location (an account, `walk::location`), by symbol.
 type Held = BTreeMap<String, BTreeMap<String, Dec>>;
@@ -421,7 +420,6 @@ fn add(held: &mut Held, venue: &str, symbol: &str, amount: &Dec) -> Result<(), F
 /// the whole portfolio is the accounts' sum. `fx` values fiat cash.
 pub fn sweep(plan: &Plan, prices: &Prices, rows: &[Stored], terms: &[Term], first: NaiveDate, last: NaiveDate, fx: &super::fx::FxTable) -> Result<Swept, FiguresError> {
     use super::walk::location;
-    let dust = Dec::strict("0.00000001")?;
     let by_id: HashMap<i64, &Stored> = rows.iter().map(|r| (r.id, r)).collect();
     let inverse: std::collections::HashSet<i64> = rows.iter().filter_map(|r| r.linked_to).collect();
     let linked = |r: &Stored| r.linked_to.is_some() || inverse.contains(&r.id);
@@ -435,9 +433,8 @@ pub fn sweep(plan: &Plan, prices: &Prices, rows: &[Stored], terms: &[Term], firs
     let mut held: Held = BTreeMap::new();
     let mut cash: BTreeMap<(String, String), Dec> = BTreeMap::new();
     let mut invested: BTreeMap<String, Dec> = BTreeMap::new();
-    let mut incomplete: HashMap<String, bool> = HashMap::new();
     let (mut next_row, mut next_term) = (0usize, 0usize);
-    let mut out = Swept { whole: vec![], venue: vec![], unpriced: BTreeMap::new(), openings: BTreeMap::new(), unnamed: Default::default() };
+    let mut out = Swept { whole: vec![], venue: vec![], unpriced: BTreeMap::new() };
     let mut day = first;
     while day <= last {
         crate::figures::budget::check()?;
@@ -469,13 +466,6 @@ pub fn sweep(plan: &Plan, prices: &Prices, rows: &[Stored], terms: &[Term], firs
             next_term += 1;
             let v = invested.entry(term.exchange.clone()).or_insert_with(Dec::zero);
             *v = (&*v + &term.amount)?;
-            if !term.complete {
-                incomplete.insert(term.exchange.clone(), true);
-                // D-TAX-CFEE-MATCHED-FILL: an opening with no value is named, by its account.
-                if let Ok(id) = term.exchange.parse::<i64>() {
-                    match &term.opens { Some((symbol, _)) => { out.openings.entry(id).or_default().insert(symbol.clone()); } None => { out.unnamed.insert(id); } }
-                }
-            }
             if let Some((symbol, quantity)) = &term.opens { add(&mut held, &term.exchange, symbol, quantity)?; }
         }
         let venues: std::collections::BTreeSet<&String> = held.keys().chain(invested.keys()).collect();
@@ -489,8 +479,8 @@ pub fn sweep(plan: &Plan, prices: &Prices, rows: &[Stored], terms: &[Term], firs
             // valued as that instrument, not at par or an exchange rate.
             let is_cash = |symbol: &str| super::cash(symbol) && !plan.keys.contains_key(&(name(venue), symbol.to_string()));
             let owed = |symbol: &str, q: &Dec| q.is_negative() && is_cash(symbol) && lends;
-            let mut unpriced = balances.iter().any(|(s, q)| *q < dust.neg() && !owed(s, q));
-            if unpriced { if let Ok(id) = venue.parse::<i64>() { out.unnamed.insert(id); } }
+            // A quantity below zero is history the venue never gave: valued at nothing, as the page values it, not partial.
+            let mut unpriced = false;
             let (mut total, mut value_held) = (Dec::zero(), Dec::zero());
             for (symbol, quantity) in balances {
                 if !(quantity.is_positive() || owed(symbol, quantity)) { continue; }
@@ -509,7 +499,7 @@ pub fn sweep(plan: &Plan, prices: &Prices, rows: &[Stored], terms: &[Term], firs
             let inv = invested.get(venue).cloned().unwrap_or_else(Dec::zero);
             let held_cost = (&inv - &(&total - &value_held)?)?;
             days.push((venue, Day { value: total, invested: inv, held_value: Some(value_held), held_cost: Some(held_cost),
-                                    partial: unpriced || incomplete.get(venue.as_str()).copied().unwrap_or(false) }));
+                                    partial: unpriced }));
         }
         let sum = |f: &dyn Fn(&Day) -> Dec| -> Result<Dec, FiguresError> { let mut s = Dec::zero(); for (_, d) in &days { s = (&s + &f(d))?; } Ok(s) };
         out.whole.push((day, Day {
@@ -589,15 +579,11 @@ pub fn store(c: &crate::engine::model::FencedTransaction<'_>, cipher: &Cipher, u
         s.execute(rusqlite::params![a.user_id, a.exchange_id, date.to_string(), super::snapshot::column(&day.value)?, super::snapshot::column(&day.invested)?,
                                     col(&day.held_value)?, col(&day.held_cost)?, day.partial, a.id])?;
     }
-    // Both records under the account each row was written for: a first sweep's stand-in (minus the exchange id) is the
+    // The record under the account each row was written for: a first sweep's stand-in (minus the exchange id) is the
     // account `placed` made.
-    let (mut venues, mut openings) = (super::unpriced::ByVenue::new(), super::unpriced::ByVenue::new());
-    for (to, from) in [(&mut venues, &swept.unpriced), (&mut openings, &swept.openings)] {
-        for (account, symbols) in from { to.entry(place(*account)?.id).or_default().extend(symbols.iter().cloned()); }
-    }
-    let mut unnamed = std::collections::BTreeSet::new();
-    for account in &swept.unnamed { unnamed.insert(place(*account)?.id); }
-    let record = super::unpriced::Record { venues, openings, unnamed };
+    let mut venues = super::unpriced::ByVenue::new();
+    for (account, symbols) in &swept.unpriced { venues.entry(place(*account)?.id).or_default().extend(symbols.iter().cloned()); }
+    let record = super::unpriced::Record { venues };
     super::unpriced::store(c, user_id, &record, now)?;
     crate::app_config::set(c, cipher, &history_key(user_id), version, now).map_err(FiguresError::Data)?;
     mark_calculated(c, cipher, user_id, now)?;
@@ -725,20 +711,16 @@ mod tests {
         assert_eq!(swept.unpriced, super::super::unpriced::ByVenue::from([(1, ["EUR".to_string()].into()), (2, ["DOGE".to_string()].into())]), "by account");
     }
 
-    /// D-TAX-CFEE-MATCHED-FILL: an opening the walk could not value is recorded by its account; a valued one, or a term
-    /// that opens nothing, is not.
+    /// Calculation 9: an unknown cost (an incomplete term, with or without an opening) and a quantity below zero (history
+    /// the venue never gave) leave the day whole; a crypto account has both for good, so neither may mark it partial.
     #[test]
-    fn the_sweep_records_an_opening_it_could_not_value() {
-        let term = |complete: bool, opens: Option<&str>| super::super::walk::Term { at: At::from_sql("2026-09-02 10:00:00").unwrap(), amount: Dec::zero(), complete,
-                                                                                    opens: opens.map(|s| (s.to_string(), Dec::one())), exchange: "1".into(), received: false };
-        let terms = [term(false, Some("BTC")), term(true, Some("ETH"))];
-        let swept = sweep(&Plan::default(), &Prices::new(), &[bought("USD")], &terms, day("2026-09-02"), day("2026-09-02"), &super::super::fx::FxTable::default()).unwrap();
-        assert_eq!(swept.openings, super::super::unpriced::ByVenue::from([(1, ["BTC".to_string()].into())]));
-        assert!(swept.unnamed.is_empty());
-        // Codex review 7: an incomplete term that opens nothing (a transfer's) is a cause with no name, by its account.
-        let terms = [term(false, Some("BTC")), super::super::walk::Term { exchange: "2".into(), ..term(false, None) }];
-        let swept = sweep(&Plan::default(), &Prices::new(), &[bought("USD")], &terms, day("2026-09-02"), day("2026-09-02"), &super::super::fx::FxTable::default()).unwrap();
-        assert_eq!(swept.unnamed, std::collections::BTreeSet::from([2]));
+    fn an_unknown_cost_or_a_quantity_below_zero_leaves_the_day_whole() {
+        let term = |opens: Option<&str>| super::super::walk::Term { at: At::from_sql("2026-09-02 10:00:00").unwrap(), amount: Dec::zero(), complete: false,
+                                                                    opens: opens.map(|s| (s.to_string(), Dec::one())), exchange: "1".into(), received: false };
+        let rows = [leg(1, "alpaca", Kind::Withdrawal, "BTC", "1", "2026-09-02 10:00:00")];
+        let swept = sweep(&Plan::default(), &Prices::new(), &rows, &[term(None), term(Some("USDT"))], day("2026-09-02"), day("2026-09-02"), &super::super::fx::FxTable::default()).unwrap();
+        assert!(!swept.whole.is_empty() && swept.whole.iter().all(|(_, d)| !d.partial) && swept.venue.iter().all(|(_, _, d)| !d.partial));
+        assert!(swept.unpriced.is_empty());
     }
 
     /// D-TAX-CFEE-MATCHED-FILL: a fee booked Monday for a Saturday buy leaves Saturday's and Sunday's closing quantities as

@@ -6459,7 +6459,7 @@
           "f": "4082df3333333333"
         },
         "invested_usd": 2300,
-        "partial": 1,
+        "partial": 0,
         "user_id": 1,
         "value_usd": {
           "f": "40a2216666666666"
@@ -13235,7 +13235,7 @@
         "held_cost_usd": {
           "f": "408239999999999a"
         },
-        "partial": 1
+        "partial": 0
       }
     ],
     "wash_sale_locks": [],

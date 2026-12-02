@@ -669,14 +669,22 @@ pub const REBALANCE_SCHEDULE: crate::jobs::schedule::Schedule = crate::jobs::sch
 
 /// Bot::EvaluateRebalancersJob#candidates: every rebalanceable bot that is neither deleted nor archived (a stopped one
 /// included), with the rule on or a swap pending.
-/// The swaps owing their buy: a pending rebalance still in its selling phase whose sell row is final (closed or
-/// cancelled), with no buy attempted yet. (bot id, sell transaction id).
-fn owed_buys(c: &Connection) -> Result<Vec<(i64, i64)>, EngineError> {
-    let mut s = c.prepare("SELECT b.id, t.id FROM bots b JOIN transactions t ON t.id = json_extract(b.transient_data, '$.rebalance_pending.sell_transaction_id') AND t.bot_id = b.id \
+/// The swaps a filled order moves on: a pending rebalance still in its selling phase whose sell row is final (closed or
+/// cancelled), with no buy attempted yet; and one in its buying phase whose buy row filled with a positive spend
+/// (D-REBALANCE-SETTLE-AT-FILL; a cancelled buy, or one filled with no spend, stays the fire's). (bot id, transaction id,
+/// whether it is the buy).
+fn owed_buys(c: &Connection) -> Result<Vec<(i64, i64, bool)>, EngineError> {
+    let mut s = c.prepare("SELECT b.id, t.id, 0 FROM bots b JOIN transactions t ON t.id = json_extract(b.transient_data, '$.rebalance_pending.sell_transaction_id') AND t.bot_id = b.id \
                            WHERE json_extract(b.transient_data, '$.rebalance_pending.phase') = ?1 AND json_extract(b.transient_data, '$.rebalance_pending.buy_attempted') IS NOT 1 \
-                           AND t.status = 0 AND t.external_status IN (2, 3) AND b.status NOT IN (?2, ?3) ORDER BY b.id")?;
-    let rows = s.query_map(rusqlite::params![super::rebalance::PHASE_SELLING, crate::enums::BotStatus::Deleted as i64, crate::enums::BotStatus::Archived as i64],
-                           |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+                           AND t.status = 0 AND t.external_status IN (2, 3) AND b.status NOT IN (?2, ?3) \
+                           UNION ALL \
+                           SELECT b.id, t.id, 1 FROM bots b JOIN transactions t ON t.id = json_extract(b.transient_data, '$.rebalance_pending.buy_transaction_id') AND t.bot_id = b.id \
+                           WHERE json_extract(b.transient_data, '$.rebalance_pending.phase') = ?4 \
+                           AND t.status = 0 AND t.external_status = 2 AND CAST(coalesce(t.quote_amount_exec, t.amount_exec * t.price) AS REAL) > 0 AND b.status NOT IN (?2, ?3) \
+                           ORDER BY 1, 2")?;
+    let rows = s.query_map(rusqlite::params![super::rebalance::PHASE_SELLING, crate::enums::BotStatus::Deleted as i64, crate::enums::BotStatus::Archived as i64,
+                                             super::rebalance::PHASE_BUYING],
+                           |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
 
@@ -701,17 +709,24 @@ pub(crate) fn rebalance_candidate(c: &Connection, id: i64) -> Result<bool, Engin
 /// their follow-up poll and are announced, as a tick's are. A bot's failure is logged; the next fire evaluates it again.
 async fn run_rebalances<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, String)], clock: &dyn Clock, wake: &mut i64) -> Result<(), EngineError> {
     // D-REBALANCE-INSTANT-BUY (AUDIT #7): a swap whose sell has filled buys at once, not at the next fire (2.x waits for
-    // it, up to four hours, while the proceeds sit idle). One try per sell: one that does not get on is the fire's again.
-    for (id, sell) in owed_buys(&e.primary)? {
+    // it, up to four hours, while the proceeds sit idle). D-REBALANCE-SETTLE-AT-FILL: a swap whose buy has filled with
+    // nothing or only dust left owed ends at once too, not at the next fire, which a closed market can put a day away.
+    // One try per order: one that does not get on is the fire's again.
+    // The swaps the leg ended this pass: the fire, if due, does not evaluate them again (one evaluation per pass).
+    let mut ended = vec![];
+    for (id, tx, buy) in owed_buys(&e.primary)? {
         if e.stopping() { break; }
-        if unreadable.iter().any(|(u, _)| *u == id) || !e.owed_buys.insert((id, sell)) { continue; }
-        let request = check_marker(&e.primary, id)?;
-        let done = rebalance_bot(e, id, clock).await;
-        evaluated(e, id, request)?;
+        if unreadable.iter().any(|(u, _)| *u == id) || !e.owed_buys.insert((id, tx)) { continue; }
+        let request = if buy { None } else { check_marker(&e.primary, id)? };
+        let done = rebalance_bot_fenced(e, id, clock, None, buy.then_some(tx)).await;
+        // Settling a buy checks no drift: a start's request (rebalance::CHECK_KEY) is kept, for the next pass.
+        if buy { e.rebalanced.insert(id); } else { evaluated(e, id, request)?; }
+        if buy && swap_marker(&e.primary, id)?.is_none() { ended.push(id); }
+        let leg = if buy { "settle after its buy" } else { "buy after its sell" };
         match done {
-            Ok(outcome) => super::log(&format!("bot {id}: rebalance buy after its sell {outcome:?}")),
+            Ok(outcome) => super::log(&format!("bot {id}: rebalance {leg} {outcome:?}")),
             Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
-            Err(err) => super::log(&format!("[engine] bot {id}: rebalance buy after its sell failed: {err:?}; evaluated again at the next fire")),
+            Err(err) => super::log(&format!("[engine] bot {id}: rebalance {leg} failed: {err:?}; evaluated again at the next fire")),
         }
     }
     let now = clock.now();
@@ -722,7 +737,7 @@ async fn run_rebalances<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, 
     *wake = (*wake).min(next);
     for id in rebalance_candidates(&e.primary)? {
         if e.stopping() { break; }
-        if unreadable.iter().any(|(u, _)| *u == id) { continue; }
+        if unreadable.iter().any(|(u, _)| *u == id) || ended.contains(&id) { continue; }
         let request = check_marker(&e.primary, id)?;
         let done = rebalance_bot(e, id, clock).await;
         evaluated(e, id, request)?;
@@ -784,7 +799,7 @@ async fn run_rebalance_requests<F: VenueFactory>(e: &mut Engine<F>, unreadable: 
         if request_waits(e, &bot, until)? { continue; }
         if !clear_check(&e.primary, id, read.as_deref())? { continue; }
         let generation = bot.run_generation();
-        match rebalance_bot_fenced(e, id, clock, Some(generation)).await {
+        match rebalance_bot_fenced(e, id, clock, Some(generation), None).await {
             Ok(outcome) => super::log(&format!("bot {id}: rebalance on request {outcome:?}")),
             Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
             Err(err) => super::log(&format!("[engine] bot {id}: rebalance on request failed: {err:?}; evaluated again at the next fire")),
@@ -818,12 +833,13 @@ fn request_waits<F: VenueFactory>(e: &Engine<F>, bot: &model::Bot, until: i64) -
 
 /// One Bot::RebalanceJob, with the engine's price cache and credentials; what it placed is polled and announced.
 pub async fn rebalance_bot<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &dyn Clock) -> Result<super::rebalance::Outcome, EngineError> {
-    rebalance_bot_fenced(e, id, clock, None).await
+    rebalance_bot_fenced(e, id, clock, None, None).await
 }
 
 /// `rebalance_bot`, its orders fenced on the run generation (rebalance::run_fenced).
-async fn rebalance_bot_fenced<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &dyn Clock, generation: Option<i64>) -> Result<super::rebalance::Outcome, EngineError> {
+async fn rebalance_bot_fenced<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &dyn Clock, generation: Option<i64>, filled_buy: Option<i64>) -> Result<super::rebalance::Outcome, EngineError> {
     let bot = model::load_bot(&e.primary, id)?;
+    let swap = swap_marker(&e.primary, id)?;
     let (venue, producer) = e.venue_for(&bot)?;
     let start = crate::codec::format_time(clock.now());
     let last_tx: i64 = e.primary.query_row("SELECT coalesce(max(id), 0) FROM transactions", [], |r| r.get(0))?;
@@ -831,12 +847,22 @@ async fn rebalance_bot_fenced<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock
     let stopping = move || stop.load(Ordering::SeqCst);
     let cx = TickContext { credential_version: producer.clone(), prices: &e.prices, process_start: e.process_start.ok_or_else(|| EngineError::Data("engine start time missing".into()))?,
                            stopping: &stopping, below_minimum: &|_, _| {}, claimed: &|_| {} };
-    let outcome = super::rebalance::run_fenced(&e.primary, &venue, id, clock, &cx, generation).await;
+    let outcome = super::rebalance::run_fenced(&e.primary, &venue, id, clock, &cx, generation, filled_buy).await;
     e.events.send(EngineEvent::OrderUpdated { bot_id: id });
+    // The settled buy was read again: its row on the page follows (a spurious redraw costs a render), before what the
+    // pass logged after it.
+    if let Some(transaction_id) = filled_buy { e.events.send(EngineEvent::OrderWritten { bot_id: id, transaction_id }); }
+    // The page's "Rebalancing…" row follows the swap's phase: a pass that moved or ended it redraws the status rows.
+    if swap_marker(&e.primary, id)? != swap { e.events.send(EngineEvent::TickEnded { bot_id: id }); }
     // An order recovered for an earlier intent carries that intent's time: found by its id instead.
     let recovered = match &outcome { Ok(super::rebalance::Outcome::Placed(tx)) => Some(*tx), _ => None };
     after_tick(e, id, &start, last_tx, recovered, clock, &producer)?;
     outcome
+}
+
+/// The bot's pending swap as stored (JSON text), if any.
+fn swap_marker(c: &Connection, id: i64) -> Result<Option<String>, EngineError> {
+    Ok(c.query_row("SELECT transient_data -> '$.rebalance_pending' FROM bots WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten())
 }
 
 /// The status line's stored info, as text, to tell when a pass changed it (a condition write broadcasts it).

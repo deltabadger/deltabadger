@@ -528,12 +528,14 @@ pub fn candidate(bot: &Bot) -> bool {
 /// new is decided, and a REBALANCE one still unknown a full absence window after it was sent halts the swap as 2.x
 /// halts an unknown placement outright (the sanctioned divergence: 2.x halts at once, the engine asks the venue first).
 pub async fn run<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn Clock, cx: &TickContext<'_>) -> Result<Outcome, EngineError> {
-    run_fenced(c, venue, bot_id, clock, cx, None).await
+    run_fenced(c, venue, bot_id, clock, cx, None, None).await
 }
 
 /// `run`, whose orders are also fenced on the bot's run generation being `generation` (D-REBALANCE-ON-START: a start landing
 /// while a requested evaluation is sized refuses its intent; that start asks for its own evaluation).
-pub async fn run_fenced<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn Clock, cx: &TickContext<'_>, generation: Option<i64>) -> Result<Outcome, EngineError> {
+/// `filled_buy`: the engine's leg after a swap's buy filled (run.rs owed_buys), see Claim::filled_buy.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_fenced<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn Clock, cx: &TickContext<'_>, generation: Option<i64>, filled_buy: Option<i64>) -> Result<Outcome, EngineError> {
     let handle = crate::venue::Handle::new(venue, cx.credential_version.clone());
     let venue = &handle;
     let bot = super::model::load_bot(c, bot_id)?;
@@ -553,7 +555,7 @@ pub async fn run_fenced<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock:
     }
     let bot = super::model::load_bot(c, bot_id)?;
     // The pass's one read of what it decides from, before its first await (the clock below).
-    let mut claim = Claim { composition: super::placement::composition_snapshot(c, &bot)?, bot, refused: None, generation };
+    let mut claim = Claim { composition: super::placement::composition_snapshot(c, &bot)?, bot, refused: None, generation, filled_buy };
     let bot = &claim.bot;
     // The placement barrier: nothing is sized while a reversal's cancels are not recorded (begin refuses it anyway).
     if super::reversal::barred(bot) { return Ok(Outcome::Skipped("reversal_pending")); }
@@ -570,7 +572,8 @@ pub async fn run_fenced<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock:
     let bot = &claim.bot;
     // #market_open?: all crypto is open; Exchanges::Alpaca reads the clock. A clock it cannot read is skipped here (2.x
     // reads nil as open): the next evaluation asks again, and an owed buy waits at most one cadence.
-    if venue.rules().market_hours && !super::model::all_crypto(c, bot)? {
+    // The leg after a filled buy places nothing (it only ends the swap), so a closed market does not hold it.
+    if claim.filled_buy.is_none() && venue.rules().market_hours && !super::model::all_crypto(c, bot)? {
         let answer = venue.clock_result().await.value;
         if !matches!(super::clock::gate(answer, &super::model::exchange_name(c, bot)?, clock.now()), super::clock::Gate::Open) {
             super::log(&format!("[engine] bot {bot_id}: rebalance skipped: market closed"));
@@ -591,11 +594,18 @@ pub(crate) struct Claim { pub(crate) bot: Bot, pub(crate) composition: Value,
                          /// A grouped bot's refresh refused this pass (PLAN index-as-ingredient §3.4): nothing new is sized from it.
                          pub(crate) refused: Option<String>,
                          /// The run generation its orders are fenced on (`run_fenced`); None for the fire's own evaluations.
-                         pub(crate) generation: Option<i64> }
+                         pub(crate) generation: Option<i64>,
+                         /// The buy this pass settles at once after it filled (D-REBALANCE-SETTLE-AT-FILL): the pass only
+                         /// resumes that buy, only if it is still closed with a positive spend once refreshed, and only to
+                         /// end the swap (nothing or dust left); anything else is the fire's. None for every other evaluation.
+                         pub(crate) filled_buy: Option<i64> }
 
 /// Bot::Rebalancer#rebalance!.
 async fn rebalance<V: Venue + Attributed>(c: &Connection, venue: &V, mut claim: Claim, clock: &dyn Clock, cx: &TickContext<'_>) -> Result<Outcome, EngineError> {
     if pending(&claim.bot.transient)?.is_some_and(|p| p.phase == PHASE_AMBIGUOUS) { return Ok(Outcome::Skipped("ambiguous")); }
+    if let Some(buy) = claim.filled_buy {
+        if !pending(&claim.bot.transient)?.is_some_and(|p| p.phase == PHASE_BUYING && p.buy_transaction_id == Some(buy)) { return Ok(Outcome::Skipped("changed")); }
+    }
     super::composition::promote_orphans(c, claim.bot.id, clock.now())?;
     if super::composition::liquidation_in_flight(c, &claim.bot, clock.now())? || super::composition::redeploy_in_flight(c, &claim.bot)? {
         return Ok(Outcome::Skipped("not_due"));
@@ -849,10 +859,25 @@ async fn resume_buying<V: Venue + Attributed>(c: &Connection, venue: &V, claim: 
     refresh(c, venue, bot, id, now).await;
     let row = pending_row(c, bot.id, Some(id))?.ok_or_else(|| EngineError::Data(format!("transaction {id} vanished")))?;
     if !row.terminal() { return Ok(Outcome::Skipped("waiting_for_buy")); }
+    if claim.filled_buy.is_some() && !(row.external_status == Some(2) && row.realized().is_some_and(|f| f.is_positive())) { return Ok(Outcome::Skipped("buy_unsettled")); }
     if row.abandoned() { if !transition(c,bot,&p,|tx|halt(tx,bot.id,"buy abandoned",now))? {return Ok(Outcome::Skipped("changed"));} return Ok(Outcome::Skipped("ambiguous")); }
     let Some(filled) = row.realized() else { return Ok(Outcome::Skipped("fill_unknown")) };
     let remaining = &p.remaining_quote_amount.clone().unwrap_or_else(BigDec::zero) - &filled;
     if !remaining.is_positive() { if !transition(c,bot,&p,|tx|clear_pending(tx,bot.id))? {return Ok(Outcome::Skipped("changed"));} return Ok(Outcome::Skipped("completed")); }
+    // D-REBALANCE-SETTLE-AT-FILL ends the swap only when what is left is dust; anything the venue would take is the fire's,
+    // which reads the buy again first (a venue's figures right after a fill may not show all of it yet). Nothing is written.
+    if claim.filled_buy.is_some() {
+        if claim.refused.is_some() { return Ok(Outcome::Skipped("buy_unavailable")); }
+        return Ok(match size_pending_buy(c, venue, claim, &remaining, clock, cx).await? {
+            Sized::Skip(outcome) => outcome,
+            // Under the minimum only because the member or the free cash capped it: not dust, the fire's.
+            Sized::Order(..) | Sized::Below(_, false) => Outcome::Skipped("remainder_for_fire"),
+            Sized::Below(plan, true) => {
+                if !transition_claimed(c,bot,&p,grouped_claim(claim),|tx| { super::model::log_activity(tx, bot.id, "rebalance_dust", Level::Info, plan.log_details(), now)?; clear_pending(tx, bot.id) })? {return Ok(Outcome::Skipped("changed"));}
+                Outcome::Skipped("below_minimum")
+            }
+        });
+    }
     // A partly filled then cancelled buy still owes the remainder: only that is placed.
     if !transition(c,bot,&p,|tx|set_pending(tx,bot.id,&Pending { phase: PHASE_BUYING.into(), sell_transaction_id: p.sell_transaction_id, buy_transaction_id: None, remaining_quote_amount: Some(remaining), buy_attempted: false }))? {return Ok(Outcome::Skipped("changed"));}
     place_pending_buy(c, venue, claim, clock, cx).await
@@ -874,30 +899,48 @@ async fn place_pending_buy<V: Venue + Attributed>(c: &Connection, venue: &V, cla
         if !transition(c,bot,&p,|tx|clear_pending(tx,bot_id))? {return Ok(Outcome::Skipped("changed"));}
         return Ok(Outcome::Skipped("nothing_owed"));
     }
-    let Some(reconciled) = split_gate(c, venue, claim, clock).await? else { return Ok(Outcome::Skipped("split_hold")) };
+    let (plan, reconciled) = match size_pending_buy(c, venue, claim, &owed, clock, cx).await? {
+        Sized::Skip(outcome) => return Ok(outcome),
+        Sized::Order(plan, reconciled) => (plan, reconciled),
+        Sized::Below(plan, _) => {
+            // #abandon_below_minimum!(buying): the user's own cash left unconvertible, said once.
+            let now = clock.now();
+            if !transition_claimed(c,bot,&p,grouped_claim(claim),|tx| { super::model::log_activity(tx, bot_id, "rebalance_dust", Level::Info, plan.log_details(), now)?; clear_pending(tx, bot_id) })? {return Ok(Outcome::Skipped("changed"));}
+            return Ok(Outcome::Skipped("below_minimum"));
+        }
+    };
+    // #mark_buy_attempted!, written with the intent.
+    let intent_state = Pending { phase: PHASE_BUYING.into(), sell_transaction_id: p.sell_transaction_id, buy_transaction_id: None, remaining_quote_amount: Some(owed), buy_attempted: true };
+    place(c, venue, claim, &plan, &intent_state, false, &reconciled, clock, cx).await
+}
+
+/// What an owed buy comes to: an order, one under the venue's minimum, or no order this pass.
+/// `Below` carries whether all of `owed`, uncapped by the member's shortfall or the free quote, is under the minimum too.
+enum Sized { Order(OrderPlan, super::splits::Snapshot), Below(OrderPlan, bool), Skip(Outcome) }
+
+/// #rebalance_buy_order_data: `owed` into the most underweight member, capped by its shortfall against the cash-inclusive
+/// total and by the settled quote on the venue. Nothing is written.
+async fn size_pending_buy<V: Venue + Attributed>(c: &Connection, venue: &V, claim: &Claim, owed: &BigDec, clock: &dyn Clock, cx: &TickContext<'_>) -> Result<Sized, EngineError> {
+    let bot = &claim.bot;
+    let Some(reconciled) = split_gate(c, venue, claim, clock).await? else { return Ok(Sized::Skip(Outcome::Skipped("split_hold"))) };
     let entries = match value(c, venue, bot, clock.now(), &super::wash::locked(c, bot.user_id, clock)?).await? {
         Ok((_, entries)) => entries,
-        Err(ValueFail::Transient(m) | ValueFail::Raised(m)) => return Ok(Outcome::Failed(m)),
+        Err(ValueFail::Transient(m) | ValueFail::Raised(m)) => return Ok(Sized::Skip(Outcome::Failed(m))),
     };
-    let unavailable = Ok(Outcome::Skipped("buy_unavailable"));
-    let Some((i, shortfall)) = buy_target(entries.as_deref(), &owed) else { return unavailable };
+    let unavailable = Ok(Sized::Skip(Outcome::Skipped("buy_unavailable")));
+    let Some((i, shortfall)) = buy_target(entries.as_deref(), owed) else { return unavailable };
     let ticker = entries.as_ref().expect("an entry was found")[i].ticker.clone().expect("a tradeable entry has a ticker");
     let Some(price) = super::tick::market_price_for(venue, bot, &ticker, Side::Buy, clock, cx).await? else { return unavailable };
-    let free = match super::tick::live_free_balance(c, venue, bot, &ticker, ticker.quote_asset_id).await? { Ok(f) => f, Err(e) => return Ok(Outcome::Failed(format!("{e:?}"))) };
+    let free = match super::tick::live_free_balance(c, venue, bot, &ticker, ticker.quote_asset_id).await? { Ok(f) => f, Err(e) => return Ok(Sized::Skip(Outcome::Failed(format!("{e:?}")))) };
     let spend = least([owed.clone(), shortfall, free]).expect("three values");
     if !spend.is_positive() { return unavailable; }
     let amount = spend.div(&price).expect("the price is positive");
     let (plan, below) = super::amount::size_order(&ticker, Side::Buy, &price, &amount, &spend, venue.rules().minimum_logic, TxKind::Rebalance)?;
     let plan = plan.with_wire_price(venue.rules(), &price, true)?;
-    if below {
-        // #abandon_below_minimum!(buying): the user's own cash left unconvertible, said once.
-        let now = clock.now();
-        if !transition_claimed(c,bot,&p,grouped_claim(claim),|tx| { super::model::log_activity(tx, bot_id, "rebalance_dust", Level::Info, plan.log_details(), now)?; clear_pending(tx, bot_id) })? {return Ok(Outcome::Skipped("changed"));}
-        return Ok(Outcome::Skipped("below_minimum"));
-    }
-    // #mark_buy_attempted!, written with the intent.
-    let intent_state = Pending { phase: PHASE_BUYING.into(), sell_transaction_id: p.sell_transaction_id, buy_transaction_id: None, remaining_quote_amount: Some(owed), buy_attempted: true };
-    place(c, venue, claim, &plan, &intent_state, false, &reconciled, clock, cx).await
+    if !below { return Ok(Sized::Order(plan, reconciled)); }
+    let whole = spend == *owed || super::amount::size_order(&ticker, Side::Buy, &price, &owed.div(&price).expect("the price is positive"), owed,
+                                                           venue.rules().minimum_logic, TxKind::Rebalance)?.1;
+    Ok(Sized::Below(plan, whole))
 }
 
 /// #place_rebalance_order: the intent and the pending phase in one transaction (placement::begin_rebalance), one send, and
