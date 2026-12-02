@@ -572,7 +572,8 @@ pub async fn run_fenced<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock:
     let bot = &claim.bot;
     // #market_open?: all crypto is open; Exchanges::Alpaca reads the clock. A clock it cannot read is skipped here (2.x
     // reads nil as open): the next evaluation asks again, and an owed buy waits at most one cadence.
-    if venue.rules().market_hours && !super::model::all_crypto(c, bot)? {
+    // The leg after a filled buy places nothing (it only ends the swap), so a closed market does not hold it.
+    if claim.filled_buy.is_none() && venue.rules().market_hours && !super::model::all_crypto(c, bot)? {
         let answer = venue.clock_result().await.value;
         if !matches!(super::clock::gate(answer, &super::model::exchange_name(c, bot)?, clock.now()), super::clock::Gate::Open) {
             super::log(&format!("[engine] bot {bot_id}: rebalance skipped: market closed"));

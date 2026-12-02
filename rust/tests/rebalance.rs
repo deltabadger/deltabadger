@@ -546,6 +546,11 @@ async fn a_handback_settles_a_lost_swap_reply_into_v2_own_pending_state() {
 /// A stopped 50/50 AAA/BBB stock basket holding 9 AAA and 1 BBB at 100: AAA sits 40 points over (sell 4). At 90/10 it is
 /// on target. An open clock, both positions, every quote at 100.
 fn stock_swap() -> (tempfile::TempDir, store::Opened, i64, [i64; 2], ScriptedTransport) {
+    let (d, o, id, assets, t, _) = stock_swap_over(json!({}));
+    (d, o, id, assets, t)
+}
+/// `stock_swap`, its script's answers replaced by `over`'s.
+fn stock_swap_over(over: Value) -> (tempfile::TempDir, store::Opened, i64, [i64; 2], ScriptedTransport, seed::Seeded) {
     let (d, o, s) = common::install_alpaca();
     let (aaa, _) = seed::add_alpaca_stock(&o.primary, &s, "AAA");
     let (bbb, _) = seed::add_alpaca_stock(&o.primary, &s, "BBB");
@@ -568,7 +573,8 @@ fn stock_swap() -> (tempfile::TempDir, store::Opened, i64, [i64; 2], ScriptedTra
         "GET /v1beta3/crypto/us/latest/trades": [ok(json!({ "trades": {} }))],
     });
     for sym in ["AAA", "BBB"] { m[format!("GET /v2/stocks/{sym}/quotes/latest")] = json!([ok(json!({ "quote": { "ap": 100, "bp": 100 } }))]); }
-    (d, o, id, [aaa, bbb], ScriptedTransport::from_script(&m))
+    m.as_object_mut().unwrap().extend(over.as_object().unwrap().clone());
+    (d, o, id, [aaa, bbb], ScriptedTransport::from_script(&m), s)
 }
 /// The web's save of a 90/10 split: the settings and the member rows it derives.
 fn edit_to_90_10(id: i64, [aaa, bbb]: [i64; 2]) -> String {
@@ -1664,4 +1670,28 @@ async fn dust_capped_lower_still_is_dust() {
     assert_eq!(posted(&t).len(), 2);
     assert_eq!(pending(&o, id), Value::Null, "ended");
     assert_eq!(dust_logs(&o), 1);
+}
+
+/// A stock swap whose buy is read filled after the close, 2 cents short: the fire waits for the open, the leg (which places
+/// nothing) ends the swap at once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_buy_read_filled_after_the_close_still_ends_its_swap() {
+    let (_d, o, id, [_, bbb], t, s) = stock_swap_over(json!({
+        "GET /v2/clock": [ok(json!({ "timestamp": "2026-09-01T18:30:00-04:00", "is_open": false, "next_open": "2026-09-02T09:30:00-04:00", "next_close": "2026-09-02T16:00:00-04:00" }))],
+        "GET /v2/orders/OBUY": [order("OBUY", "filled", "BBB", "buy", None, Some("400.02"), "4", Some("100"))],
+    }));
+    seed::insert_stock_tx(&o.primary, &s, id, bbb, "BBB", &seed::TxSpec { status: 0, external_status: Some(2), external_id: Some("OBUY".into()), order_type: 0,
+        amount: None, quote_amount: Some("400.02"), price: Some("100"), amount_exec: Some("4"), quote_amount_exec: Some("400"), created_at: "2026-09-01 12:30:05".into() });
+    let buy: i64 = one(&o, "SELECT id FROM transactions WHERE external_id = 'OBUY'");
+    let swap = json!({ "phase": "buying", "sell_transaction_id": null, "buy_transaction_id": buy, "remaining_quote_amount": "400.02", "buy_attempted": true });
+    o.primary.execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rebalance_pending', json(?1))", [swap.to_string()]).unwrap();
+    let prices = PriceCache::default();
+    let bot = model::load_bot(&o.primary, id).unwrap();
+    let cx = TickContext { credential_version: model::credential_version(&o.primary, &bot).unwrap(), prices: &prices,
+                           process_start: DateTime::<Utc>::MIN_UTC, stopping: &|| false, below_minimum: &|_, _| {}, claimed: &|_| {} };
+    let when = at(T0) + Duration::hours(6);
+    assert_eq!(rebalance::run(&o.primary, &venue(&t), id, &FixedClock(when), &cx).await.unwrap(), Outcome::Skipped("market_closed"), "the fire waits for the open");
+    assert_eq!(rebalance::run_fenced(&o.primary, &venue(&t), id, &FixedClock(when), &cx, None, Some(buy)).await.unwrap(), Outcome::Skipped("below_minimum"));
+    assert_eq!(pending(&o, id), Value::Null);
+    assert!(t.posted_orders().is_empty());
 }
