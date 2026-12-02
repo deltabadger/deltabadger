@@ -709,9 +709,8 @@ pub(crate) fn rebalance_candidate(c: &Connection, id: i64) -> Result<bool, Engin
 /// their follow-up poll and are announced, as a tick's are. A bot's failure is logged; the next fire evaluates it again.
 async fn run_rebalances<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, String)], clock: &dyn Clock, wake: &mut i64) -> Result<(), EngineError> {
     // D-REBALANCE-INSTANT-BUY (AUDIT #7): a swap whose sell has filled buys at once, not at the next fire (2.x waits for
-    // it, up to four hours, while the proceeds sit idle). D-REBALANCE-SETTLE-AT-FILL: a swap whose buy has filled is
-    // settled at once too (what is left owed is bought, or logged as dust, and the swap ends), not at the next fire, which
-    // a closed market can put a day away. One try per order: one that does not get on is the fire's again.
+    // it, up to four hours, while the proceeds sit idle). D-REBALANCE-SETTLE-AT-FILL: a swap whose buy has filled with
+    // nothing or only dust left owed ends at once too, not at the next fire, which a closed market can put a day away. One try per order: one that does not get on is the fire's again.
     for (id, tx, buy) in owed_buys(&e.primary)? {
         if e.stopping() { break; }
         if unreadable.iter().any(|(u, _)| *u == id) || !e.owed_buys.insert((id, tx)) { continue; }
@@ -848,6 +847,8 @@ async fn rebalance_bot_fenced<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock
     e.events.send(EngineEvent::OrderUpdated { bot_id: id });
     // The page's "Rebalancing…" row follows the swap's phase: a pass that moved or ended it redraws the status rows.
     if swap_marker(&e.primary, id)? != swap { e.events.send(EngineEvent::TickEnded { bot_id: id }); }
+    // The settled buy was read again: its row on the page follows (a spurious redraw costs a render).
+    if let Some(transaction_id) = filled_buy { e.events.send(EngineEvent::OrderWritten { bot_id: id, transaction_id }); }
     // An order recovered for an earlier intent carries that intent's time: found by its id instead.
     let recovered = match &outcome { Ok(super::rebalance::Outcome::Placed(tx)) => Some(*tx), _ => None };
     after_tick(e, id, &start, last_tx, recovered, clock, &producer)?;
@@ -856,7 +857,7 @@ async fn rebalance_bot_fenced<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock
 
 /// The bot's pending swap as stored (JSON text), if any.
 fn swap_marker(c: &Connection, id: i64) -> Result<Option<String>, EngineError> {
-    Ok(c.query_row("SELECT json_extract(transient_data, '$.rebalance_pending') FROM bots WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten())
+    Ok(c.query_row("SELECT transient_data -> '$.rebalance_pending' FROM bots WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten())
 }
 
 /// The status line's stored info, as text, to tell when a pass changed it (a condition write broadcasts it).

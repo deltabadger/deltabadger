@@ -1564,11 +1564,12 @@ async fn a_buy_that_fills_the_proceeds_ends_the_swap_at_once() {
     assert_eq!(dust_logs(&o), 0);
 }
 
-/// A buy cancelled (with or without a fill), one closed with nothing spent, or one whose fill the swap's own re-read finds
-/// cancelled after all: the swap keeps its buy for the fire, and nothing more is sent.
+/// A buy cancelled (with or without a fill), one closed with nothing spent, one whose fill the swap's own re-read finds
+/// cancelled after all, or one leaving more than dust owed: the swap keeps its buy for the fire, which reads it again
+/// first, and nothing more is sent.
 #[tokio::test(flavor = "current_thread")]
-async fn a_buy_not_filled_with_a_spend_stays_the_fires() {
-    for (case, answers) in [("cancelled empty", json!([filled_eth("canceled", "0")])), ("cancelled partly", json!([filled_eth("canceled", "0.04")])),
+async fn a_buy_not_filled_short_of_dust_stays_the_fires() {
+    for (case, answers) in [("remainder", json!([filled_eth("filled", "0.06")])), ("cancelled empty", json!([filled_eth("canceled", "0")])), ("cancelled partly", json!([filled_eth("canceled", "0.04")])),
                             ("closed with nothing", json!([filled_eth("filled", "0")])),
                             ("re-read cancelled", json!([filled_eth("filled", "0.108"), filled_eth("canceled", "0.04")]))] {
         let (o, id, t, _, _d) = settle_at_fill(answers, None, stopped()).await;
@@ -1593,4 +1594,18 @@ async fn a_fire_in_the_step_that_settles_the_buy_adds_no_evaluation() {
     // The swap ends balanced within its dust, so an extra evaluation would sell nothing: it would still read the venue.
     let reads = |t: &ScriptedTransport| t.requests().iter().filter(|r| r.path.contains("/v2/positions")).count();
     assert_eq!(reads(&t), reads(&quiet), "the fire in that step evaluated nothing more");
+}
+
+/// A swap marker stored as `false` (2.x reads it as idle) is no swap: the fire evaluates the bot as before.
+#[tokio::test(flavor = "current_thread")]
+async fn a_false_swap_marker_does_not_stop_the_fire() {
+    let (d, o, id, _, _) = swap_bot(stopped());
+    o.primary.execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rebalance_pending', json('false'))", []).unwrap();
+    let t = script(json!({ "GET /v2/orders/OTX-1": [order("OTX-1", "new", "BTC/USD", "sell", Some("0.00421875"), None, "0", None)] }));
+    let when = at(T0);
+    let mut e = engine(&d, &t, when);
+    e.inject_rebalance_at(when);
+    deltabadger::engine::run::step(&mut e, &FixedClock(when)).await.unwrap();
+    assert_eq!(sides(&t), vec!["BTC/USD sell"]);
+    assert_eq!(pending(&o, id)["phase"], "selling");
 }
