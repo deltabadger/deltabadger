@@ -24,6 +24,23 @@ fn normalise(out: &mut Value) {
     for (k, v) in tables.iter_mut() { if k.starts_with("snapshot_price_generation_") && !v.is_null() { *v = Value::Bool(true); } }
 }
 
+/// Calculation 9 (backfill::CALCULATION): a day is partial only for a holding with no price. 2.x also marks one partial for
+/// an unknown cost (the ledger's `incomplete`) or a quantity below zero; such a row of 2.x's, equal to Rust's in every
+/// other column, reads as Rust's. A row Rust marks partial and 2.x does not still differs.
+fn partial_is_value(v2: &mut Value, rust: &Value) {
+    for table in ["portfolio_snapshots", "portfolio_venue_snapshots"] {
+        let (Some(rows), Some(theirs)) = (v2["tables"][table].as_array_mut(), rust["tables"][table].as_array()) else { continue };
+        if rows.len() != theirs.len() { continue }
+        for (row, other) in rows.iter_mut().zip(theirs) {
+            let truthy = |v: &Value| v == &json!(1) || v == &json!(true);
+            if !truthy(&row["partial"]) || truthy(&other["partial"]) { continue }
+            let mut whole = row.clone();
+            whole["partial"] = other["partial"].clone();
+            if &whole == other { *row = whole; }
+        }
+    }
+}
+
 fn cipher() -> Arc<deltabadger::crypto::Cipher> {
     Arc::new(deltabadger::crypto::Cipher::new(&deltabadger::crypto::EncryptionKeys::resolve(&|_| None, "tracker-parity").unwrap()))
 }
@@ -232,6 +249,7 @@ async fn v2_and_rust_state_identical_figures_snapshots_and_locks_across_the_trac
         let mut v2_out = read(&d.join("expected.json"));
         normalise(&mut v2_out);
         normalise(&mut rust_out);
+        partial_is_value(&mut v2_out, &rust_out);
         // A transport failure ends both runs with it: 2.x raises Client::TransientNetworkError wrapping Faraday's error, Rust
         // states the transport's message. The text is each side's own; that both ended on it is compared.
         if scenario["transport_failure"] == true {

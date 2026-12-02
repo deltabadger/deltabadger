@@ -563,8 +563,6 @@ pl:
             missing: "Brak ceny rynkowej dla %{assets} na %{venue}."
             missing_anywhere: "Brak ceny rynkowej dla %{assets}."
             chart_missing: "Wykres nie pokazuje wartości rynkowej %{assets} na %{venue} w dniach bez ceny."
-            opening_unknown: "Wartość początkowa %{assets} na %{venue} jest nieznana."
-            chart_incomplete: "Niektóre dni na wykresie są niekompletne."
             chart_missing_causes: "Dzieje się tak, gdy nie wiadomo, które aktywo było w posiadaniu, lub brakuje użytecznej ceny, na przykład po wycofaniu z obrotu, zmianie nazwy lub braku kursu wymiany. Komunikat zniknie, gdy te aktywa będzie można wycenić."
             transfer_conflict: "Transferu %{assets} z %{date} nie udało się dopasować do drugiej strony, więc każda strona jest liczona tam, gdzie została zaksięgowana."
             chart_stale: "Wykres może nadal pokazywać wartości sprzed niedawnej zmiany w sposobie rozpoznawania aktywów. Zaktualizuje się, gdy historia zostanie przeliczona."

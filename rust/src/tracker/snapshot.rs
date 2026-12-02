@@ -55,8 +55,10 @@ pub fn today_row_on(c: &Connection, user_id: i64, scope: &Scope, ledger: &Summar
     // A holding valued without a market price (other cash at par) marks the day partial too (PLAN-venue-prices S1):
     // the chart says so for as long as this point is stored.
     let unpriced = !f.all_priced();
+    // Not `ledger.incomplete` (2.x's): an unknown cost is the figures', not the day's value, and a crypto account has one
+    // for good, so every day would read partial (backfill CALCULATION 9).
     Ok(Some(Day { value: f.value, invested: f.invested, held_value: Some(held_value), held_cost: Some(held_cost),
-                  partial: crate::sync::cache::stale(c, user_id, scope).map_err(|_| FiguresError::Data("balance cache provenance unavailable".into()))? || partial(c, user_id, &balances)? || ledger.incomplete || unpriced }))
+                  partial: crate::sync::cache::stale(c, user_id, scope).map_err(|_| FiguresError::Data("balance cache provenance unavailable".into()))? || partial(c, user_id, &balances)? || unpriced }))
 }
 
 /// `venues`, by account (#710 slice 5): the accounts the user has rows or balances on, by id; a number 1 with rows and no

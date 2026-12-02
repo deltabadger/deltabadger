@@ -563,8 +563,6 @@ sv:
             missing: "Inget marknadspris för %{assets} på %{venue}."
             missing_anywhere: "Inget marknadspris för %{assets}."
             chart_missing: "Diagrammet visar inte marknadsvärdet för %{assets} på %{venue} för dagar utan pris."
-            opening_unknown: "Startvärdet för %{assets} på %{venue} är okänt."
-            chart_incomplete: "Vissa dagar i diagrammet är ofullständiga."
             chart_missing_causes: "Det händer när det är oklart vilken tillgång som innehades, eller när inget användbart pris finns, till exempel efter en avnotering, ett namnbyte eller en saknad växelkurs. Det försvinner när innehaven kan värderas."
             transfer_conflict: "Överföringen av %{assets} den %{date} kunde inte matchas mot sin andra sida, så varje sida räknas där den bokfördes."
             chart_stale: "Diagrammet kan fortfarande visa värden från före en nylig ändring av hur tillgångar identifieras. Det uppdateras när historiken har räknats om."

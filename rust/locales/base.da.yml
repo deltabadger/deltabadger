@@ -563,8 +563,6 @@ da:
             missing: "Ingen markedspris for %{assets} på %{venue}."
             missing_anywhere: "Ingen markedspris for %{assets}."
             chart_missing: "Diagrammet viser ikke markedsværdien af %{assets} på %{venue} på dage uden pris."
-            opening_unknown: "Startværdien af %{assets} på %{venue} er ukendt."
-            chart_incomplete: "Nogle dage i diagrammet er ufuldstændige."
             chart_missing_causes: "Det sker, når det ikke er klart, hvilket aktiv der blev holdt, eller der ikke findes en brugbar pris, for eksempel efter en afnotering, en omdøbning eller en manglende valutakurs. Det forsvinder, når beholdningerne kan værdiansættes."
             transfer_conflict: "Overførslen af %{assets} den %{date} kunne ikke matches med sin anden side, så hver side tælles, hvor den blev bogført."
             chart_stale: "Diagrammet kan stadig vise værdier fra før en nylig ændring i, hvordan beholdninger identificeres. Det opdateres, når historikken er genberegnet."

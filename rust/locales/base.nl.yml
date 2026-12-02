@@ -561,8 +561,6 @@ nl:
             missing: "Geen marktprijs voor %{assets} op %{venue}."
             missing_anywhere: "Geen marktprijs voor %{assets}."
             chart_missing: "De grafiek toont de marktwaarde van %{assets} op %{venue} niet voor dagen zonder prijs."
-            opening_unknown: "De beginwaarde van %{assets} op %{venue} is onbekend."
-            chart_incomplete: "Sommige dagen in de grafiek zijn onvolledig."
             chart_missing_causes: "Dit gebeurt als niet duidelijk is welk asset werd aangehouden, of er geen bruikbare prijs is, bijvoorbeeld na een delisting, een naamswijziging of een ontbrekende wisselkoers. Het verdwijnt zodra deze assets gewaardeerd kunnen worden."
             transfer_conflict: "De overboeking van %{assets} op %{date} kon niet aan de andere kant worden gekoppeld, dus elke kant telt waar hij is geboekt."
             chart_stale: "De grafiek kan nog waarden tonen van vóór een recente wijziging in hoe assets worden herkend. Hij wordt bijgewerkt zodra de geschiedenis opnieuw is berekend."

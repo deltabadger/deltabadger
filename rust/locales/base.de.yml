@@ -561,8 +561,6 @@ de:
             missing: "Kein Marktpreis für %{assets} auf %{venue}."
             missing_anywhere: "Kein Marktpreis für %{assets}."
             chart_missing: "Das Diagramm zeigt den Marktwert von %{assets} auf %{venue} an Tagen ohne Preis nicht."
-            opening_unknown: "Der Anfangswert von %{assets} auf %{venue} ist unbekannt."
-            chart_incomplete: "Einige Tage im Diagramm sind unvollständig."
             chart_missing_causes: "Das passiert, wenn unklar ist, welches Asset gehalten wurde, oder kein verwendbarer Preis vorliegt, etwa nach einem Delisting, einer Umbenennung oder einem fehlenden Wechselkurs. Der Hinweis verschwindet, sobald diese Bestände bewertet werden können."
             transfer_conflict: "Der Transfer von %{assets} am %{date} ließ sich nicht seiner Gegenseite zuordnen, daher zählt jede Seite dort, wo sie gebucht wurde."
             chart_stale: "Das Diagramm zeigt möglicherweise noch Werte von vor einer kürzlichen Änderung bei der Zuordnung der Bestände. Es wird aktualisiert, sobald der Verlauf neu berechnet wurde."

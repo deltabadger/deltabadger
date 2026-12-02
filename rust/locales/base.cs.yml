@@ -570,8 +570,6 @@ cs:
             missing: "Pro %{assets} na %{venue} není k dispozici tržní cena."
             missing_anywhere: "Pro %{assets} není k dispozici tržní cena."
             chart_missing: "Graf neukazuje tržní hodnotu %{assets} na %{venue} ve dnech bez ceny."
-            opening_unknown: "Počáteční hodnota %{assets} na %{venue} není známa."
-            chart_incomplete: "Některé dny v grafu jsou neúplné."
             chart_missing_causes: "Stává se to, když není jasné, které aktivum bylo drženo, nebo neexistuje použitelná cena, například po stažení z burzy, přejmenování nebo chybějícím směnném kurzu. Zmizí, jakmile bude možné tato aktiva ocenit."
             transfer_conflict: "Převod %{assets} dne %{date} se nepodařilo spárovat s jeho druhou stranou, proto se každá strana počítá tam, kde byla zaúčtována."
             chart_stale: "Graf může stále ukazovat hodnoty z doby před nedávnou změnou v tom, jak se určují aktiva. Aktualizuje se, jakmile bude historie přepočítána."

@@ -454,7 +454,7 @@
           "f": "408c766666666666"
         },
         "invested_usd": 1000,
-        "partial": 1,
+        "partial": 0,
         "user_id": 1,
         "value_usd": {
           "f": "408f966666666666"
@@ -774,7 +774,7 @@
           "f": "408c766666666666"
         },
         "held_cost_usd": 900,
-        "partial": 1
+        "partial": 0
       }
     ],
     "wash_sale_locks": [],
