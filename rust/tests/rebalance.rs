@@ -1654,3 +1654,14 @@ async fn a_request_outlives_the_settling_of_a_buy() {
     assert_eq!(pending(&o, id), Value::Null, "the leg ended the swap");
     assert!(requested(&o, id), "the request stays");
 }
+
+/// 2 cents owed, the order capped lower still by the cash at hand (1 cent): all of it is dust, and the swap ends.
+#[tokio::test(flavor = "current_thread")]
+async fn dust_capped_lower_still_is_dust() {
+    let cash = |c: &str| ok(json!({ "cash": c, "non_marginable_buying_power": c }));
+    let (o, id, t, _, _d) = settle_at_fill(json!([filled_eth("filled", "0.107992")]), None, stopped(),
+                                           json!({ "GET /v2/account": [cash("100000"), cash("100000"), cash("0.01")] })).await;
+    assert_eq!(posted(&t).len(), 2);
+    assert_eq!(pending(&o, id), Value::Null, "ended");
+    assert_eq!(dust_logs(&o), 1);
+}

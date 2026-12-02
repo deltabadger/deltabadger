@@ -914,7 +914,7 @@ async fn place_pending_buy<V: Venue + Attributed>(c: &Connection, venue: &V, cla
 }
 
 /// What an owed buy comes to: an order, one under the venue's minimum, or no order this pass.
-/// `Below` carries whether it is the whole of `owed` (not capped by the member's shortfall or the free quote).
+/// `Below` carries whether all of `owed`, uncapped by the member's shortfall or the free quote, is under the minimum too.
 enum Sized { Order(OrderPlan, super::splits::Snapshot), Below(OrderPlan, bool), Skip(Outcome) }
 
 /// #rebalance_buy_order_data: `owed` into the most underweight member, capped by its shortfall against the cash-inclusive
@@ -936,7 +936,10 @@ async fn size_pending_buy<V: Venue + Attributed>(c: &Connection, venue: &V, clai
     let amount = spend.div(&price).expect("the price is positive");
     let (plan, below) = super::amount::size_order(&ticker, Side::Buy, &price, &amount, &spend, venue.rules().minimum_logic, TxKind::Rebalance)?;
     let plan = plan.with_wire_price(venue.rules(), &price, true)?;
-    Ok(if below { Sized::Below(plan, spend == *owed) } else { Sized::Order(plan, reconciled) })
+    if !below { return Ok(Sized::Order(plan, reconciled)); }
+    let whole = spend == *owed || super::amount::size_order(&ticker, Side::Buy, &price, &owed.div(&price).expect("the price is positive"), owed,
+                                                           venue.rules().minimum_logic, TxKind::Rebalance)?.1;
+    Ok(Sized::Below(plan, whole))
 }
 
 /// #place_rebalance_order: the intent and the pending phase in one transaction (placement::begin_rebalance), one send, and
