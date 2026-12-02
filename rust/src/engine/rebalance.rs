@@ -528,12 +528,14 @@ pub fn candidate(bot: &Bot) -> bool {
 /// new is decided, and a REBALANCE one still unknown a full absence window after it was sent halts the swap as 2.x
 /// halts an unknown placement outright (the sanctioned divergence: 2.x halts at once, the engine asks the venue first).
 pub async fn run<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn Clock, cx: &TickContext<'_>) -> Result<Outcome, EngineError> {
-    run_fenced(c, venue, bot_id, clock, cx, None).await
+    run_fenced(c, venue, bot_id, clock, cx, None, None).await
 }
 
 /// `run`, whose orders are also fenced on the bot's run generation being `generation` (D-REBALANCE-ON-START: a start landing
 /// while a requested evaluation is sized refuses its intent; that start asks for its own evaluation).
-pub async fn run_fenced<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn Clock, cx: &TickContext<'_>, generation: Option<i64>) -> Result<Outcome, EngineError> {
+/// `filled_buy`: the engine's leg after a swap's buy filled (run.rs owed_buys), see Claim::filled_buy.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_fenced<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &dyn Clock, cx: &TickContext<'_>, generation: Option<i64>, filled_buy: Option<i64>) -> Result<Outcome, EngineError> {
     let handle = crate::venue::Handle::new(venue, cx.credential_version.clone());
     let venue = &handle;
     let bot = super::model::load_bot(c, bot_id)?;
@@ -553,7 +555,7 @@ pub async fn run_fenced<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock:
     }
     let bot = super::model::load_bot(c, bot_id)?;
     // The pass's one read of what it decides from, before its first await (the clock below).
-    let mut claim = Claim { composition: super::placement::composition_snapshot(c, &bot)?, bot, refused: None, generation };
+    let mut claim = Claim { composition: super::placement::composition_snapshot(c, &bot)?, bot, refused: None, generation, filled_buy };
     let bot = &claim.bot;
     // The placement barrier: nothing is sized while a reversal's cancels are not recorded (begin refuses it anyway).
     if super::reversal::barred(bot) { return Ok(Outcome::Skipped("reversal_pending")); }
@@ -591,11 +593,18 @@ pub(crate) struct Claim { pub(crate) bot: Bot, pub(crate) composition: Value,
                          /// A grouped bot's refresh refused this pass (PLAN index-as-ingredient §3.4): nothing new is sized from it.
                          pub(crate) refused: Option<String>,
                          /// The run generation its orders are fenced on (`run_fenced`); None for the fire's own evaluations.
-                         pub(crate) generation: Option<i64> }
+                         pub(crate) generation: Option<i64>,
+                         /// The buy this pass settles at once after it filled (D-REBALANCE-SETTLE-AT-FILL): the pass only
+                         /// resumes that buy, and only if it is still closed with a positive spend once refreshed; anything
+                         /// else is the fire's. None for every other evaluation.
+                         pub(crate) filled_buy: Option<i64> }
 
 /// Bot::Rebalancer#rebalance!.
 async fn rebalance<V: Venue + Attributed>(c: &Connection, venue: &V, mut claim: Claim, clock: &dyn Clock, cx: &TickContext<'_>) -> Result<Outcome, EngineError> {
     if pending(&claim.bot.transient)?.is_some_and(|p| p.phase == PHASE_AMBIGUOUS) { return Ok(Outcome::Skipped("ambiguous")); }
+    if let Some(buy) = claim.filled_buy {
+        if !pending(&claim.bot.transient)?.is_some_and(|p| p.phase == PHASE_BUYING && p.buy_transaction_id == Some(buy)) { return Ok(Outcome::Skipped("changed")); }
+    }
     super::composition::promote_orphans(c, claim.bot.id, clock.now())?;
     if super::composition::liquidation_in_flight(c, &claim.bot, clock.now())? || super::composition::redeploy_in_flight(c, &claim.bot)? {
         return Ok(Outcome::Skipped("not_due"));
@@ -849,6 +858,7 @@ async fn resume_buying<V: Venue + Attributed>(c: &Connection, venue: &V, claim: 
     refresh(c, venue, bot, id, now).await;
     let row = pending_row(c, bot.id, Some(id))?.ok_or_else(|| EngineError::Data(format!("transaction {id} vanished")))?;
     if !row.terminal() { return Ok(Outcome::Skipped("waiting_for_buy")); }
+    if claim.filled_buy.is_some() && !(row.external_status == Some(2) && row.realized().is_some_and(|f| f.is_positive())) { return Ok(Outcome::Skipped("buy_unsettled")); }
     if row.abandoned() { if !transition(c,bot,&p,|tx|halt(tx,bot.id,"buy abandoned",now))? {return Ok(Outcome::Skipped("changed"));} return Ok(Outcome::Skipped("ambiguous")); }
     let Some(filled) = row.realized() else { return Ok(Outcome::Skipped("fill_unknown")) };
     let remaining = &p.remaining_quote_amount.clone().unwrap_or_else(BigDec::zero) - &filled;

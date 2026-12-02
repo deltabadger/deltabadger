@@ -1479,10 +1479,10 @@ async fn a_requested_evaluation_is_fenced_on_the_run_generation() {
     let bot = model::load_bot(&o.primary, id).unwrap();
     let cx = TickContext { credential_version: model::credential_version(&o.primary, &bot).unwrap(), prices: &prices,
                            process_start: DateTime::<Utc>::MIN_UTC, stopping: &|| false, below_minimum: &|_, _| {}, claimed: &|_| {} };
-    let out = rebalance::run_fenced(&o.primary, &venue(&t), id, &FixedClock(at(T0)), &cx, Some(g - 1)).await.unwrap();
+    let out = rebalance::run_fenced(&o.primary, &venue(&t), id, &FixedClock(at(T0)), &cx, Some(g - 1), None).await.unwrap();
     assert_eq!(out, Outcome::Skipped("changed"));
     assert!(posted(&t).is_empty());
-    assert!(matches!(rebalance::run_fenced(&o.primary, &venue(&t), id, &FixedClock(at(T0)), &cx, Some(g)).await.unwrap(), Outcome::Placed(_)));
+    assert!(matches!(rebalance::run_fenced(&o.primary, &venue(&t), id, &FixedClock(at(T0)), &cx, Some(g), None).await.unwrap(), Outcome::Placed(_)));
 }
 
 /// D-REBALANCE-ON-START's triggers: a start, and a save that turns the rule on or moves its threshold while on. A save
@@ -1514,4 +1514,83 @@ async fn a_start_and_a_rule_save_ask_for_an_evaluation() {
     assert_eq!(started.status, 200, "{}", started.body);
     assert_eq!(model::load_bot(&o.primary, id).unwrap().status, deltabadger::enums::BotStatus::Scheduled);
     assert!(requested(&o, id), "a start asks");
+}
+
+/// D-REBALANCE-SETTLE-AT-FILL: the swap of the_owed_buy_goes_out…, its buy answered by `buy` (each answer once, the last
+/// repeated). Steps the engine a minute apart from two minutes after the sell; returns the engine's events per step.
+async fn settle_at_fill(buy: Value, fire_at: Option<u32>, spec: BotSpec) -> (store::Opened, i64, ScriptedTransport, Vec<Vec<deltabadger::engine::events::EngineEvent>>, tempfile::TempDir) {
+    use deltabadger::engine::polling;
+    let (d, o, id, _, _) = swap_bot(spec);
+    let t = script(json!({ "GET /v2/orders/OTX-1": [sold_btc("0.00421875", Some("64000"), "filled")], "GET /v2/orders/OTX-2": buy }));
+    assert!(matches!(evaluate(&o, &t, id, at(T0)).await, Outcome::Placed(_)));
+    polling::sweep(&o.primary, &venue(&t), &model::load_bot(&o.primary, id).unwrap(), at(T0) + Duration::minutes(1)).await.unwrap();
+    let when = at(T0) + Duration::minutes(2);
+    let mut e = engine(&d, &t, when);
+    let mut rx = e.subscribe_to(deltabadger::engine::events::EngineEvent::is_live);
+    let mut seen = vec![];
+    for m in 0..12 {
+        let now = when + Duration::minutes(m);
+        if fire_at == Some(m as u32) { e.inject_rebalance_at(now); }
+        deltabadger::engine::run::step(&mut e, &FixedClock(now)).await.unwrap();
+        let mut step = vec![];
+        while let Ok(ev) = rx.try_recv() { step.push(ev); }
+        seen.push(step);
+    }
+    (o, id, t, seen, d)
+}
+fn filled_eth(status: &str, filled: &str) -> Value { order("OTX-2", status, "ETH/USD", "buy", None, Some("270"), filled, Some("2500")) }
+fn dust_logs(o: &store::Opened) -> usize { events(o).iter().filter(|e| *e == "rebalance_dust").count() }
+
+/// The buy filled 2 cents short of the proceeds: the step that reads the fill ends the swap (the 2 cents logged as dust),
+/// with the page told, not the next fire (on a stock venue, a closed market can put that a day away).
+#[tokio::test(flavor = "current_thread")]
+async fn a_filled_buy_short_by_dust_ends_the_swap_at_the_step_that_reads_it() {
+    let (o, id, t, seen, _d) = settle_at_fill(json!([filled_eth("filled", "0.107992")]), None, stopped()).await;
+    assert_eq!(sides(&t), vec!["BTC/USD sell", "ETH/USD buy"], "no third order");
+    assert_eq!(pending(&o, id), Value::Null, "the swap ended");
+    assert_eq!(dust_logs(&o), 1, "the 2 cents said once");
+    use deltabadger::engine::events::EngineEvent;
+    let read = seen.iter().position(|s| s.iter().any(|e| matches!(e, EngineEvent::OrderWritten { .. }))).expect("a step polled the buy");
+    assert!(seen[read].contains(&EngineEvent::TickEnded { bot_id: id }), "the page is told in the step that read the fill: {seen:?}");
+    assert!(seen[read + 1..].iter().all(Vec::is_empty), "and nothing after: {seen:?}");
+}
+
+/// A buy that filled the proceeds exactly ends the swap the same way, with nothing logged.
+#[tokio::test(flavor = "current_thread")]
+async fn a_buy_that_fills_the_proceeds_ends_the_swap_at_once() {
+    let (o, id, t, _, _d) = settle_at_fill(json!([filled_eth("filled", "0.108")]), None, stopped()).await;
+    assert_eq!(posted(&t).len(), 2);
+    assert_eq!(pending(&o, id), Value::Null);
+    assert_eq!(dust_logs(&o), 0);
+}
+
+/// A buy cancelled (with or without a fill), one closed with nothing spent, or one whose fill the swap's own re-read finds
+/// cancelled after all: the swap keeps its buy for the fire, and nothing more is sent.
+#[tokio::test(flavor = "current_thread")]
+async fn a_buy_not_filled_with_a_spend_stays_the_fires() {
+    for (case, answers) in [("cancelled empty", json!([filled_eth("canceled", "0")])), ("cancelled partly", json!([filled_eth("canceled", "0.04")])),
+                            ("closed with nothing", json!([filled_eth("filled", "0")])),
+                            ("re-read cancelled", json!([filled_eth("filled", "0.108"), filled_eth("canceled", "0.04")]))] {
+        let (o, id, t, _, _d) = settle_at_fill(answers, None, stopped()).await;
+        assert_eq!(posted(&t).len(), 2, "{case}: nothing more sent");
+        assert_eq!(pending(&o, id)["buy_transaction_id"], one::<i64>(&o, "SELECT id FROM transactions WHERE external_id = 'OTX-2'"), "{case}: the swap keeps its buy");
+        assert_eq!(pending(&o, id)["remaining_quote_amount"], "270.0", "{case}: still owed in full");
+    }
+}
+
+/// The fire due in the step that settles the buy evaluates nothing more: one evaluation per pass, so no fresh sell
+/// (the scripted positions still read the basket off target, so a second evaluation would sell).
+#[tokio::test(flavor = "current_thread")]
+async fn a_fire_in_the_step_that_settles_the_buy_adds_no_evaluation() {
+    use deltabadger::engine::events::EngineEvent;
+    let (_, id, _, seen, _d) = settle_at_fill(json!([filled_eth("filled", "0.107992")]), None, stopped().with("rebalance_threshold", json!(0.000001))).await;
+    let step = seen.iter().position(|s| s.iter().any(|e| matches!(e, EngineEvent::OrderWritten { .. }))).unwrap();
+    assert!(seen[step].contains(&EngineEvent::TickEnded { bot_id: id }));
+    let (_, _, quiet, _, _d) = settle_at_fill(json!([filled_eth("filled", "0.107992")]), None, stopped().with("rebalance_threshold", json!(0.000001))).await;
+    let (o, id, t, _, _d) = settle_at_fill(json!([filled_eth("filled", "0.107992")]), Some(step as u32), stopped().with("rebalance_threshold", json!(0.000001))).await;
+    assert_eq!(pending(&o, id), Value::Null, "settled by the leg");
+    assert_eq!(sides(&t), vec!["BTC/USD sell", "ETH/USD buy"]);
+    // The swap ends balanced within its dust, so an extra evaluation would sell nothing: it would still read the venue.
+    let reads = |t: &ScriptedTransport| t.requests().iter().filter(|r| r.path.contains("/v2/positions")).count();
+    assert_eq!(reads(&t), reads(&quiet), "the fire in that step evaluated nothing more");
 }
