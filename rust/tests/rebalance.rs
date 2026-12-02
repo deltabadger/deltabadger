@@ -1554,6 +1554,8 @@ async fn a_filled_buy_short_by_dust_ends_the_swap_at_the_step_that_reads_it() {
     use deltabadger::engine::events::EngineEvent;
     let read = seen.iter().position(|s| s.iter().any(|e| matches!(e, EngineEvent::OrderWritten { .. }))).expect("a step polled the buy");
     assert!(seen[read].contains(&EngineEvent::TickEnded { bot_id: id }), "the page is told in the step that read the fill: {seen:?}");
+    let last = |want: fn(&EngineEvent) -> bool| seen[read].iter().rposition(want).unwrap();
+    assert!(last(|e| matches!(e, EngineEvent::OrderWritten { .. })) < last(|e| matches!(e, EngineEvent::TickEnded { .. })), "the buy's row, then what was logged after it");
     assert!(seen[read + 1..].iter().all(Vec::is_empty), "and nothing after: {seen:?}");
 }
 
@@ -1631,4 +1633,24 @@ async fn a_remainder_left_to_the_fire_is_bought_by_a_fire_in_the_same_pass() {
     let (o, id, t, _, _d) = settle_at_fill(json!([filled_eth("filled", "0.06")]), Some(step as u32), stopped(), open).await;
     assert_eq!(posted(&t).get(2), Some(&("ETH/USD".into(), "buy".into(), "120.00".into())), "the 120 left after 150 of 270");
     assert_eq!(pending(&o, id)["remaining_quote_amount"], "120.0");
+}
+
+/// A start's request on a bot whose swap the leg ends is not answered by it (no drift was checked): the next pass evaluates.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_outlives_the_settling_of_a_buy() {
+    use deltabadger::engine::events::EngineEvent;
+    let (_, _, _, seen, _d) = settle_at_fill(json!([filled_eth("filled", "0.107992")]), None, stopped(), json!({})).await;
+    let step = seen.iter().position(|s| s.iter().any(|e| matches!(e, EngineEvent::OrderWritten { .. }))).unwrap();
+    assert!(step > 0);
+    let (d, o, id, _, _) = swap_bot(stopped());
+    let t = script(json!({ "GET /v2/orders/OTX-1": [sold_btc("0.00421875", Some("64000"), "filled")], "GET /v2/orders/OTX-2": [filled_eth("filled", "0.107992")] }));
+    assert!(matches!(evaluate(&o, &t, id, at(T0)).await, Outcome::Placed(_)));
+    deltabadger::engine::polling::sweep(&o.primary, &venue(&t), &model::load_bot(&o.primary, id).unwrap(), at(T0) + Duration::minutes(1)).await.unwrap();
+    let when = at(T0) + Duration::minutes(2);
+    let mut e = engine(&d, &t, when);
+    for m in 0..step as i64 { deltabadger::engine::run::step(&mut e, &FixedClock(when + Duration::minutes(m))).await.unwrap(); }
+    request(&o, id, when + Duration::minutes(step as i64));
+    deltabadger::engine::run::step(&mut e, &FixedClock(when + Duration::minutes(step as i64))).await.unwrap();
+    assert_eq!(pending(&o, id), Value::Null, "the leg ended the swap");
+    assert!(requested(&o, id), "the request stays");
 }

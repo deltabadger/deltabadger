@@ -710,15 +710,17 @@ pub(crate) fn rebalance_candidate(c: &Connection, id: i64) -> Result<bool, Engin
 async fn run_rebalances<F: VenueFactory>(e: &mut Engine<F>, unreadable: &[(i64, String)], clock: &dyn Clock, wake: &mut i64) -> Result<(), EngineError> {
     // D-REBALANCE-INSTANT-BUY (AUDIT #7): a swap whose sell has filled buys at once, not at the next fire (2.x waits for
     // it, up to four hours, while the proceeds sit idle). D-REBALANCE-SETTLE-AT-FILL: a swap whose buy has filled with
-    // nothing or only dust left owed ends at once too, not at the next fire, which a closed market can put a day away. One try per order: one that does not get on is the fire's again.
+    // nothing or only dust left owed ends at once too, not at the next fire, which a closed market can put a day away.
+    // One try per order: one that does not get on is the fire's again.
     // The swaps the leg ended this pass: the fire, if due, does not evaluate them again (one evaluation per pass).
     let mut ended = vec![];
     for (id, tx, buy) in owed_buys(&e.primary)? {
         if e.stopping() { break; }
         if unreadable.iter().any(|(u, _)| *u == id) || !e.owed_buys.insert((id, tx)) { continue; }
-        let request = check_marker(&e.primary, id)?;
+        let request = if buy { None } else { check_marker(&e.primary, id)? };
         let done = rebalance_bot_fenced(e, id, clock, None, buy.then_some(tx)).await;
-        evaluated(e, id, request)?;
+        // Settling a buy checks no drift: a start's request (rebalance::CHECK_KEY) is kept, for the next pass.
+        if buy { e.rebalanced.insert(id); } else { evaluated(e, id, request)?; }
         if buy && swap_marker(&e.primary, id)?.is_none() { ended.push(id); }
         let leg = if buy { "settle after its buy" } else { "buy after its sell" };
         match done {
@@ -847,10 +849,11 @@ async fn rebalance_bot_fenced<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock
                            stopping: &stopping, below_minimum: &|_, _| {}, claimed: &|_| {} };
     let outcome = super::rebalance::run_fenced(&e.primary, &venue, id, clock, &cx, generation, filled_buy).await;
     e.events.send(EngineEvent::OrderUpdated { bot_id: id });
+    // The settled buy was read again: its row on the page follows (a spurious redraw costs a render), before what the
+    // pass logged after it.
+    if let Some(transaction_id) = filled_buy { e.events.send(EngineEvent::OrderWritten { bot_id: id, transaction_id }); }
     // The page's "Rebalancing…" row follows the swap's phase: a pass that moved or ended it redraws the status rows.
     if swap_marker(&e.primary, id)? != swap { e.events.send(EngineEvent::TickEnded { bot_id: id }); }
-    // The settled buy was read again: its row on the page follows (a spurious redraw costs a render).
-    if let Some(transaction_id) = filled_buy { e.events.send(EngineEvent::OrderWritten { bot_id: id, transaction_id }); }
     // An order recovered for an earlier intent carries that intent's time: found by its id instead.
     let recovered = match &outcome { Ok(super::rebalance::Outcome::Placed(tx)) => Some(*tx), _ => None };
     after_tick(e, id, &start, last_tx, recovered, clock, &producer)?;
