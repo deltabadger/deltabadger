@@ -801,6 +801,7 @@ pub const HANDBACK_STATE: &[(Held, &str, Handback)] = {
         (Bot, "liquidation_selling_since.holdings", Refuses("liquidation request pending; run the engine before handing back")),
         (Bot, "rust_amount_limit_stops_pending", Settled), (Bot, "rust_condition_check_dead", Settled), (Bot, "rust_condition_info", Settled),
         (Bot, "rust_condition_info_wanted", Settled), (Bot, "rust_open_orders_wanted", Settled), (Bot, "rust_defer_until", Settled), (Bot, "rust_continue_start", Settled),
+        (Bot, "rust_rebalance_check", Settled),
         (Bot, "rust_index_resync", Adopted),
         // A17-4 r18: a composition's provenance; 2.x never reads it, and the next claim removes it.
         (Bot, "rust_composed_index", Ignored),
@@ -911,7 +912,8 @@ pub async fn hand_back_since<F: VenueFactory>(lock: &EngineLock, o: &Opened, fac
         tx.execute("UPDATE bots SET status = ?1, updated_at = ?2 WHERE id = ?3", params![scheduled, crate::codec::format_time(now), id])?;
     }
     // The check's death marker, and the status line's stored info and waiting requests (2.x's own cache starts empty).
-    for key in [super::conditions::DEAD, super::conditions::INFO_KEY, super::conditions::INFO_WANTED_KEY, super::polling::REFRESH_KEY, super::accounting::BASIS_KEY] {
+    for key in [super::conditions::DEAD, super::conditions::INFO_KEY, super::conditions::INFO_WANTED_KEY, super::polling::REFRESH_KEY, super::accounting::BASIS_KEY,
+                super::rebalance::CHECK_KEY] {
         tx.execute(&format!("UPDATE bots SET transient_data = json_remove(transient_data, '$.{key}') WHERE json_type(transient_data, '$.{key}') IS NOT NULL"), [])?;
     }
     let scheduled: usize = tx.query_row("SELECT count(*) FROM bots WHERE status = ?1", [scheduled], |r| r.get::<_, i64>(0))? as usize;

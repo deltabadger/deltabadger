@@ -44,7 +44,7 @@ pub async fn run<V: Venue>(c: &Connection, venue: &V, id: i64, holdings: &Value,
     if matches!(bot.status,BotStatus::Deleted | BotStatus::Archived) { return refuse(c,id,json!("archived"),clock); }
     if model::key_pending(c,&bot)? || model::key_fenced(c,&bot)? { return refuse(c,id,json!("api_key_pending"),clock); }
     let names = named(holdings)?;
-    let mut claim = rebalance::Claim { composition: placement::composition_snapshot(c,&bot)?, bot, refused: None };
+    let mut claim = rebalance::Claim { composition: placement::composition_snapshot(c,&bot)?, bot, refused: None, generation: None };
     // Market first, using only the named assets. The ledger resolves legacy names without a price read.
     if venue.rules().market_hours {
         let subject = crate::figures::db::Subject::load(c,id).map_err(data)?;

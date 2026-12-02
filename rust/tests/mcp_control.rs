@@ -137,12 +137,21 @@ async fn control_transcripts() {
         // the exact request, then compare every other primary column and JSON key.
         let name=dir.file_name().unwrap().to_string_lossy();
         let mut requests=0;
+        let mut checks=0;
         for (row,v2) in got["rows"]["bots"].as_array_mut().unwrap().iter_mut().zip(want["rows"]["bots"].as_array().unwrap()) {
             // Plan CI T3b: the composition resync 2.x enqueues (Bots::DcaIndex#start, #resync_index_composition) is the
             // engine's marker on the row; tests/web_actions.rs and tests/index_resync.rs pin when it is written.
             if let Some(marker)=row["transient_data"].as_object_mut().unwrap().shift_remove("rust_index_resync") {
                 assert_eq!(row["type"],"Bots::DcaIndex","{name}");
                 assert!(marker["n"].as_i64().is_some_and(|n| n>0) && marker["at"].is_string(),"{name}: {marker}");
+            }
+            // D-REBALANCE-ON-START: a save that turned the rule on or moved its threshold asks the engine for an evaluation
+            // (2.x has none: its fire comes at the next four-hourly run); tests/rebalance.rs pins when it is written.
+            if let Some(request)=row["transient_data"].as_object_mut().unwrap().shift_remove("rust_rebalance_check") {
+                assert!(["settings_form_case_rules","settings_form_order","settings_form_rebalance_enabled_1"].contains(&name.as_ref()),"{name}: {request}");
+                assert!(request["n"]==1 && request["until"].is_i64(),"{name}: {request}");
+                assert!(matches!(&row["settings"]["rebalance_enabled"],Value::Bool(true)) || row["settings"]["rebalance_enabled"]==1 || row["settings"]["rebalance_enabled"]=="true","{name}");
+                checks+=1;
             }
             if let Some(request)=row["transient_data"].as_object_mut().unwrap().shift_remove("rust_continue_start") {
                 requests+=1;
@@ -312,6 +321,7 @@ async fn control_transcripts() {
         if let Err(why)=tax_difference(&name,&mut want,&got) { failures.push(format!("{name} (listed divergence): {why}")); continue; }
         let continuation=["start_continue_created","start_continue_empty","start_continue_within"].contains(&name.as_ref());
         assert_eq!(requests,usize::from(continuation),"{name}");
+        assert_eq!(checks,usize::from(["settings_form_case_rules","settings_form_order","settings_form_rebalance_enabled_1"].contains(&name.as_ref())),"{name}");
         if got!=want {
             failures.push(dir.file_name().unwrap().to_string_lossy().to_string());
             for (i,(g,w)) in got["responses"].as_array().unwrap().iter().zip(want["responses"].as_array().unwrap()).enumerate() {

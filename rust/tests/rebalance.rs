@@ -1348,3 +1348,170 @@ async fn the_owed_buy_goes_out_at_the_next_step_after_the_sell_fills() {
     deltabadger::engine::run::step(&mut e, &FixedClock(when + Duration::minutes(1))).await.unwrap();
     assert_eq!(posted(&t).len(), 2, "one buy, never a second");
 }
+
+/// D-REBALANCE-ON-START: an engine over the install, as the instant-buy test builds it.
+fn engine(d: &tempfile::TempDir, t: &ScriptedTransport, when: DateTime<Utc>) -> deltabadger::engine::run::Engine<ScriptedFactory> {
+    let paths = store::Paths::from_env(&|_| None, d.path());
+    let lock = deltabadger::lease::lock(&paths, when).unwrap();
+    deltabadger::engine::run::Engine::new(store::open(&paths).unwrap().primary, ScriptedFactory(t.clone()), seed::cipher(), lock)
+}
+fn request(o: &store::Opened, id: i64, when: DateTime<Utc>) { rebalance::request_check(&o.primary, id, when).unwrap(); }
+fn requested(o: &store::Opened, id: i64) -> bool { model::load_bot(&o.primary, id).unwrap().transient.get(rebalance::CHECK_KEY).is_some() }
+fn sides(t: &ScriptedTransport) -> Vec<String> { posted(t).into_iter().map(|(s, side, _)| format!("{s} {side}")).collect() }
+
+/// A request on a stopped bot (the rule switched on) is evaluated at the next pass, not at the four-hourly fire; once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_requested_check_on_a_stopped_bot_rebalances_at_the_next_pass_once() {
+    let (d, o, id, _, _) = swap_bot(stopped());
+    let t = script(json!({ "GET /v2/orders/OTX-1": [order("OTX-1", "new", "BTC/USD", "sell", Some("0.00421875"), None, "0", None)] }));
+    let when = at(T0) + Duration::minutes(2);
+    request(&o, id, when);
+    let mut e = engine(&d, &t, when);
+    deltabadger::engine::run::step(&mut e, &FixedClock(when)).await.unwrap();
+    assert_eq!(sides(&t), vec!["BTC/USD sell"], "the fire is at 16:30; the request sells now");
+    assert!(!requested(&o, id), "answered");
+    deltabadger::engine::run::step(&mut e, &FixedClock(when + Duration::minutes(1))).await.unwrap();
+    assert_eq!(posted(&t).len(), 1, "one evaluation per request");
+}
+
+/// The fire in the same pass evaluates the bot: the request adds nothing to it (one sell), and is answered.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_in_the_pass_of_a_fire_adds_no_evaluation() {
+    let (d, o, id, _, _) = swap_bot(stopped());
+    let t = script(json!({}));
+    let when = at(T0);
+    request(&o, id, when - Duration::minutes(1));
+    let mut e = engine(&d, &t, when);
+    e.inject_rebalance_at(when);
+    deltabadger::engine::run::step(&mut e, &FixedClock(when)).await.unwrap();
+    assert_eq!(posted(&t).len(), 1);
+    assert!(!requested(&o, id));
+}
+
+/// A request past the fire it was written before, one whose rule was turned off, or one on an archived bot is dropped.
+#[tokio::test(flavor = "current_thread")]
+async fn an_expired_or_switched_off_request_is_dropped_unevaluated() {
+    for case in ["expired", "off", "archived", "null", "until text"] {
+        let (d, o, id, _, _) = swap_bot(stopped());
+        let t = script(json!({}));
+        let when = at(T0) + Duration::minutes(2);
+        match case {
+            "expired" => request(&o, id, when - Duration::hours(9)),
+            "null" => { o.primary.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{}', json('null'))", rebalance::CHECK_KEY), []).unwrap(); }
+            "until text" => { request(&o, id, when); o.primary.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{}.until', 'soon')", rebalance::CHECK_KEY), []).unwrap(); }
+            "off" => { request(&o, id, when); o.primary.execute("UPDATE bots SET settings = json_set(settings, '$.rebalance_enabled', json('false'))", []).unwrap(); }
+            _ => { request(&o, id, when); o.primary.execute("UPDATE bots SET status = 7", []).unwrap(); }
+        }
+        assert!(requested(&o, id), "{case}");
+        let mut e = engine(&d, &t, when);
+        deltabadger::engine::run::step(&mut e, &FixedClock(when)).await.unwrap();
+        assert!(posted(&t).is_empty(), "{case}");
+        assert!(!requested(&o, id), "{case}: dropped");
+    }
+}
+
+/// No request is written while the rule is off; two writes keep a count, so the second survives a clear of the first.
+#[test]
+fn a_request_is_written_only_while_the_rule_is_on_and_counts_its_writes() {
+    let (_d, o, id, _, _) = swap_bot(stopped());
+    o.primary.execute("UPDATE bots SET settings = json_set(settings, '$.rebalance_enabled', json('false'))", []).unwrap();
+    request(&o, id, at(T0));
+    assert!(!requested(&o, id));
+    o.primary.execute("UPDATE bots SET settings = json_set(settings, '$.rebalance_enabled', json('true'))", []).unwrap();
+    request(&o, id, at(T0));
+    request(&o, id, at(T0));
+    let marker = &model::load_bot(&o.primary, id).unwrap().transient[rebalance::CHECK_KEY];
+    assert_eq!(marker["n"], 2);
+    assert_eq!(marker["until"], at("2026-09-01T20:30:00Z").timestamp_micros(), "the fire after the next bounds one the next fire did not see");
+}
+
+/// T1: a started bot's first buy goes first. The request waits while the start's REGULAR orders are open, then sells once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_start_rebalances_after_its_first_buy_is_final() {
+    let (d, o, id, _, _) = swap_bot(BotSpec::weekly(60.0, "2026-09-01 12:31:00"));
+    let t = script(json!({
+        "GET /v2/orders/OTX-1": [order("OTX-1", "new", "BTC/USD", "buy", None, Some("30"), "0", None), order("OTX-1", "filled", "BTC/USD", "buy", None, Some("30"), "0.00046875", Some("64000"))],
+        "GET /v2/orders/OTX-2": [order("OTX-2", "new", "ETH/USD", "buy", None, Some("30"), "0", None), order("OTX-2", "filled", "ETH/USD", "buy", None, Some("30"), "0.012", Some("2500"))],
+    }));
+    let when = at(T0) + Duration::minutes(2);
+    request(&o, id, when);
+    let mut e = engine(&d, &t, when);
+    deltabadger::engine::run::step(&mut e, &FixedClock(when)).await.unwrap();
+    let first = sides(&t);
+    assert!(!first.is_empty() && first.iter().all(|s| s.ends_with(" buy")), "the start's buy, no sell beside it: {first:?}");
+    assert!(requested(&o, id), "waits while the buy is open");
+    deltabadger::engine::run::step(&mut e, &FixedClock(when + Duration::seconds(10))).await.unwrap();
+    assert_eq!(sides(&t).len(), first.len(), "still open at the first poll: {:?}", sides(&t));
+    assert!(requested(&o, id));
+    deltabadger::engine::run::step(&mut e, &FixedClock(when + Duration::seconds(20))).await.unwrap();
+    deltabadger::engine::run::step(&mut e, &FixedClock(when + Duration::seconds(30))).await.unwrap();
+    let all = sides(&t);
+    assert_eq!(all[first.len()..], ["BTC/USD sell".to_string()], "{all:?}");
+    assert!(!requested(&o, id));
+    assert_eq!(one::<i64>(&o, "SELECT count(*) FROM transactions WHERE transaction_type = 'REBALANCE'"), 1);
+}
+
+/// T1, the fire's open-buy scope: another bot of the same user with a swap pending holds the request until it settles.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_waits_for_a_swap_of_another_bot_of_the_user() {
+    let (d, o, id, s, eth) = swap_bot(stopped());
+    let other = seed::insert_bot(&o.primary, &s, &stopped().weights(&[(s.btc, 0.5), (eth, 0.5)])
+        .transient("rebalance_pending", json!({"phase": "buying", "sell_transaction_id": null, "buy_transaction_id": null, "remaining_quote_amount": "10", "buy_attempted": true})));
+    let t = script(json!({}));
+    let when = at(T0) + Duration::minutes(2);
+    request(&o, id, when);
+    let mut e = engine(&d, &t, when);
+    deltabadger::engine::run::step(&mut e, &FixedClock(when)).await.unwrap();
+    assert!(posted(&t).is_empty());
+    assert!(requested(&o, id), "kept");
+    o.primary.execute("UPDATE bots SET transient_data = json_remove(transient_data, '$.rebalance_pending') WHERE id = ?1", [other]).unwrap();
+    deltabadger::engine::run::step(&mut e, &FixedClock(when + Duration::minutes(1))).await.unwrap();
+    assert_eq!(sides(&t), vec!["BTC/USD sell"]);
+}
+
+/// A start landing while a requested evaluation is sized refuses its order (the run generation fence).
+#[tokio::test(flavor = "current_thread")]
+async fn a_requested_evaluation_is_fenced_on_the_run_generation() {
+    let (_d, o, id, _, _) = swap_bot(stopped());
+    let t = script(json!({}));
+    let g = model::load_bot(&o.primary, id).unwrap().run_generation();
+    let prices = PriceCache::default();
+    let bot = model::load_bot(&o.primary, id).unwrap();
+    let cx = TickContext { credential_version: model::credential_version(&o.primary, &bot).unwrap(), prices: &prices,
+                           process_start: DateTime::<Utc>::MIN_UTC, stopping: &|| false, below_minimum: &|_, _| {}, claimed: &|_| {} };
+    let out = rebalance::run_fenced(&o.primary, &venue(&t), id, &FixedClock(at(T0)), &cx, Some(g - 1)).await.unwrap();
+    assert_eq!(out, Outcome::Skipped("changed"));
+    assert!(posted(&t).is_empty());
+    assert!(matches!(rebalance::run_fenced(&o.primary, &venue(&t), id, &FixedClock(at(T0)), &cx, Some(g)).await.unwrap(), Outcome::Placed(_)));
+}
+
+/// D-REBALANCE-ON-START's triggers: a start, and a save that turns the rule on or moves its threshold while on. A save
+/// that keeps the effective threshold (absent is 0.05) or turns the rule off asks for nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_start_and_a_rule_save_ask_for_an_evaluation() {
+    use common::web::{self, Browser, TestClock};
+    let (d, o, id, _, _) = swap_bot(stopped());
+    o.primary.execute("UPDATE users SET encrypted_password=?1,confirmed_at='2026-01-01',wash_sale_enabled=0", [deltabadger::crypto::hash_password("Correct-horse-9").unwrap()]).unwrap();
+    let app = web::app(d.path(), "engine-test-secret", TestClock::at(T0))
+        .with_figure_source(deltabadger::web::figure::loading::Source::Script(json!({}))).unwrap();
+    let mut browser = Browser::default();
+    browser.get(&app, "/login").await;
+    assert_eq!(browser.post(&app, "/login", &[("user[email]","o@example.com"),("user[password]","Correct-horse-9")]).await.status, 303);
+    browser.get(&app, &format!("/bots/{id}")).await;
+    let clear = || { o.primary.execute(&format!("UPDATE bots SET transient_data = json_remove(transient_data, '$.{}')", rebalance::CHECK_KEY), []).unwrap(); };
+    let mut save = async |field: &str, value: &str| {
+        let answer = browser.send(&app, "PATCH", &format!("/bots/{id}"), Some(&[(&format!("bots_dca_multi_asset[{field}]") as &str, value)]), web::Csrf::Header, &[]).await;
+        assert!(answer.status < 400, "{field}={value}: {} {}", answer.status, answer.body);
+        requested(&o, id)
+    };
+    assert!(!save("rebalance_threshold", "5").await, "absent reads 0.05: unchanged");
+    assert!(save("rebalance_threshold", "10").await, "moved while on");
+    clear();
+    assert!(!save("rebalance_enabled", "0").await, "off");
+    assert!(save("rebalance_enabled", "1").await, "turned on");
+    clear();
+    let started = browser.send(&app, "PATCH", &format!("/bots/{id}/start"), Some(&[]), web::Csrf::Header, &[]).await;
+    assert_eq!(started.status, 200, "{}", started.body);
+    assert_eq!(model::load_bot(&o.primary, id).unwrap().status, deltabadger::enums::BotStatus::Scheduled);
+    assert!(requested(&o, id), "a start asks");
+}
