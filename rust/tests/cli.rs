@@ -518,6 +518,8 @@ async fn scheduler_process(command: &str, restart: bool) -> Result<(), Box<dyn s
 fn run_sweeps_at_start_a_history_an_older_calculation_swept() {
     use deltabadger::tracker::backfill::{calculation_key, CALCULATION};
     let (dir, o, _s) = common::install_alpaca();
+    // No key at all: no start job asks a venue anything (account_identity would), so only the sweep is waited for.
+    o.primary.execute("DELETE FROM api_keys", []).unwrap();
     o.primary.execute("INSERT INTO users (email, encrypted_password, admin, created_at, updated_at) VALUES ('h@example.com', 'x', 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')", []).unwrap();
     let user = o.primary.last_insert_rowid();
     deltabadger::app_config::set(&o.primary, &seed::cipher(), &calculation_key(user), "8", chrono::Utc::now()).unwrap();
