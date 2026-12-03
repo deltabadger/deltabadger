@@ -16,10 +16,15 @@
 // Flash messages (controllers/flash_stack_controller.js): every .salert in the stack is a toast on the menus' surface, a
 // dot in its colour and one ring around it that is the time left, the progress made, or work under way. Newest in front,
 // the older ones tucked behind; hover or focus fans them out and holds every timer.
+// One shadow for the whole stack, a drop-shadow of its outline: a box-shadow on every toast added up where the tucked
+// toasts overlap, so the pile went darker with each one behind the front. Each toast keeps only dark mode's 1px edge,
+// which a drop-shadow cannot draw.
 \:root
-  --toast-shadow: 0 1px 2px rgba(0,0,0,.08), 0 10px 28px rgba(0,0,0,.14)
+  --toast-shadow: drop-shadow(0 1px 2px rgba(0,0,0,.08)) drop-shadow(0 10px 28px rgba(0,0,0,.14))
+  --toast-edge: none
   +dark-root
-    --toast-shadow: 0 0 0 1px #0006, 0 12px 32px rgba(0,0,0,.5)
+    --toast-shadow: drop-shadow(0 12px 32px rgba(0,0,0,.5))
+    --toast-edge: 0 0 0 1px #0006
 
 .flash-stack
   position: fixed
@@ -28,6 +33,7 @@
   width: 45rem
   z-index: 9999999999 // keep it above 999999999 to show them above the Tidio chat
   transition: height .3s
+  filter: var(--toast-shadow)
   @media (max-width: 600px)
     left: 1.5rem
     right: 1.5rem
@@ -50,7 +56,7 @@
   background: var(--dropdown-bg)
   color: var(--ink)
   border: 1px solid var(--dropdown-border)
-  box-shadow: var(--toast-shadow)
+  box-shadow: var(--toast-edge)
   transform: translate(var(--dx, 0px), var(--y, 0px)) scale(var(--s, 1))
   transform-origin: bottom center
   opacity: var(--o, 1)
