@@ -585,7 +585,6 @@ pt:
         setup_coingecko_html: 'Para gerar um relatório fiscal, são necessários preços históricos. O plano gratuito do <b>CoinGecko</b> cobre até 2 anos de histórico. Para transações mais antigas, faça upgrade para o <b>CoinGecko Analyst</b> ou junte-se ao <a href="https://deltabadger.com/pt/self-hosted">deltabadger.com</a>, onde os dados de mercado estão incluídos.'
         export_modal:
             title: 'Gerar relatório'
-            tax_report: 'Relatório fiscal'
             scope_crypto: 'Cripto'
             scope_broker: 'Ações e ETFs'
             classification_title: 'Classificar títulos'
@@ -610,7 +609,6 @@ pt:
             classification_save_failed: 'Não foi possível guardar a sua classificação. Recarregue a página e tente novamente.'
             classification_select: 'Selecionar…'
             tax_disclaimer: 'Ferramenta de apoio ao cálculo, não aconselhamento fiscal. Confirme os valores antes de entregar a declaração.'
-            transactions: 'Tudo'
             country: 'País'
             year: 'Ano'
             download: 'Gerar'

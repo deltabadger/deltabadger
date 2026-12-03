@@ -589,7 +589,6 @@ el:
         setup_coingecko_html: 'Για τη δημιουργία φορολογικής αναφοράς απαιτούνται ιστορικές τιμές. Το δωρεάν πλάνο του <b>CoinGecko</b> καλύπτει ιστορικό μέχρι 2 χρόνια. Για παλαιότερες συναλλαγές, αναβάθμισε σε <b>CoinGecko Analyst</b> ή γίνε μέλος στο <a href="https://deltabadger.com/el/self-hosted">deltabadger.com</a> όπου τα δεδομένα αγοράς περιλαμβάνονται.'
         export_modal:
             title: 'Δημιουργία αναφοράς'
-            tax_report: 'Φορολογική αναφορά'
             scope_crypto: 'Κρύπτο'
             scope_broker: 'Μετοχές & ETF'
             classification_title: 'Ταξινόμηση κινητών αξιών'
@@ -614,13 +613,9 @@ el:
             classification_save_failed: 'Η ταξινόμησή σας δεν αποθηκεύτηκε. Ανανεώστε τη σελίδα και δοκιμάστε ξανά.'
             classification_select: 'Επιλέξτε…'
             tax_disclaimer: 'Βοήθημα υπολογισμού, όχι φορολογική συμβουλή. Ελέγξτε τα ποσά πριν υποβάλετε τη δήλωσή σας.'
-            transactions: 'Όλα'
             country: 'Χώρα'
             year: 'Έτος'
             generate: 'Δημιουργία'
-            download_label: 'Λήψη'
-            from: 'Από'
-            to: 'Έως'
             stablecoin_as_fiat: 'Αντιμετώπιση stablecoins ως fiat (ρώτησε τον λογιστή σου)'
             countries:
                 DE: 'Γερμανία'

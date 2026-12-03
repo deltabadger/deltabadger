@@ -81,6 +81,7 @@ pl:
                 title: "Sygnały"
                 description: "Handluj na podstawie webhooka"
         exchange_menu:
+            move_to: 'Przenieś do'
             no_alternative: 'Żadna inna obsługiwana giełda nie oferuje %{assets}.'
             locked_while_running: 'Zatrzymaj bota, żeby przenieść go na inną giełdę.'
             locked_while_rebalancing: 'Równoważenie portfela nadal trwa — giełdę będzie można zmienić po jego zakończeniu.'

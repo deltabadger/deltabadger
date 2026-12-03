@@ -2,8 +2,7 @@ import { Controller } from "@hotwired/stimulus"
 
 export default class extends Controller {
   static targets = [
-    "exportType", "taxOptions", "transactionsOptions", "country", "year",
-    "downloadBtn", "stablecoinOption", "stablecoinCheckbox", "dateFrom", "dateTo",
+    "country", "year", "downloadBtn", "stablecoinOption", "stablecoinCheckbox",
     "scopeRow", "scopeRadio", "classificationPanel", "classificationRow", "saveError"
   ]
 
@@ -16,28 +15,17 @@ export default class extends Controller {
     this.save()
   }
 
-  changeType(event) {
-    this.exportTypeTarget.value = event.detail.value
-    this.toggle()
-  }
-
   changeYear() { this.save() }
 
   updateVisibility() {
-    const isTaxReport = this.isTaxReport
-    this.taxOptionsTargets.forEach(el => el.classList.toggle("hidden", !isTaxReport))
-    if (this.hasTransactionsOptionsTarget) {
-      this.transactionsOptionsTarget.classList.toggle("hidden", isTaxReport)
-    }
     if (this.hasScopeRowTarget) {
-      this.scopeRowTarget.classList.toggle("hidden", !(isTaxReport && this.isGermany))
+      this.scopeRowTarget.classList.toggle("hidden", !this.isGermany)
     }
     if (this.hasClassificationPanelTarget) {
       this.classificationPanelTarget.classList.toggle("hidden", !this.isBroker)
     }
     this.updateScope()
     this.updateStablecoinVisibility()
-    this.updateButtonLabel()
     this.updateGenerateAvailability()
   }
 
@@ -67,12 +55,7 @@ export default class extends Controller {
     if (!this.hasStablecoinOptionTarget) return
     const selected = this.countryTarget.selectedOptions[0]
     const ambiguous = !this.isBroker && selected?.dataset.stablecoinAmbiguous === "true"
-    this.stablecoinOptionTarget.classList.toggle("hidden", !this.isTaxReport || !ambiguous)
-  }
-
-  updateButtonLabel() {
-    const btn = this.downloadBtnTarget
-    btn.textContent = this.isTaxReport ? btn.dataset.labelGenerate : btn.dataset.labelDownload
+    this.stablecoinOptionTarget.classList.toggle("hidden", !ambiguous)
   }
 
   changeClassification(event) {
@@ -149,32 +132,24 @@ export default class extends Controller {
 
     this.closeModal()
 
-    if (this.isTaxReport) {
-      const year = this.yearTarget.value
-      const baseUrl = this.downloadBtnTarget.dataset.taxReportUrl
-      let query
-      if (this.isBroker) {
-        query = `country=DE&year=${year}&report_scope=broker`
-      } else {
-        const country = this.countryTarget.value
-        const stablecoinAsFiat = this.hasStablecoinCheckboxTarget && this.stablecoinCheckboxTarget.checked
-        query = `country=${country}&year=${year}&stablecoin_as_fiat=${stablecoinAsFiat}`
-      }
-
-      fetch(`${baseUrl}?${query}`, {
-        headers: {
-          "Accept": "text/vnd.turbo-stream.html",
-          "X-CSRF-Token": this.csrfToken
-        }
-      }).then(response => response.text())
-        .then(html => Turbo.renderStreamMessage(html))
+    const year = this.yearTarget.value
+    const baseUrl = this.downloadBtnTarget.dataset.taxReportUrl
+    let query
+    if (this.isBroker) {
+      query = `country=DE&year=${year}&report_scope=broker`
     } else {
-      const params = new URLSearchParams()
-      if (this.hasDateFromTarget && this.dateFromTarget.value) params.set("from", this.dateFromTarget.value)
-      if (this.hasDateToTarget && this.dateToTarget.value) params.set("to", this.dateToTarget.value)
-      const base = this.downloadBtnTarget.dataset.transactionsUrl
-      window.location.href = params.toString() ? `${base}?${params}` : base
+      const country = this.countryTarget.value
+      const stablecoinAsFiat = this.hasStablecoinCheckboxTarget && this.stablecoinCheckboxTarget.checked
+      query = `country=${country}&year=${year}&stablecoin_as_fiat=${stablecoinAsFiat}`
     }
+
+    fetch(`${baseUrl}?${query}`, {
+      headers: {
+        "Accept": "text/vnd.turbo-stream.html",
+        "X-CSRF-Token": this.csrfToken
+      }
+    }).then(response => response.text())
+      .then(html => Turbo.renderStreamMessage(html))
   }
 
   closeModal() {
@@ -188,15 +163,13 @@ export default class extends Controller {
     }
   }
 
-  get exportType() { return this.exportTypeTarget.value }
   get isGermany() { return this.countryTarget.value === "DE" }
-  // The scope radios stay physically checked when the row hides (another country, or the plain
-  // transactions export), so broker mode is what the row's visibility conditions AND the radio say.
+  // The scope radios stay physically checked when the row hides (another country), so broker mode
+  // is what the row's visibility condition AND the radio say.
   get isBroker() {
-    return this.isTaxReport && this.isGermany && this.hasScopeRadioTarget &&
+    return this.isGermany && this.hasScopeRadioTarget &&
       this.scopeRadioTargets.find(r => r.checked)?.value === "broker"
   }
-  get isTaxReport() { return this.exportType !== "transactions" }
 
   get csrfToken() {
     return document.querySelector('meta[name="csrf-token"]')?.content
@@ -204,19 +177,15 @@ export default class extends Controller {
 
   save() {
     const params = new URLSearchParams({
-      export_type: this.isTaxReport ? "tax_report" : "transactions"
+      country: this.countryTarget.value,
+      report_scope: this.isBroker ? "broker" : "crypto"
     })
-
-    if (this.isTaxReport) {
-      params.set("country", this.countryTarget.value)
-      params.set("report_scope", this.isBroker ? "broker" : "crypto")
-      if (!this.isBroker) {
-        // The persisted year is the crypto form's preference; the broker report has no use for it,
-        // it picks its own year at generate time.
-        params.set("year", this.yearTarget.value)
-        if (this.hasStablecoinCheckboxTarget) {
-          params.set("stablecoin_as_fiat", this.stablecoinCheckboxTarget.checked)
-        }
+    if (!this.isBroker) {
+      // The persisted year is the crypto form's preference; the broker report has no use for it,
+      // it picks its own year at generate time.
+      params.set("year", this.yearTarget.value)
+      if (this.hasStablecoinCheckboxTarget) {
+        params.set("stablecoin_as_fiat", this.stablecoinCheckboxTarget.checked)
       }
     }
 

@@ -81,6 +81,7 @@ ru:
                 title: "Сигналы"
                 description: "Торговля по webhook"
         exchange_menu:
+            move_to: 'Перенести на'
             no_alternative: 'Ни одна другая поддерживаемая биржа не предлагает %{assets}.'
             locked_while_running: 'Останови бота, чтобы перенести его на другую биржу.'
             locked_while_rebalancing: 'Ребалансировка ещё продолжается — биржу можно будет сменить после её завершения.'

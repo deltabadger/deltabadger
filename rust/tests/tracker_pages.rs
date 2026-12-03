@@ -27,7 +27,7 @@ async fn tracker_d5a_routes_and_modal_destinations_are_self_contained() {
     let modal = browser.send(&app,"GET","/tracker/export_modal",None,Csrf::None,&[("turbo-frame","modal")]).await;
     assert_eq!(modal.status,200);
     assert!(modal.body.contains("<turbo-frame complete=\"\" id=\"modal\">"));
-    for target in ["/tracker/export", "/tracker/tax_report", "/tracker/fund_classifications", "/tracker/save_export_settings"] {
+    for target in ["/tracker/tax_report", "/tracker/fund_classifications", "/tracker/save_export_settings"] {
         assert!(modal.body.contains(target),"missing modal destination {target}");
     }
     assert_eq!(snapshot(&connection),before,"modal must be a pure view");

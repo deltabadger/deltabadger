@@ -589,7 +589,6 @@ da:
         setup_coingecko_html: 'For at generere en skatterapport kræves historiske priser. <b>CoinGecko</b>-gratisplanen dækker op til 2 års historik. For ældre transaktioner, opgrader til <b>CoinGecko Analyst</b> eller tilmeld dig <a href="https://deltabadger.com/da/self-hosted">deltabadger.com</a>, hvor markedsdata er inkluderet.'
         export_modal:
             title: 'Generér rapport'
-            tax_report: 'Skatterapport'
             scope_crypto: 'Krypto'
             scope_broker: 'Aktier & ETF''er'
             classification_title: 'Klassificér værdipapirer'
@@ -614,13 +613,9 @@ da:
             classification_save_failed: 'Din klassificering kunne ikke gemmes. Genindlæs siden, og prøv igen.'
             classification_select: 'Vælg…'
             tax_disclaimer: 'Beregningshjælp, ikke skatterådgivning. Kontrollér tallene, før du indsender din skatteangivelse.'
-            transactions: 'Alle'
             country: 'Land'
             year: 'År'
             generate: 'Generér'
-            download_label: 'Download'
-            from: 'Fra'
-            to: 'Til'
             stablecoin_as_fiat: 'Behandl stablecoins som fiat (spørg din revisor)'
             countries:
                 DE: 'Tyskland'

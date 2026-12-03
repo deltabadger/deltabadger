@@ -81,6 +81,7 @@ pt:
                 title: "Sinais"
                 description: "Negoceie com base num webhook"
         exchange_menu:
+            move_to: 'Mover para'
             no_alternative: 'Nenhuma outra exchange suportada oferece %{assets}.'
             locked_while_running: 'Para o bot para o mudares para outra exchange.'
             locked_while_rebalancing: 'Ainda está a decorrer um rebalanceamento — poderás mudar de exchange quando terminar.'

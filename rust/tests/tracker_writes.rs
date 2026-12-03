@@ -65,7 +65,7 @@ async fn settings_allowlist_blank_preservation_and_owned_update() {
     let a = b.send(&app,"PATCH",SETTINGS,Some(&[("country","US"),("year","2024"),("export_type","tax"),("report_scope","crypto"),("show_cash","false"),("user_id","999")]),Csrf::Header,HEADERS).await;
     assert_eq!(a.status,200);
     assert_eq!(a.body,"");
-    assert_eq!(settings(&c,owner),json!({"show_cash":true,"pending_report":{"country":"DE"},"country":"US","year":"2024","export_type":"tax","report_scope":"crypto"}));
+    assert_eq!(settings(&c,owner),json!({"show_cash":true,"pending_report":{"country":"DE"},"country":"US","year":"2024","report_scope":"crypto"}));
     let a = b.send(&app,"PATCH",SETTINGS,Some(&[("country"," "),("year","")]),Csrf::Header,HEADERS).await;
     assert_eq!(a.status,200);
     assert_eq!(settings(&c,owner)["country"],"US");

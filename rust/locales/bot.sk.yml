@@ -80,6 +80,7 @@ sk:
                 title: "Signály"
                 description: "Obchodujte na základe webhooku"
         exchange_menu:
+            move_to: 'Presunúť na'
             no_alternative: 'Žiadna iná podporovaná burza neponúka %{assets}.'
             locked_while_running: 'Zastav bota, aby si ho presunul na inú burzu.'
             locked_while_rebalancing: 'Vyvažovanie stále prebieha — burzu bude možné zmeniť po jeho dokončení.'

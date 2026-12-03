@@ -80,6 +80,7 @@ en:
                 title: "Signals"
                 description: "Trade based on webhook"
         exchange_menu:
+            move_to: 'Move to'
             no_alternative: 'No other supported exchange lists %{assets}.'
             locked_while_running: 'Stop the bot to move it to another exchange.'
             locked_while_rebalancing: 'A rebalance is still in progress — the exchange can change once it completes.'

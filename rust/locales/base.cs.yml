@@ -596,7 +596,6 @@ cs:
         setup_coingecko_html: 'Pro generování daňového přehledu jsou potřeba historické ceny. Bezplatný plán <b>CoinGecko</b> pokrývá až 2 roky historie. Pro starší transakce upgradujte na <b>CoinGecko Analyst</b> nebo se připojte k <a href="https://deltabadger.com/cs/self-hosted">deltabadger.com</a>, kde jsou tržní data zahrnuta.'
         export_modal:
             title: 'Generovat přehled'
-            tax_report: 'Daňový přehled'
             scope_crypto: 'Krypto'
             scope_broker: 'Akcie a ETF'
             classification_title: 'Klasifikace cenných papírů'
@@ -622,13 +621,9 @@ cs:
             classification_save_failed: 'Klasifikaci se nepodařilo uložit. Načtěte stránku znovu a zkuste to znovu.'
             classification_select: 'Vyberte…'
             tax_disclaimer: 'Pomůcka pro výpočet, nikoli daňové poradenství. Před podáním přiznání údaje zkontrolujte.'
-            transactions: 'Vše'
             country: 'Země'
             year: 'Rok'
             generate: 'Generovat'
-            download_label: 'Stáhnout'
-            from: 'Od'
-            to: 'Do'
             stablecoin_as_fiat: 'Považovat stablecoiny za fiat (poraďte se s účetním)'
             countries:
                 DE: 'Německo'

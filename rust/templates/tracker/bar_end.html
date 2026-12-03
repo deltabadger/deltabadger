@@ -5,7 +5,7 @@
 
 </button><input type="hidden" name="authenticity_token" value="{{ csrf }}" /></form>{% endif %}    </div>
 {% if report %}
-      <a class="rbutton rbutton--secondary" data-turbo-frame="modal" href="{{ v.path("/tracker/export_modal") }}">{{ v.t("tracker.get_report")|safe }}</a>
+      <a class="rbutton rbutton--primary" data-turbo-frame="modal" href="{{ v.path("/tracker/export_modal") }}">{{ v.t("tracker.get_report")|safe }}</a>
 {% endif %}
     <div data-controller="dropdown" data-action="click->dropdown#toggle" data-dropdown-target="wrapper" class="sbutton sbutton--link dropdown-wrapper dropdown-wrapper--right">
       {% include "svg/_24x24_dot_menu.html" %}

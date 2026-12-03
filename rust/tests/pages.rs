@@ -1558,6 +1558,22 @@ fn attr(line: &str, name: &str) -> Option<String> {
     line.split_once(&format!(" {name}=\"")).and_then(|(_, rest)| rest.split_once('"')).map(|(value, _)| value.to_string())
 }
 
+/// D-MOVE-TO-LABEL (3.0): the bot's exchange menu heads the exchanges it can move to with "Move to". 2.x's menu takes the
+/// label before its first move button, in the page's locale.
+fn with_move_to_label(v2: &mut Value) {
+    let Value::Array(lines) = v2 else { return };
+    let Some(at) = lines.iter().position(|l| l.as_str().map(str::trim_start).is_some_and(|l| l.starts_with("<button class=\"dropdown__item") && (l.contains("[exchange_id]\"") || l.contains("[account_id]\"")))) else { return };
+    // A frame's answer has no `<html lang>`; its links carry the locale's prefix instead.
+    let locale = lines.iter().find_map(|l| l.as_str()?.split("<html lang=\"").nth(1)?.split('"').next().map(str::to_string))
+        .or_else(|| deltabadger::web::locale::LOCALES.iter().find(|l| lines.iter().any(|line| line.as_str().is_some_and(|line| line.contains(&format!("=\"/{l}/"))))).map(|l| l.to_string()))
+        .unwrap_or_else(|| "en".into());
+    let open = lines[at].as_str().unwrap_or_default();
+    let indent = &open[..open.len() - open.trim_start().len()];
+    let text = deltabadger::web::i18n::text(&locale, "bot.exchange_menu.move_to", &[]);
+    let label = [format!("{indent}<p class=\"dropdown__item dropdown__item--label\">"), format!("{indent}  {text:?}"), format!("{indent}</p>"), format!("{indent}\" \"")];
+    lines.splice(at..at, label.into_iter().map(Value::from));
+}
+
 fn is_space(line: &Value) -> bool { line.as_str().is_some_and(|l| l.trim() == "\" \"") }
 
 /// D-PENDING-MARKET-HIDDEN on 2.x's order filters (one normalized subtree): the same
@@ -3305,6 +3321,7 @@ async fn replay_page_shard(shard: usize) {
         }
         for answer in v2["responses"].as_array_mut().unwrap() {
             if without_broker_gate(&mut answer["body"]) > 0 { broker_gate_pages += 1; }
+            with_move_to_label(&mut answer["body"]);
         }
         let (mut sheet_answers, mut chooser_tiles, mut sheet_flows) = (0, 0, 0);
         for (index, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
@@ -4074,6 +4091,7 @@ async fn follow_index_shortfall_pages_and_rows_match_after_engine_resync() {
         }
         // Use the full shard's existing, independently validated page divergences too.
         without_broker_gate(&mut expected["body"]);
+        with_move_to_label(&mut expected["body"]);
         without_low_funds(&mut actual["body"]);
         without_split_item(&mut actual["body"]);
         without_small_tickers(&mut actual["body"]);
