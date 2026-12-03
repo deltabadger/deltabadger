@@ -66,6 +66,25 @@ pub fn count_attempt(c: &Connection, cipher: &Cipher, user_id: i64, now: chrono:
     crate::app_config::set_plain(c, &attempt_key(user_id), &(tried + 1).to_string(), now).map_err(FiguresError::Data)
 }
 
+/// The users whose chart waits for a recalculation at start, and the users whose gate could not be read.
+#[derive(Debug, Default, PartialEq)]
+pub struct Owed { pub users: Vec<i64>, pub unreadable: Vec<(i64, String)> }
+/// The users `gate` holds the chart for (an upgrade's older calculation, or changed coin identities): the start wakes
+/// their sweep, so the first visit after an upgrade finds it done. One user's unreadable gate never drops the others.
+pub fn owed_at_start(c: &Connection, cipher: &Cipher) -> Result<Owed, FiguresError> {
+    let mut s = c.prepare("SELECT id FROM users WHERE id > 0 ORDER BY id")?;
+    let ids: Vec<i64> = s.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut owed = Owed::default();
+    for id in ids {
+        match gate(c, cipher, id) {
+            Ok(Some(true)) => owed.users.push(id),
+            Ok(_) => {}
+            Err(e) => owed.unreadable.push((id, format!("{e:?}"))),
+        }
+    }
+    Ok(owed)
+}
+
 /// A fingerprint of the labels a walk resolved (`note_identity`, the sweep's fence).
 pub fn fingerprint(labels: &super::labels::Labels) -> String {
     use sha2::Digest;
@@ -922,5 +941,34 @@ mod tests {
         assert!(prices_by_day(&c, &plan, last).unwrap()["stock:AAPL"].is_empty(), "no AAPL price on any swept day");
         let swept = sweep(&plan, &prices_by_day(&c, &plan, last).unwrap(), &rows, &[], first, last, &super::super::fx::FxTable::default()).unwrap();
         assert_eq!(swept.whole.len(), 30);
+    }
+
+    /// The start wakes the sweep of each user whose chart would wait for a recalculation, and only those: an upgrade's
+    /// older calculation, or a history whose coin identities changed; not a current one, one never swept, or one whose
+    /// sweeps keep failing. One user's unreadable stamp leaves the others' wakes.
+    #[test]
+    fn the_start_wakes_the_sweep_of_each_user_whose_chart_waits_for_a_recalculation() {
+        let c = install();
+        let cipher = crate::crypto::Cipher::new(&EncryptionKeys::resolve(&|_| None, "backfill-tests").unwrap());
+        let at: chrono::DateTime<chrono::Utc> = "2026-12-02T23:51:00Z".parse().unwrap();
+        c.execute_batch("CREATE TABLE users (id INTEGER PRIMARY KEY); INSERT INTO users VALUES (0), (1), (2), (3), (4), (5), (6), (7);").unwrap();
+        // 0: never a user scope, whatever is stored for it.
+        crate::app_config::set(&c, &cipher, &calculation_key(0), "8", at).unwrap();
+        // 1: the calculation before this build's.
+        crate::app_config::set(&c, &cipher, &calculation_key(1), "8", at).unwrap();
+        // 2: current. 3: never swept.
+        mark_calculated(&c, &cipher, 2, at).unwrap();
+        // 4: the identities changed (`note_identity` cleared the stamp and opened the gate).
+        crate::app_config::set_plain(&c, &attempt_key(4), "0", at).unwrap();
+        // 5: an older calculation whose sweeps keep failing: drawn stale, not woken again at every start.
+        crate::app_config::set(&c, &cipher, &calculation_key(5), "8", at).unwrap();
+        crate::app_config::set_plain(&c, &attempt_key(5), &GATE_ATTEMPTS.to_string(), at).unwrap();
+        // 6: a stamp another install's key wrote, which this one cannot read. 7: an older calculation after it.
+        let other = crate::crypto::Cipher::new(&EncryptionKeys::resolve(&|_| None, "another-install").unwrap());
+        crate::app_config::set(&c, &other, &calculation_key(6), "8", at).unwrap();
+        crate::app_config::set(&c, &cipher, &calculation_key(7), "8", at).unwrap();
+        let owed = owed_at_start(&c, &cipher).unwrap();
+        assert_eq!(owed.users, [1, 4, 7]);
+        assert_eq!(owed.unreadable.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [6]);
     }
 }

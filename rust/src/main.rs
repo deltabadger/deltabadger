@@ -635,6 +635,8 @@ fn scheduler_service<'a>(env: &dyn Fn(&str) -> Option<String>, paths: &Paths, en
     let unbound = deltabadger::sync::jobs::unbound_ibkr_keys(&own.primary).map_err(|e| e.to_string())?;
     // PLAN-B2 r3.3, r4.4: the runs a stopped 2.x left queued (handover::V2_WAKES_KEY), woken until each has run.
     let v2_wakes = handover::due_v2_wakes(&own.primary, chrono::Utc::now()).map_err(|e| format!("{V2_WAKES}: {e:?}", V2_WAKES = handover::V2_WAKES_KEY))?;
+    // The charts waiting for a recalculation (an upgrade's newer one): swept from the start, not at the first visit.
+    let owed = deltabadger::tracker::backfill::owed_at_start(&own.primary, &cipher).map_err(|e| format!("{e:?}"));
     let registered = registered.into_iter().map(|job| jobs::resolve::configured(job, env, rates.clone())).collect();
     let resolve = jobs::resolve::configured_resolver(jobs::resolve::all(LiveFactory::new(), api, deltabadger::tracker::jobs::system_wall()), env, rates);
     let scheduler = jobs::Scheduler::new(own.primary, cipher, registered, Some(engine.subscribe())).with_resolver(resolve);
@@ -651,12 +653,23 @@ fn scheduler_service<'a>(env: &dyn Fn(&str) -> Option<String>, paths: &Paths, en
         scheduler.wakers().wake(deltabadger::sync::jobs::API_KEY_VALIDATOR, Some(&key.to_string()), None);
     }
     for (job, scope) in &v2_wakes { scheduler.wakers().wake(job, scope.as_deref(), None); }
+    for user in owed.as_ref().map_or(&[][..], |o| &o.users[..]) {
+        scheduler.wakers().wake(deltabadger::tracker::jobs::PORTFOLIO_BACKFILL, Some(&user.to_string()), None);
+    }
     scheduler.wakers().attach_engine(engine.wake_handle());
     let scheduler = if let Some(web) = app {
         web.attach_jobs(scheduler.wakers()).map_err(|_| "could not attach job scheduler".to_string())?;
         scheduler.with_notifications(web.job_notifications()).with_ran(deltabadger::web::figure::warm::job_ran(web.clone()))
     } else { scheduler };
-    Ok(supervisor::Service { name: "scheduler", run: Box::pin(scheduler.run(engine.stop_handle().subscribe(), clock)) })
+    let stop = engine.stop_handle().subscribe();
+    Ok(supervisor::Service { name: "scheduler", run: Box::pin(async move {
+        // After `running`, which run and serve print once this service is built.
+        match &owed {
+            Ok(o) => for (user, e) in &o.unreadable { log(&format!("[tracker] recalculation check at start for user {user} failed: {e}")); },
+            Err(e) => log(&format!("[tracker] recalculation check at start failed: {e}")),
+        }
+        scheduler.run(stop, clock).await
+    }) })
 }
 
 /// The takeover `run` and `serve` share: Err(exit code, what it printed after "deltabadger: "). Refusals are

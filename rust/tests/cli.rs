@@ -511,6 +511,33 @@ async fn scheduler_process(command: &str, restart: bool) -> Result<(), Box<dyn s
     Ok(())
 }
 
+/// A chart that waits for a recalculation (an upgrade's newer calculation) is swept from the start: no visit to /tracker
+/// wakes it. The user has no reading key, so no backfill of theirs is registered and due on its daily schedule: only
+/// the start's wake sweeps it.
+#[test]
+fn run_sweeps_at_start_a_history_an_older_calculation_swept() {
+    use deltabadger::tracker::backfill::{calculation_key, CALCULATION};
+    let (dir, o, _s) = common::install_alpaca();
+    o.primary.execute("INSERT INTO users (email, encrypted_password, admin, created_at, updated_at) VALUES ('h@example.com', 'x', 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')", []).unwrap();
+    let user = o.primary.last_insert_rowid();
+    deltabadger::app_config::set(&o.primary, &seed::cipher(), &calculation_key(user), "8", chrono::Utc::now()).unwrap();
+    // No ECB download: the sweep finds today's rate held.
+    o.primary.execute("INSERT INTO fx_rates (currency, date, rate) VALUES ('USD', ?1, 1.1)", [chrono::Utc::now().date_naive().to_string()]).unwrap();
+    drop(o);
+    let mut child = Running(cli(dir.path(), &["run"]).env("DELTABADGER_UPDATE_CHECK", "false").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let stamp = || -> Option<String> {
+        let c = rusqlite::Connection::open(dir.path().join("production.sqlite3")).ok()?;
+        deltabadger::app_config::get(&c, &seed::cipher(), &calculation_key(user)).ok().flatten()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while stamp().as_deref() != Some(CALCULATION) {
+        assert!(child.0.try_wait().unwrap().is_none(), "run exited before the sweep");
+        assert!(std::time::Instant::now() < deadline, "the start never swept user {user}: {:?}", stamp());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(Command::new("kill").args(["-TERM", &child.0.id().to_string()]).status().unwrap().success());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn run_pulls_reference_data_at_start_records_each_jobs_state_and_stops_on_sigterm() -> Result<(), Box<dyn std::error::Error>> {
     scheduler_process("run", false).await
