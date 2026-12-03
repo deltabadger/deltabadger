@@ -589,7 +589,6 @@ en:
         setup_coingecko_html: 'To generate a tax report, historical prices are required. <b>CoinGecko</b> free plan covers up to 2 years of history. For older transactions, upgrade to <b>CoinGecko Analyst</b> or join <a href="https://deltabadger.com/self-hosted">deltabadger.com</a> where market data is included.'
         export_modal:
             title: 'Generate Report'
-            tax_report: 'Tax Report'
             scope_crypto: 'Crypto'
             scope_broker: 'Stocks & ETFs'
             classification_title: 'Classify securities'
@@ -614,13 +613,9 @@ en:
             classification_save_failed: 'Your classification could not be saved. Reload the page and try again.'
             classification_select: 'Select…'
             tax_disclaimer: 'Calculation aid, not tax advice. Verify figures before filing.'
-            transactions: 'All'
             country: 'Country'
             year: 'Year'
             generate: 'Generate'
-            download_label: 'Download'
-            from: 'From'
-            to: 'To'
             stablecoin_as_fiat: 'Treat stablecoins as fiat (ask your accountant)'
             countries:
                 DE: 'Germany'

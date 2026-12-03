@@ -81,6 +81,7 @@ fr:
                 title: "Signaux"
                 description: "Trader selon un webhook"
         exchange_menu:
+            move_to: 'Déplacer vers'
             no_alternative: 'Aucune autre plateforme prise en charge ne propose %{assets}.'
             locked_while_running: 'Arrête le bot pour le déplacer vers une autre plateforme.'
             locked_while_rebalancing: 'Un rééquilibrage est toujours en cours — la plateforme pourra être changée une fois celui-ci terminé.'

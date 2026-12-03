@@ -587,7 +587,6 @@ de:
         setup_coingecko_html: 'Um einen Steuerbericht zu erstellen, werden historische Kurse benötigt. Der kostenlose Tarif von <b>CoinGecko</b> deckt bis zu 2 Jahre ab. Für ältere Transaktionen auf <b>CoinGecko Analyst</b> upgraden oder <a href="https://deltabadger.com/de/self-hosted">deltabadger.com</a> beitreten, wo Marktdaten inklusive sind.'
         export_modal:
             title: 'Bericht erstellen'
-            tax_report: 'Steuerbericht'
             scope_crypto: 'Krypto'
             scope_broker: 'Aktien & ETFs'
             classification_title: 'Wertpapiere klassifizieren'
@@ -612,7 +611,6 @@ de:
             classification_save_failed: 'Deine Zuordnung konnte nicht gespeichert werden. Lade die Seite neu und versuche es erneut.'
             classification_select: 'Auswählen…'
             tax_disclaimer: 'Berechnungshilfe, keine Steuerberatung. Angaben vor Abgabe der Steuererklärung prüfen.'
-            transactions: 'Alle'
             country: 'Land'
             year: 'Jahr'
             download: 'Erstellen'

@@ -250,6 +250,7 @@ pub async fn check_grid(script:&str,variable:&str,count:usize,selected:&[&str],m
             };
             cut(&mut actual,"<div class=\"widget notice\"");cut(&mut oracle,"<div class=\"widget tracker-holdings");
         }
+        oracle=tabs::bar_3_0(&oracle);
         if actual!=oracle {std::fs::write(Path::new(&root).join("actual.html"),&actual).unwrap();std::fs::write(Path::new(&root).join("expected.html"),&oracle).unwrap();}
         assert!(actual==oracle,"{name}: byte equality; inspect actual.html and expected.html");
         for h in ["content-type","cache-control","x-frame-options","x-xss-protection","x-content-type-options","x-permitted-cross-domain-policies","referrer-policy"]{assert_eq!(answer.header(h),expected["headers"][h].as_str(),"{name}: {h}");}

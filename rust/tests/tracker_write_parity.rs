@@ -197,6 +197,42 @@ fn stablecoin_question(body: &str) -> String {
     out
 }
 
+/// D-TAX-REPORT-ONLY (3.0): the modal makes the tax report alone (the CSV is the tracker menu's): 2.x's Tax Report / All
+/// switch and its hidden `export_type` go, the tax options show whatever type was saved, the From / To rows and the button's
+/// second label go, and the button says Generate.
+fn tax_report_only(body: &str) -> String {
+    let cut = |out: String, pattern: &str, with: &str| {
+        let re = regex::Regex::new(pattern).unwrap();
+        assert!(re.is_match(&out), "D-TAX-REPORT-ONLY: 2.x's modal lacks {pattern}");
+        re.replace(&out, with).into_owned()
+    };
+    let out = cut(body.to_string(), r#"(?s)      <div class="mb-3" data-action="segmented:change->tracker-export#changeType">.*?data-tracker-export-target="exportType">\n      </div>\n\n"#, "");
+    let out = cut(out, r#"<div data-tracker-export-target="taxOptions" class="(?:hidden)?">"#, "<div>");
+    let out = cut(out, r#"<p class="text-inactive (?:hidden)?"\n         data-tracker-export-target="taxOptions">"#, r#"<p class="text-inactive">"#);
+    let out = cut(out, r#"(?s)      <div data-tracker-export-target="transactionsOptions".*?</div></div>      </div>\n\n"#, "");
+    let out = cut(out, r#"           data-transactions-url="[^"]*"\n"#, "");
+    cut(out, r#"\n           data-label-generate="([^"]*)"\n           data-label-download="[^"]*">\n          [^\n]*\n"#, ">\n          ${1}\n")
+}
+
+/// D-TAX-REPORT-ONLY (3.0): nothing saves `export_type` (the modal's Tax Report / All switch is gone): each user's
+/// `export_type` after 2.x's write is what it was before, and a write that changed nothing else leaves `updated_at` too.
+fn without_export_type(before: &Value, after: &mut Value) {
+    let settings = |row: &Value| row["tracker_settings"].as_str().map(|s| serde_json::from_str::<Value>(s).unwrap());
+    for row in after["users"].as_array_mut().into_iter().flatten() {
+        let Some(old) = before["users"].as_array().unwrap().iter().find(|r| r["id"] == row["id"]) else { continue };
+        let Some(Value::Object(mut new)) = settings(row) else { continue };
+        let old_settings = settings(old);
+        match old_settings.as_ref().and_then(|o| o.get("export_type")) { Some(v) => { new.insert("export_type".into(), v.clone()); } None => { new.shift_remove("export_type"); } }
+        let new = Value::Object(new);
+        if old_settings.as_ref() == Some(&new) {
+            row["tracker_settings"] = old["tracker_settings"].clone();
+            row["updated_at"] = old["updated_at"].clone();
+        } else {
+            row["tracker_settings"] = json!(new.to_string());
+        }
+    }
+}
+
 /// D-TAX-PL-DECLARED-CARRY (Rust-only, approved): the modal's PL forms, one per offered crypto year from 2019 (2021–2026 at
 /// the recordings' 2026 clock), each empty (no recording declares a carry), with the style that shows the selected one,
 /// directly before the footer. Rust's body without them is 2.x's body.
@@ -380,6 +416,7 @@ async fn compare_one(root: &str, name: &str, identity_key: bool) {
             let body = if body.contains("<style>.pl-carry{") { without_pl_carry(&body) } else { body };
             let v2_body = if name == TAX_RECONCILED { std::fs::read_to_string(source.join("reconciled.html")).unwrap() } else { expected["body"].as_str().unwrap().to_string() };
             let v2_body = if v2_body.contains("data-stablecoin-ambiguous=") { stablecoin_question(&v2_body) } else { v2_body };
+            let v2_body = if v2_body.contains("tracker-export#changeType") { tax_report_only(&v2_body) } else { v2_body };
             let v2_body = if name.starts_with("import") { as_detected(&v2_body) } else { v2_body };
             let v2_body = common::html::flash_toasts_as_rust(&v2_body);
             assert_eq!(mask_csrf(&body),mask_csrf(&v2_body),"{name}: body bytes");
@@ -416,6 +453,7 @@ async fn compare_one(root: &str, name: &str, identity_key: bool) {
             configs.push(marker.clone());
         }
         configs.sort_by_key(|r|r["id"].as_i64());
+        without_export_type(&before,&mut expected_after);
         same_rows(actual,expected_after,&format!("{name} after"));
         rust_effects(&c,name,key_before);
         if tax { tax_effects(&c, name, &source, dir.path(), expected, &answer.body, &tax_before, &wakes); }

@@ -589,7 +589,6 @@ ru:
         setup_coingecko_html: 'Для создания налогового отчёта нужны исторические цены. Бесплатный тариф <b>CoinGecko</b> покрывает до 2 лет истории. Для более старых транзакций перейдите на <b>CoinGecko Analyst</b> или присоединяйтесь к <a href="https://deltabadger.com/ru/self-hosted">deltabadger.com</a>, где рыночные данные уже включены.'
         export_modal:
             title: 'Создать отчёт'
-            tax_report: 'Налоговый отчёт'
             scope_crypto: 'Крипто'
             scope_broker: 'Акции и ETF'
             classification_title: 'Классификация ценных бумаг'
@@ -615,7 +614,6 @@ ru:
             classification_save_failed: 'Не удалось сохранить классификацию. Обновите страницу и попробуйте ещё раз.'
             classification_select: 'Выберите…'
             tax_disclaimer: 'Вспомогательный расчёт, а не налоговая консультация. Проверьте суммы перед подачей декларации.'
-            transactions: 'Все'
             country: 'Страна'
             year: 'Год'
             download: 'Создать'

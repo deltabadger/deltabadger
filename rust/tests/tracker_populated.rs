@@ -112,26 +112,6 @@ fn withheld_page(name: &str, body: &str) -> String {
     out
 }
 
-/// D-TRACKER-MENU-LISTS-CONNECTED (#710 7a §2): the connect menu lists the user's own venues too, each a venue tile (its link
-/// says `untargeted`); 2.x left them out. They are cut from Rust's page (at least one wherever the menu is drawn), so the rest compares byte for
-/// byte.
-fn menu_lists_connected(name: &str, page: &str) -> String {
-    const ITEM: &str = "            <a class=\"dropdown__item\" data-turbo-frame=\"modal\" href=\"";
-    let mut out = page.to_string();
-    let mut cut = 0;
-    let mut from = 0;
-    while let Some(at) = out[from..].find(ITEM).map(|i| i + from) {
-        let href_end = at + ITEM.len() + out[at + ITEM.len()..].find('"').unwrap();
-        if !out[at + ITEM.len()..href_end].ends_with("untargeted=1") { from = href_end; continue; }
-        let end = href_end + out[href_end..].find("</a>").unwrap() + 4;
-        out.replace_range(at..end, "");
-        cut += 1;
-    }
-    // The menu is drawn beside the chips only; there it names the user's own venues.
-    assert!(cut > 0 || !page.contains("segmented__submenu"), "{name}: the user's own venue in the connect menu");
-    out
-}
-
 /// The request's context, as the router builds it for a signed-in GET of `path`.
 fn ctx(app: &deltabadger::web::App, c: &Connection, owner: i64, path: &str, token: &str) -> deltabadger::web::layout::Ctx {
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
@@ -249,7 +229,7 @@ async fn populated_regions_match_v2() {
             v2_body.replace_range(start..end, "");
         }
         sprites += usize::from(answer.body.contains("<svg class=\"tracker-icons\"") && answer.body.contains("<use href=\"#exchange-"));
-        let ours = grid::masked(&menu_lists_connected(&name, &tabs::ours_with_inline_marks(&answer.body).unwrap_or_else(|e| panic!("{name}: {e}"))), Some(&app), Some(&token));
+        let ours = grid::masked(&tabs::ours_with_inline_marks(&answer.body).unwrap_or_else(|e| panic!("{name}: {e}")), Some(&app), Some(&token));
         let theirs = grid::masked(&tabs::tracker_page(&withheld_page(&name, &v2_body)).unwrap_or_else(|e| panic!("{name}: {e}")), None, None);
         let (ours, theirs) = if name == "populated_unpriced" { unpriced_card(&name, &ours, &theirs) } else { (ours, theirs) };
         if ours != theirs {
@@ -456,34 +436,6 @@ fn no_tracker_filter_refusal_is_left() {
             assert!(!text.contains(reason), "{path} still refuses: {reason}");
         }
     }
-}
-
-/// The export modal's default days are the export's own (Codex branch r1): for a Tokyo user whose first and last rows sit
-/// across UTC midnight, the days the modal offers export every row.
-#[tokio::test(flavor = "current_thread")]
-async fn the_export_modal_offers_the_days_the_export_reads() {
-    let (_dir, app, owner, file) = warm_install(true).await;
-    rows_at(&file, owner, &[]);
-    {
-        let c = Connection::open(&file).unwrap();
-        let exchange: i64 = c.query_row("SELECT exchange_id FROM account_transactions WHERE user_id=?1 LIMIT 1", [owner], |r| r.get(0)).unwrap();
-        c.execute("DELETE FROM account_transactions WHERE user_id=?1", [owner]).unwrap();
-        c.execute("UPDATE users SET time_zone='Tokyo' WHERE id=?1", [owner]).unwrap();
-        // The modal offers its form once market data is configured (no request reaches the provider here).
-        for (k, v) in [("market_data_provider", "coingecko"), ("coingecko_api_key", "synthetic-a19-key")] {
-            deltabadger::app_config::set(&c, &app.cipher, k, v, AT.parse().unwrap()).unwrap();
-        }
-        for at in ["2026-09-01 15:30:00", "2026-09-03 23:00:00"] {
-            c.execute("INSERT INTO account_transactions(user_id,exchange_id,entry_type,base_currency,base_amount,quote_currency,quote_amount,transacted_at,tx_id,raw_data,manual_values,created_at,updated_at) VALUES(?1,?2,0,'BTC','0.000001','USD','0.06',?3,?3,'{}','{}',?3,?3)",
-                      rusqlite::params![owner, exchange, at]).unwrap();
-        }
-    }
-    let (status, modal) = get(&app, owner, "/tracker/export_modal").await;
-    assert_eq!(status, 200, "{}", &modal[..modal.len().min(300)]);
-    let value = |name: &str| { let at = modal.find(&format!("name=\"{name}\"")).unwrap(); let v = at + modal[at..].find("value=\"").unwrap() + 7; modal[v..v + 10].to_string() };
-    assert_eq!((value("from"), value("to")), ("2026-09-02".to_string(), "2026-09-04".to_string()), "Tokyo's days");
-    let (_, csv) = get(&app, owner, &format!("/tracker/export?from={}&to={}", value("from"), value("to"))).await;
-    assert_eq!(csv.lines().count(), 3, "both rows exported: {csv}");
 }
 
 /// PLAN-venue-prices S1: a holding with no market price is listed with no number, the banner names it and its venue, the

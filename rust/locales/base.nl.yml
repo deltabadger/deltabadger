@@ -586,7 +586,6 @@ nl:
         setup_coingecko_html: 'Om een belastingrapport te genereren zijn historische prijzen nodig. Het gratis abonnement van <b>CoinGecko</b> dekt tot 2 jaar historie. Voor oudere transacties kun je upgraden naar <b>CoinGecko Analyst</b> of je aansluiten bij <a href="https://deltabadger.com/nl/self-hosted">deltabadger.com</a> waar marktdata inbegrepen is.'
         export_modal:
             title: 'Rapport genereren'
-            tax_report: 'Belastingrapport'
             scope_crypto: 'Crypto'
             scope_broker: 'Aandelen & ETF''s'
             classification_title: 'Effecten classificeren'
@@ -611,7 +610,6 @@ nl:
             classification_save_failed: 'Uw classificatie kon niet worden opgeslagen. Laad de pagina opnieuw en probeer het nog eens.'
             classification_select: 'Selecteren…'
             tax_disclaimer: 'Rekenhulp, geen fiscaal advies. Controleer de cijfers voordat u aangifte doet.'
-            transactions: 'Alles'
             country: 'Land'
             year: 'Jaar'
             download: 'Genereren'

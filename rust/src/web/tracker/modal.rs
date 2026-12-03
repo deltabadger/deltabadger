@@ -10,7 +10,7 @@ use crate::web::i18n::escape;
 pub const COUNTRIES:[&str;18]=["DE","AT","FR","IT","ES","BG","GR","NL","PT","CH","PL","GB","US","SE","IE","DK","CZ","SK"];
 #[derive(Template)]
 #[template(path="tracker/export_modal.html")]
-struct Modal<'a>{ctx:&'a Ctx,pl:String,countries:String,years:String,type_switch:String,export_type:&'static str,checked_stable:&'static str,hide_tax:&'static str,hide_transactions:&'static str,from:String,to:String,label:String,scope:String,panel:String}
+struct Modal<'a>{ctx:&'a Ctx,pl:String,countries:String,years:String,checked_stable:&'static str,scope:String,panel:String}
 /// D-TAX-PL-DECLARED-CARRY: the PL form for one report year: column d as declared (for 2019 the costs before 2019 never
 /// deducted, later the previous return's column f), submitted with the request itself (2.x's Generate is hidden for PL),
 /// so the amount is in the request that queues the report. `error`: the amount was refused (shown as typed).
@@ -29,12 +29,12 @@ pub fn pl_block(ctx:&Ctx,year:i64,value:&str,error:bool)->String{
 }
 
 /// Every offered crypto year from 2019 gets its PL form; CSS (`:has`, no script: 2.x's controller is unchanged) shows the
-/// selected year's while the tax report and Poland are selected, and hides 2.x's Generate then.
+/// selected year's while Poland is selected, and hides 2.x's Generate then.
 fn pl_blocks(c:&Connection,ctx:&Ctx,owner:i64,years:&[i32])->Result<String,WebError>{
     let mut s=c.prepare("SELECT year, costs FROM rust_tax_pl_carry WHERE user_id=?1")?;
     let stored:std::collections::HashMap<i64,String>=s.query_map([owner],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;
     let years:Vec<i32>=years.iter().copied().filter(|y|*y>=crate::tax::pl::FIRST_YEAR).collect();
-    let on="[data-controller=\"tracker-export\"]:has(input[name=export_type][value=tax_report]):has(select[name=country] option[value=PL]:checked)";
+    let on="[data-controller=\"tracker-export\"]:has(select[name=country] option[value=PL]:checked)";
     let mut out=format!("      <style>.pl-carry{{display:none}} {on} [data-tracker-export-target=downloadBtn]{{display:none}}");
     for y in &years{out.push_str(&format!(" {on}:has(select[name=year] option[value=\"{y}\"]:checked) #pl-carry-{y}{{display:block}}"));}
     out.push_str("</style>\n");
@@ -46,10 +46,7 @@ fn render(c:&Connection,ctx:&Ctx,owner:i64)->Result<String,WebError>{
     let stored:Option<String>=c.query_row("SELECT tracker_settings FROM users WHERE id=?1",[owner],|r|r.get(0))?;
     let settings:Value=match stored{Some(s)=>serde_json::from_str(&s).map_err(|_|invalid())?,None=>serde_json::json!({})};
     if !settings.is_object(){return Err(invalid())}
-    let transactions=settings["export_type"]=="transactions";
-    let checked=|yes|if yes{"checked"}else{""};let hidden=|yes|if yes{"hidden"}else{""};
-    let option=|value:&'static str,active:bool|crate::web::bots::SegmentedOption{value:value.into(),label:ctx.t(&format!("tracker.export_modal.{value}")),active,href:None};
-    let type_switch=crate::web::bots::Segmented{fluid:true,label:ctx.t("tracker.export_modal.title"),key:None,frame:None,options:vec![option("tax_report",!transactions),option("transactions",transactions)],links:false}.render()?;
+    let checked=|yes|if yes{"checked"}else{""};
     let mut countries=String::new();
     for code in COUNTRIES{
         countries.push_str(&format!("              <option value=\"{code}\" {} data-stablecoin-ambiguous=\"{}\">{}</option>\n",if settings["country"]==code{"selected"}else{""},crate::tax::jurisdictions::find(code).is_some_and(|j|j.stablecoin_ambiguous),ctx.t(&format!("tracker.export_modal.countries.{code}"))));
@@ -63,15 +60,8 @@ fn render(c:&Connection,ctx:&Ctx,owner:i64)->Result<String,WebError>{
         let scopes=[((year-5..=year).contains(&y),"crypto"),((2023..=2025).contains(&y),"broker")].iter().filter(|(yes,_)|*yes).map(|(_,scope)|*scope).collect::<Vec<_>>().join(" ");
         years.push_str(&format!("              <option value=\"{y}\" data-scopes=\"{scopes}\" {}>{y}</option>\n",if selected==i64::from(y){"selected"}else{""}));
     }
-    let (earliest,latest):(Option<String>,Option<String>)=c.query_row("SELECT min(transacted_at),max(transacted_at) FROM account_transactions WHERE user_id=?1",[owner],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    // The export reads these days in the user's zone (D-TRACKER-FILTER-USER-DAYS), so its defaults are written in it too:
-    // a UTC day would leave out the rows the zone moves across midnight.
-    let zone=super::window::zone(ctx);
-    let day=|value:Option<String>|->Result<Option<String>,WebError>{value.map(|s|crate::codec::parse_time(&s).map(|t|t.with_timezone(&zone).date_naive().to_string()).map_err(|_|invalid())).transpose()};
-    let from=if settings["export_from"].is_null() || settings["export_from"]==false{day(earliest)?.unwrap_or(String::new())}else{text(&settings["export_from"])};
-    let to=if settings["export_to"].is_null() || settings["export_to"]==false{day(latest)?.unwrap_or(ctx.now.with_timezone(&zone).date_naive().to_string())}else{text(&settings["export_to"])};
     let (scope,panel)=super::classifications::panel(c,ctx,owner,&settings)?;
-    Ok(Modal{ctx,pl,countries,years,type_switch,export_type:if transactions{"transactions"}else{"tax_report"},checked_stable:checked(!settings["stablecoin_as_fiat"].is_null() && settings["stablecoin_as_fiat"]!=false),hide_tax:hidden(transactions),hide_transactions:hidden(!transactions),from,to,label:ctx.t(if transactions{"tracker.export_modal.download_label"}else{"tracker.export_modal.generate"}),scope,panel}.render()?)
+    Ok(Modal{ctx,pl,countries,years,checked_stable:checked(!settings["stablecoin_as_fiat"].is_null() && settings["stablecoin_as_fiat"]!=false),scope,panel}.render()?)
 }
 pub async fn export_modal(State(app):State<App>,Extension(ctx):Extension<Ctx>)->Result<Response,WebError>{
     let Some(owner)=ctx.user().map(|u|u.id)else{return Ok(auth::unauthenticated(&ctx))};

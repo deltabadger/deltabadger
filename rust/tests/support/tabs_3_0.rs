@@ -7,6 +7,8 @@
 //! - the transactions table draws each venue's mark once, as a hidden sprite above it, and each row `<use>`s it
 //!   (`ours_with_inline_marks` puts each mark back from the sprite this crate served, so a broken symbol is a diff).
 //!
+//! - the bar's Tax Report button is primary, and its "+" opens the exchange wizard directly (no venue submenu);
+//!
 //! Every step finds its anchor or fails, so a change to 2.x's markup is a failure here, never a silent pass.
 use deltabadger::web::{i18n, tracker::record};
 
@@ -119,7 +121,23 @@ pub fn tracker_page(page: &str) -> Result<String, String> {
     } else { line.to_string() }).collect::<Vec<_>>().join("\n") + if region.ends_with('\n') { "\n" } else { "" };
     switched = switched.replacen("<div class=\"tracker-exchanges__end buttons-no-outline\">", "<div class=\"tracker-exchanges__end buttons-no-outline\" id=\"tracker_bar_end\">", 1);
     out.replace_range(bar..bar_end, &switched);
-    Ok(out)
+    Ok(bar_3_0(&out))
+}
+
+/// The bar's Tax Report link as a primary button, and its "+" a plain link to the wizard: 2.x's venue submenu goes.
+/// Any page with the bar (tracker index, first sync, early pages).
+pub fn bar_3_0(page: &str) -> String {
+    let mut out = page.lines().map(|line| if line.contains("data-turbo-frame=\"modal\"") && line.contains("/tracker/export_modal\"") {
+        line.replacen("rbutton rbutton--secondary", "rbutton rbutton--primary", 1)
+    } else if line.contains("segmented__option--action") && line.contains("/tracker/pick_exchange/new\"") {
+        line.replacen(" data-action=\"segmented#open\"", "", 1).replacen(" aria-expanded=\"false\"", "", 1)
+    } else { line.to_string() }).collect::<Vec<_>>().join("\n") + if page.ends_with('\n') { "\n" } else { "" };
+    if let Some(start) = out.find("        <div class=\"segmented__pane segmented__submenu") {
+        if let Some(end) = out[start..].find("        </div>\n    </div>\n  </div>\n  <span class=\"segmented__caret\"") {
+            out.replace_range(start..start + end + 15, "");
+        }
+    }
+    out
 }
 
 /// The first-sync page: its card into the record (one venue, so no switch and no frame).
@@ -135,7 +153,7 @@ pub fn first_sync_page(page: &str) -> Result<String, String> {
     let record_end = find(&out, "</form>  </div>\n</div>\n", record_at)? + 23;
     let record = record_with(&out[record_at..record_end], locale, &pane(locale, &card, &classes)?)?;
     out.replace_range(record_at..record_end, &record);
-    Ok(out)
+    Ok(bar_3_0(&out))
 }
 
 /// Where the `<div` opened at `start` closes: the index just past its `</div>`.
