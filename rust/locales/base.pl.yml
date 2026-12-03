@@ -588,7 +588,6 @@ pl:
         setup_coingecko_html: 'Do wygenerowania raportu podatkowego potrzebne są historyczne ceny. Darmowy plan <b>CoinGecko</b> obejmuje do 2 lat historii. Dla starszych transakcji przejdź na <b>CoinGecko Analyst</b> lub dołącz do <a href="https://deltabadger.com/pl/self-hosted">deltabadger.com</a>, gdzie dane rynkowe są w cenie.'
         export_modal:
             title: 'Generuj raport'
-            tax_report: 'Raport podatkowy'
             scope_crypto: 'Krypto'
             scope_broker: 'Akcje i ETF-y'
             classification_title: 'Klasyfikuj papiery wartościowe'
@@ -615,7 +614,6 @@ pl:
             classification_save_failed: 'Nie udało się zapisać klasyfikacji. Odśwież stronę i spróbuj ponownie.'
             classification_select: 'Wybierz…'
             tax_disclaimer: 'Narzędzie pomocnicze do obliczeń, nie doradztwo podatkowe. Przed złożeniem deklaracji sprawdź wszystkie kwoty.'
-            transactions: 'Wszystko'
             country: 'Kraj'
             year: 'Rok'
             download: 'Generuj'

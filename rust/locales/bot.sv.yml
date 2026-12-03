@@ -80,6 +80,7 @@ sv:
                 title: "Signaler"
                 description: "Handla baserat på webhook"
         exchange_menu:
+            move_to: 'Flytta till'
             no_alternative: 'Ingen annan börs som stöds erbjuder %{assets}.'
             locked_while_running: 'Stoppa boten för att flytta den till en annan börs.'
             locked_while_rebalancing: 'En ombalansering pågår fortfarande — börsen kan bytas när den är klar.'

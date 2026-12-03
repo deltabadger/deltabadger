@@ -33,7 +33,7 @@ fn install(c: &Connection, tables: &Value, v2_owner: i64, owner: i64) {
 const OLD: &str = "2026-09-30 21:30:00";
 
 #[tokio::test(flavor = "current_thread")]
-async fn export_is_v2_own_csv_and_saves_the_export_type() {
+async fn export_is_v2_own_csv_and_writes_nothing() {
     let v = vectors();
     let (dir, opened, seeded) = common::install_alpaca();
     opened.primary.execute("UPDATE users SET confirmed_at=created_at, setup_completed=1", []).unwrap();
@@ -45,7 +45,9 @@ async fn export_is_v2_own_csv_and_saves_the_export_type() {
     let cases = v["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 17);
     // PLAN-A19: what 2.x did stays recorded; Rust answers these 400 (D-TRACKER-FILTER-BAD-INPUT for the 500s,
-    // D-TRACKER-FILTER-ISO-ONLY for the day Date.parse reads), after the same export-type write.
+    // D-TRACKER-FILTER-ISO-ONLY for the day Date.parse reads).
+    // D-TAX-REPORT-ONLY (3.0): 2.x saved `export_type` before it read, for the report modal's Tax Report / All switch;
+    // the switch is gone, so the export writes nothing.
     let refused = [("impossible_date", 500), ("structured_from", 500), ("non_iso", 200)];
     for case in cases {
         let name = case["name"].as_str().unwrap();
@@ -64,11 +66,9 @@ async fn export_is_v2_own_csv_and_saves_the_export_type() {
                 assert_eq!(answer.header(&header.to_ascii_lowercase()), want.as_str(), "{name}: {header}");
             }
         }
-        let (settings, updated): (String, String) = opened.primary.query_row("SELECT tracker_settings, updated_at FROM users WHERE id=?1",
+        let (settings, updated): (Option<String>, String) = opened.primary.query_row("SELECT tracker_settings, updated_at FROM users WHERE id=?1",
             [seeded.user_id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-        let parse = |s: &str| serde_json::from_str::<Value>(s).unwrap();
-        assert_eq!(parse(&settings), parse(case["settings_after"].as_str().unwrap()), "{name}: settings");
-        assert_eq!(updated != OLD, case["touched"].as_bool().unwrap(), "{name}: updated_at");
+        assert_eq!((settings.as_deref(), updated.as_str()), (case["settings_before"].as_str(), OLD), "{name}: nothing written");
     }
 }
 

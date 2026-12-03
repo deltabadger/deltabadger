@@ -20,13 +20,6 @@ pub struct Regions { pub pending: String, pub filters: String, pub notice: Strin
 pub enum Built { Regions(Regions), Refused(String) }
 
 struct Venue { id: i64, name: String, kind: String }
-fn venues(c: &Connection, sql: &str) -> Result<Vec<Venue>, WebError> {
-    let mut s = c.prepare(sql)?;
-    let rows = s.query_map([], |r| Ok(Venue { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)? }))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
-}
-fn name_id(kind: &str) -> String { crate::tracker::rows::name_id(kind) }
-fn stock_venue(kind: &str) -> bool { matches!(kind, "Exchanges::Alpaca" | "Exchanges::Ibkr") }
 
 /// A route helper's path with its query, as `url_for` writes one (keys sorted, nil values left out).
 fn with_query(ctx: &Ctx, path: &str, pairs: &[(&str, Option<&str>)]) -> String {
@@ -368,10 +361,9 @@ fn holdings_card(c: &Connection, ctx: &Ctx, p: &Portfolio, den: Option<&Denomina
 // ---- the venue filters ----------------------------------------------------------------------------------------------
 
 struct Chip { value: String, label: String, active: bool, href: String, broken: bool }
-struct MenuItem { label: String, icon: &'static str, href: String }
 #[derive(Template)]
 #[template(path = "tracker/filters.html")]
-struct Filters<'a> { v: &'a Ctx, chips: Vec<Chip>, all_label: String, connect_href: String, menu: Vec<MenuItem>, end: String }
+struct Filters<'a> { v: &'a Ctx, chips: Vec<Chip>, all_label: String, connect_href: String, end: String }
 /// The bar's far end: the scope's sync state and the menu whose export carries the scope. It stands beside the venue
 /// switch, outside the scope frame, so a frame load sends it again as a stream (`SCOPE_FRAME`).
 #[derive(Template)]
@@ -406,10 +398,6 @@ fn accounts(c: &Connection, owner: i64) -> Result<Vec<Switched>, WebError> {
 
 fn filters(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, show_cash: bool, sync: String) -> Result<(String, String), WebError> {
     let accounts = accounts(c, owner)?;
-    // D-TRACKER-MENU-LISTS-CONNECTED (#710 7a §2): every connectable venue, the user's own too, whose link is a venue tile
-    // (`untargeted`: it always asks for a key, and the key goes where it routes, a new account included).
-    let connectable = venues(c, "SELECT id,name,type FROM exchanges WHERE available=1 AND type!='Exchanges::Bitmart' ORDER BY name")?;
-    let (brokers, rest): (Vec<Venue>, Vec<Venue>) = connectable.into_iter().partition(|v| stock_venue(&v.kind));
     // The accounts with a correct reading key ("broken": none, as an exchange without a valid key was).
     let valid: Vec<i64> = {
         let key = if crate::identity::numbered(c)? { crate::identity::key_account_sql("k") } else { "NULL".into() };
@@ -439,13 +427,11 @@ fn filters(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, show_cash: bool
             });
         }
     }
-    let menu = brokers.iter().chain(rest.iter()).map(|v| MenuItem { label: escape(&v.name), icon: crate::web::bot::exchange_svg(&name_id(&v.kind)), href: escape(&with_query(ctx, "/tracker/add_api_key/new", &[("exchange_id", Some(&v.id.to_string())),
-        ("untargeted", accounts.iter().any(|a| a.venue.id == v.id).then_some("1"))])) }).collect();
     let pairs = super::scope::passed(ctx);
     let query = crate::web::locale::switch_query(&pairs);
     let export_path = escape(&ctx.path(&format!("/tracker/export{}", if query.is_empty() { String::new() } else { format!("?{query}") })));
     let end = BarEnd { v: ctx, csrf: ctx.csrf_token(), sync, syncable: !valid.is_empty(), report: !accounts.is_empty(), show_cash, export_path }.render()? + "\n";
-    let bar = Filters { v: ctx, all_label: escape(&i18n::text(ctx.locale, "tracker.columns.exchange", &[])), chips, connect_href: ctx.path("/tracker/pick_exchange/new"), menu, end: end.clone() }.render()?;
+    let bar = Filters { v: ctx, all_label: escape(&i18n::text(ctx.locale, "tracker.columns.exchange", &[])), chips, connect_href: ctx.path("/tracker/pick_exchange/new"), end: end.clone() }.render()?;
     Ok((bar, end))
 }
 

@@ -589,7 +589,6 @@ bg:
         setup_coingecko_html: 'За генериране на данъчен отчет са нужни исторически цени. Безплатният план на <b>CoinGecko</b> покрива до 2 години история. За по-стари транзакции преминете на <b>CoinGecko Analyst</b> или се свържете с <a href="https://deltabadger.com/bg/self-hosted">deltabadger.com</a>, където пазарните данни са включени.'
         export_modal:
             title: 'Генериране на отчет'
-            tax_report: 'Данъчен отчет'
             scope_crypto: 'Крипто'
             scope_broker: 'Акции и ETF'
             classification_title: 'Класифициране на ценни книжа'
@@ -614,13 +613,9 @@ bg:
             classification_save_failed: 'Класификацията не беше запазена. Презаредете страницата и опитайте отново.'
             classification_select: 'Изберете…'
             tax_disclaimer: 'Помощно средство за изчисления, а не данъчна консултация. Проверете сумите, преди да подадете декларацията.'
-            transactions: 'Всички'
             country: 'Държава'
             year: 'Година'
             generate: 'Генерирай'
-            download_label: 'Изтегляне'
-            from: 'От'
-            to: 'До'
             stablecoin_as_fiat: 'Третирай стейбълкойните като фиат (консултирайте се със счетоводител)'
             countries:
                 DE: 'Германия'

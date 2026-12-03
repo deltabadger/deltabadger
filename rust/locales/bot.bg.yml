@@ -80,6 +80,7 @@ bg:
                 title: "Сигнали"
                 description: "Търгувай на база webhook"
         exchange_menu:
+            move_to: 'Премести в'
             no_alternative: 'Никоя друга поддържана борса не предлага %{assets}.'
             locked_while_running: 'Спри бота, за да го преместиш на друга борса.'
             locked_while_rebalancing: 'Ребалансирането още е в ход — борсата може да се смени, след като приключи.'

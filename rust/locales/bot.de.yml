@@ -80,6 +80,7 @@ de:
                 title: "Signale"
                 description: "Handeln per Webhook"
         exchange_menu:
+            move_to: 'Verschieben nach'
             no_alternative: 'Keine andere unterstützte Börse führt %{assets}.'
             locked_while_running: 'Stoppe den Bot, um ihn zu einer anderen Börse zu verschieben.'
             locked_while_rebalancing: 'Eine Neugewichtung läuft noch — die Börse kann nach ihrem Abschluss gewechselt werden.'

@@ -75,7 +75,7 @@ pub fn panel(c:&Connection,ctx:&Ctx,owner:i64,settings:&Value)->Result<(String,S
     let exchange=crate::tax::broker::broker_exchange(c,owner).map_err(|e|WebError::Config(format!("{e:?}")))?;
     let Some(exchange)=exchange else{return Ok((String::new(),String::new()))};
     let country=settings["country"].as_str().unwrap_or("DE");let broker=settings["report_scope"]=="broker" && country=="DE";
-    let mut scope=format!("        <div class=\"flex gap-3 mb-3 {}\"\n             data-tracker-export-target=\"scopeRow\">\n",if settings["export_type"]=="transactions" || country!="DE"{"hidden"}else{""});
+    let mut scope=format!("        <div class=\"flex gap-3 mb-3 {}\"\n             data-tracker-export-target=\"scopeRow\">\n",if country!="DE"{"hidden"}else{""});
     for kind in ["crypto","broker"]{
         scope.push_str(&format!("          <label class=\"form__radio-group\">\n            <input type=\"radio\" name=\"report_scope\" value=\"{kind}\"\n                   data-action=\"tracker-export#toggle\"\n                   data-tracker-export-target=\"scopeRadio\"\n                   {}>\n            <span>{}</span>\n          </label>\n",if broker==(kind=="broker"){"checked"}else{""},ctx.t(&format!("tracker.export_modal.scope_{kind}"))));
     }

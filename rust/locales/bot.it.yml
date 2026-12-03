@@ -80,6 +80,7 @@ it:
                 title: "Segnali"
                 description: "Opera in base a un webhook"
         exchange_menu:
+            move_to: 'Sposta su'
             no_alternative: 'Nessun altro exchange supportato offre %{assets}.'
             locked_while_running: 'Ferma il bot per spostarlo su un altro exchange.'
             locked_while_rebalancing: 'Un ribilanciamento è ancora in corso — potrai cambiare exchange al termine.'

@@ -89,7 +89,7 @@ fn save_settings(c: &Connection, owner: i64, now: &str, params: &Value) -> Resul
         None => Value::Object(Map::new()),
     };
     let mut settings = original.as_object().cloned().ok_or_else(|| WebError::Config("invalid stored tracker settings".into()))?;
-    for name in ["export_type", "country", "year", "report_scope"] {
+    for name in ["country", "year", "report_scope"] {
         if let Some(value) = params.get(name).filter(|v| !v.is_array() && !v.is_object() && !blank(v)) {
             settings.insert(name.into(),value.clone());
         }
@@ -207,18 +207,11 @@ pub async fn sync(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> Res
     }).await
 }
 
-/// TrackerController#export. 2.x saves `export_type` before it reads, so this GET writes: the same write as
-/// save_export_settings, committed in its own immediate transaction before the read, which runs with writes disabled.
+/// TrackerController#export, read only. D-TAX-REPORT-ONLY (3.0): 2.x saved `export_type` here first, for the report
+/// modal's Tax Report / All switch; the modal makes the tax report alone, so nothing is saved.
 pub async fn export(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> Result<Response, WebError> {
     let Some(owner) = ctx.user().map(|u| u.id) else { return Ok(auth::unauthenticated(&ctx)); };
-    app.db(move |c| {
-        let saved = write(c, &ctx, owner, |c, owner, now| {
-            save_settings(c, owner, now, &serde_json::json!({ "export_type": "transactions" }))?;
-            Ok(Prepared { response: StatusCode::OK.into_response(), jobs: vec![] })
-        })?;
-        if saved.status() != StatusCode::OK { return Ok(saved); }
-        read::only(c, |c| transactions_csv(c, &ctx, owner))
-    }).await
+    app.db(move |c| read::only(c, |c| transactions_csv(c, &ctx, owner))).await
 }
 
 /// AccountTransaction.csv_headers: the export's columns, and the columns the Deltabadger import reads back.
