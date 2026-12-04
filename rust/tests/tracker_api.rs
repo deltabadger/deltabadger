@@ -572,7 +572,7 @@ async fn a_known_price_is_read_only_on_every_surface() {
         // The rendered form as a browser submits it: a POST of its own fields (the method override, its token, the blank price).
         let found = form.captures(&cell).unwrap_or_else(|| panic!("{back}: no Clear form: {cell}"));
         let fields: Vec<(String, String)> = hidden.captures_iter(&found[2]).map(|m| (m[1].to_string(), m[2].to_string())).collect();
-        assert_eq!(fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["_method", "authenticity_token", "price"], "{back}");
+        assert_eq!(fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["_method", "authenticity_token", "currency", "price"], "{back}");
         let fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
         let answer = b.send(&app, "POST", &found[1], Some(&fields), Csrf::None, HEADERS).await;
         assert_eq!(answer.status, 200, "{back}");

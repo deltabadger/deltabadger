@@ -18,7 +18,7 @@ fn between<'a>(body: &'a str, from: &str, to: &str) -> &'a str {
     &body[start..end]
 }
 /// The six tiles, as the page placed them.
-fn tiles(body: &str) -> &str { between(body, "<div class=\"widget data-grid data-grid--six\">", "<div class=\"tracker-record\"") }
+fn tiles(body: &str) -> &str { between(body, "<div class=\"widget data-grid data-grid--six\">", "<div class=\"widget widget--controls tracker-record\"") }
 /// The record's Positions pane: its status filter and its table.
 fn positions(body: &str) -> &str { between(body, "data-pane=\"pos\"", "<div class=\"tracker-record__actions\">") }
 

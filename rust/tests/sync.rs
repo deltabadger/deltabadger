@@ -529,6 +529,34 @@ async fn a_reading_kucoin_key_gets_a_ledger_job_and_a_balance_job_that_reach_kuc
     assert_eq!(deltabadger::sync::ledger_reading_keys(&c).unwrap(), vec![s.api_key_id]);
 }
 
+/// PLAN-okx D9/A5/B7: an OKX key's holdings are its trading cash plus its funding account, kept only when no funding bill (a
+/// transfer between the two) landed while they were read; an envelope error fails the sync and writes nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn an_okx_snapshot_adds_both_accounts_and_never_straddles_a_transfer() {
+    let (dir, db, s) = install();
+    let c = Connection::open(dir.path().join("production.sqlite3")).unwrap();
+    c.execute("DELETE FROM exchanges WHERE type = 'Exchanges::Okx' AND id <> ?1", [s.exchange_id]).unwrap();
+    c.execute("UPDATE exchanges SET type = 'Exchanges::Okx', name = 'OKX' WHERE id = ?1", [s.exchange_id]).unwrap();
+    let clock = clock();
+    let envelope = |data: Value| json!({ "code": "0", "msg": "", "data": data });
+    let bill = |id: &str| ok(envelope(json!([{ "billId": id, "ccy": "BTC", "balChg": "0.1", "type": "130", "ts": "1" }])));
+    let trading = ok(envelope(json!([{ "details": [{ "ccy": "BTC", "cashBal": "0.3", "ordFrozen": "0.1", "availBal": "0.2", "frozenBal": "0.1", "eq": "0.9", "upl": "0.6" }] }])));
+    let funding = ok(envelope(json!([{ "ccy": "BTC", "bal": "0.2", "availBal": "0.2", "frozenBal": "0" }])));
+    // The first pair of bill reads straddles a transfer ("1" then "2"): read again.
+    // …then a transfer whose bill is not visible yet moves the funding balance between its two reads: read again.
+    let moved = ok(envelope(json!([{ "ccy": "BTC", "bal": "0.1", "availBal": "0.1", "frozenBal": "0" }])));
+    let t = ScriptedTransport::from_script(&json!({ "GET /api/v5/asset/bills?limit=1": [bill("1"), bill("2"), bill("2"), bill("2"), bill("2"), bill("2")],
+        "GET /api/v5/account/balance": [trading], "GET /api/v5/asset/balances": [funding.clone(), funding.clone(), funding.clone(), moved, funding.clone(), funding] }));
+    balances::sync_okx(&db, t.clone(), &NoPrices, s.api_key_id, &paper(), &clock).await.unwrap().unwrap();
+    assert_eq!(t.requests().len(), 15, "three rounds of bills, funding, trading, funding, bills");
+    assert_eq!(one::<String>(&db, "SELECT free || ' ' || locked FROM exchange_account_balances WHERE asset_id = (SELECT id FROM assets WHERE symbol = 'BTC')").await,
+               "0.4 0.1", "trading cash (not eq) plus funding");
+    let refused = ScriptedTransport::from_script(&json!({ "GET /api/v5/asset/bills?limit=1": [bill("2")], "GET /api/v5/asset/balances": [ok(json!({ "code": "50111", "msg": "Invalid OK-ACCESS-KEY", "data": [] }))],
+        "GET /api/v5/account/balance": [ok(envelope(json!([{ "details": [] }])))] }));
+    let failed = balances::sync_okx(&db, refused, &NoPrices, s.api_key_id, &paper(), &clock).await.unwrap().unwrap_err();
+    assert_eq!(failed.error, "OKX API error 50111: Invalid OK-ACCESS-KEY");
+}
+
 /// Plan Kraken sync: a reading Kraken key gets its ledger and balance jobs, each reaching Kraken through its own transport. The codes a balance sync cannot name are kept in `rust_sync.kraken_unresolved:<key_id>`, written in
 /// the sync's last commit: whichever of the key's two jobs completes last, the record stands; a failed balance read keeps
 /// it; the sync that names every code removes it.

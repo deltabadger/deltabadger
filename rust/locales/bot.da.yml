@@ -1,5 +1,11 @@
 da:
     bot:
+        grid_mode: "Gittervisning"
+        table:
+            assets: "Aktiver"
+            bot: "Bot"
+            invested: "Investeret"
+            value: "Værdi"
         add_api_keys: "Tilføj API-nøgler for %{exchange}"
         bot_name: 'Botnavn'
         new: "Ny bot"

@@ -431,7 +431,7 @@ async fn compare_one(root: &str, name: &str, identity_key: bool) {
             let v2_body = if v2_body.contains("tracker-export#changeType") { tax_report_only(&v2_body) } else { v2_body };
             let v2_body = if name.starts_with("import") { as_detected(&v2_body) } else { v2_body };
             let v2_body = common::html::known_price_as_rust(&common::html::flash_toasts_as_rust(&v2_body), &[]);
-            assert_eq!(mask_csrf(&body),mask_csrf(&v2_body),"{name}: body bytes");
+            assert_eq!(mask_csrf(&common::html::row_unit_as_v2(&body)),mask_csrf(&v2_body),"{name}: body bytes");
         } }
         else {
             // Existing web-foundation exception contract: public error file and below-controller

@@ -177,7 +177,8 @@ async fn dashboard(name: &str, state: &str, browser: &mut common::web::Browser, 
     };
     let page = browser.get(app, "/bots").await;
     assert_eq!(page.status, 200, "{name} {state}: {}", page.body);
-    assert_eq!(asks(&page.body), asks(v2), "{name} {state}: the dashboard's asks");
+    // D-BOTS-TABLE: the list's layout class is not an ask.
+    assert_eq!(asks(&common::html::bots_table_as_v2(&page.body)), asks(v2), "{name} {state}: the dashboard's asks");
 }
 
 /// A connection that subscribes again is sent the account's last publication only while nothing the figures read has

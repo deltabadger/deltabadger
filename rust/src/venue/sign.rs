@@ -55,23 +55,28 @@ pub(crate) struct Prehash {
     /// The key, signature, timestamp and passphrase headers.
     pub names: [&'static str; 4],
     pub extra: &'static [(&'static str, &'static str)],
+    /// The timestamp as ISO 8601 UTC with milliseconds (OKX's `2020-12-08T09:08:57.715Z`); else epoch milliseconds.
+    pub iso_time: bool,
 }
 
 /// Clients::Kucoin#signed_headers: base64, the passphrase HMAC'd, KC-API-KEY-VERSION 2; a DELETE signs the path.
 pub(crate) const KUCOIN: Prehash = Prehash { input: PrehashInput::MethodPath, encode: Encode::Base64, passphrase: Passphrase::Hmac, delete_query: false,
-    names: ["KC-API-KEY", "KC-API-SIGN", "KC-API-TIMESTAMP", "KC-API-PASSPHRASE"], extra: &[("KC-API-KEY-VERSION", "2")] };
+    names: ["KC-API-KEY", "KC-API-SIGN", "KC-API-TIMESTAMP", "KC-API-PASSPHRASE"], extra: &[("KC-API-KEY-VERSION", "2")], iso_time: false };
 /// D-KUCOIN-HF-ORDERS: KuCoin's HF routes sign a DELETE's `?query` too, as KuCoin's authentication requires.
 pub(crate) const KUCOIN_HF: Prehash = Prehash { delete_query: true, ..KUCOIN };
 /// Clients::Bitvavo#signed_headers: hex, no passphrase, BITVAVO-ACCESS-WINDOW 10000; a DELETE signs `?query`.
 pub(crate) const BITVAVO: Prehash = Prehash { input: PrehashInput::MethodPath, encode: Encode::Hex, passphrase: Passphrase::None, delete_query: true,
-    names: ["BITVAVO-ACCESS-KEY", "BITVAVO-ACCESS-SIGNATURE", "BITVAVO-ACCESS-TIMESTAMP", ""], extra: &[("BITVAVO-ACCESS-WINDOW", "10000")] };
+    names: ["BITVAVO-ACCESS-KEY", "BITVAVO-ACCESS-SIGNATURE", "BITVAVO-ACCESS-TIMESTAMP", ""], extra: &[("BITVAVO-ACCESS-WINDOW", "10000")], iso_time: false };
 /// Clients::Bitget#signed_headers: base64, the passphrase as it is, `locale: en-US`; it signs no DELETE.
 pub(crate) const BITGET: Prehash = Prehash { input: PrehashInput::MethodPath, encode: Encode::Base64, passphrase: Passphrase::Plain, delete_query: false,
-    names: ["ACCESS-KEY", "ACCESS-SIGN", "ACCESS-TIMESTAMP", "ACCESS-PASSPHRASE"], extra: &[("locale", "en-US")] };
+    names: ["ACCESS-KEY", "ACCESS-SIGN", "ACCESS-TIMESTAMP", "ACCESS-PASSPHRASE"], extra: &[("locale", "en-US")], iso_time: false };
+/// OKX v5: base64 over ISO timestamp + METHOD + path(?query) + body, the passphrase as it is.
+pub(crate) const OKX: Prehash = Prehash { input: PrehashInput::MethodPath, encode: Encode::Base64, passphrase: Passphrase::Plain, delete_query: false,
+    names: ["OK-ACCESS-KEY", "OK-ACCESS-SIGN", "OK-ACCESS-TIMESTAMP", "OK-ACCESS-PASSPHRASE"], extra: &[], iso_time: true };
 
 /// Bybit V5: timestamp + key + receive window + exact query or JSON body.
 pub(crate) const BYBIT: Prehash = Prehash { input: PrehashInput::BybitV5, encode: Encode::Hex, passphrase: Passphrase::None, delete_query: false,
-    names: ["X-BAPI-API-KEY", "X-BAPI-SIGN", "X-BAPI-TIMESTAMP", ""], extra: &[("X-BAPI-RECV-WINDOW", "5000")] };
+    names: ["X-BAPI-API-KEY", "X-BAPI-SIGN", "X-BAPI-TIMESTAMP", ""], extra: &[("X-BAPI-RECV-WINDOW", "5000")], iso_time: false };
 
 pub(crate) fn hmac(secret: &str, message: &str, encode: Encode) -> String {
     use base64::Engine;
@@ -88,7 +93,9 @@ pub(crate) fn json_headers() -> Vec<(String, String)> {
 
 /// `r`'s signed headers under `scheme` at `timestamp_ms`; `query` is the query exactly as sent (Faraday::Utils.build_query).
 pub(crate) fn prehash(scheme: &Prehash, r: &HttpRequest, query: &str, key: &str, secret: &str, passphrase: &str, timestamp_ms: i64) -> Vec<(String, String)> {
-    let ts = timestamp_ms.to_string();
+    let ts = if scheme.iso_time {
+        chrono::DateTime::from_timestamp_millis(timestamp_ms).unwrap_or_default().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    } else { timestamp_ms.to_string() };
     let tail = match r.method {
         "GET" if !query.is_empty() => format!("?{query}"),
         "DELETE" if scheme.delete_query && !query.is_empty() => format!("?{query}"),
@@ -143,6 +150,9 @@ pub(crate) enum Wire {
     Bitrue,
     Coinbase,
     Bingx,
+    /// OKX v5 (venue::okx): OK-ACCESS-* headers, `Prehash` base64 over an ISO timestamp; a public read is unsigned; an order
+    /// carries `expTime`, its request's `not_after`, after which OKX drops it.
+    Okx,
     /// Clients::Ibkr::Session (venue::ibkr): OAuth 1.0a in the Authorization header, built at send time from the login's
     /// session (the RSA-signed LST request during a mint, else an HMAC keyed by the LST); a JSON body.
     Ibkr,
@@ -162,6 +172,7 @@ impl Wire {
             Self::Bitrue => super::bitrue::BITRUE,
             Self::Coinbase => super::coinbase::COINBASE,
             Self::Bingx => super::bingx::BINGX,
+            Self::Okx => super::okx::OKX,
             Self::Ibkr => super::ibkr::IBKR,
         };
         super::registry::row(exchange_type).expect("every wire's venue has a row").name
@@ -180,7 +191,7 @@ pub(crate) fn request(wire: Wire, client: &reqwest::Client, r: &HttpRequest, key
     // MEXC's QueryHmacHex signs that same text, so it is sent as it was signed. A KuCoin HF or UTA route signs its
     // parameters in order (D-KUCOIN-HF-ORDERS), so it keeps `url()`'s in-order encoding.
     let hf = wire == Wire::Kucoin && super::kucoin::in_order(&r.path);
-    if !hf && matches!(wire, Wire::Kucoin | Wire::Bitvavo | Wire::Bitget | Wire::Mexc | Wire::Bybit | Wire::Bitrue | Wire::Bingx) { url.set_query((!q.is_empty()).then_some(q.as_str())); }
+    if !hf && matches!(wire, Wire::Kucoin | Wire::Bitvavo | Wire::Bitget | Wire::Mexc | Wire::Bybit | Wire::Bitrue | Wire::Bingx | Wire::Okx) { url.set_query((!q.is_empty()).then_some(q.as_str())); }
     let mut b = client.request(method, url);
     match wire {
         Wire::Kucoin | Wire::Bitvavo | Wire::Bitget | Wire::Bybit => {
@@ -193,6 +204,14 @@ pub(crate) fn request(wire: Wire, client: &reqwest::Client, r: &HttpRequest, key
                 _ => super::bitget::headers(r, keys.key, keys.secret, keys.passphrase, ts),
             };
             for (k, v) in headers { b = b.header(k, v); }
+            if let Some(body) = &r.body { b = b.body(body.to_string()); }
+        }
+        Wire::Okx => {
+            // A public read (the figures' and catalogue's keyless transport) carries no OK-ACCESS-* header at all.
+            let headers = if keys.key.is_empty() { json_headers() }
+                          else { prehash(&OKX, r, &q, keys.key, keys.secret, keys.passphrase, super::binance::timestamp_ms(clock.now())) };
+            for (k, v) in headers { b = b.header(k, v); }
+            if let Some(not_after) = r.not_after { b = b.header("expTime", not_after.timestamp_millis().to_string()); }
             if let Some(body) = &r.body { b = b.body(body.to_string()); }
         }
         // Clients::Bitrue#exchange_information uses get_public, whose headers are empty.
@@ -278,6 +297,40 @@ mod tests {
         assert_eq!(sent.headers()["Content-Type"],"application/json");
         assert_eq!(sent.url().query().unwrap(),super::super::binance::build_query(&r.query));
         assert!(sent.body().is_none());
+    }
+
+    /// OKX's documented signing inputs (overview "REST Authentication": the GET example and its SecretKey); the expected
+    /// signatures are computed independently (`openssl dgst -sha256 -hmac … -binary | base64`), the docs print none.
+    #[test]
+    fn okx_signs_the_documented_inputs_and_sends_public_reads_unsigned() {
+        let clock = crate::engine::FixedClock("2020-12-08T09:08:57.715Z".parse().unwrap());
+        let client = reqwest::Client::new();
+        let keys = |key| Keys { key, secret: "22582BD0CFF14C41EDBF1AB98506286D", passphrase: "phrase", ibkr: None };
+        let mut r = HttpRequest { method: "GET", base: super::super::okx::URL.into(), path: "/api/v5/account/balance".into(),
+                                  query: vec![("ccy", "BTC".into())], body: None, not_after: None };
+        let sent = request(Wire::Okx, &client, &r, keys("key"), &clock).build().unwrap();
+        assert_eq!(sent.url().as_str(), format!("{}/api/v5/account/balance?ccy=BTC", super::super::okx::URL));
+        assert_eq!(sent.headers()["OK-ACCESS-KEY"], "key");
+        assert_eq!(sent.headers()["OK-ACCESS-TIMESTAMP"], "2020-12-08T09:08:57.715Z");
+        assert_eq!(sent.headers()["OK-ACCESS-SIGN"], "HiZhvSfMtWJA3uUIVXV3a/bSXNPCWvYFXoGCVS8V4zY=");
+        assert_eq!(sent.headers()["OK-ACCESS-PASSPHRASE"], "phrase");
+        assert!(!sent.headers().contains_key("expTime"));
+
+        r.method = "POST"; r.path = "/api/v5/trade/order".into(); r.query = vec![];
+        r.body = Some(serde_json::json!({"instId": "BTC-USDT", "tdMode": "cash", "side": "buy", "ordType": "market", "sz": "100"}));
+        r.not_after = Some("2020-12-08T09:09:42.715Z".parse().unwrap());
+        let sent = request(Wire::Okx, &client, &r, keys("key"), &clock).build().unwrap();
+        let body = std::str::from_utf8(sent.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(body, r#"{"instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"market","sz":"100"}"#);
+        assert_eq!(sent.headers()["OK-ACCESS-SIGN"], "gLoEHvSwOThUNff+Hv0T7J9JHtjIwa/gKHKIkc4vvhM=");
+        assert_eq!(sent.headers()["Content-Type"], "application/json");
+        assert_eq!(sent.headers()["expTime"], "1607418582715");
+
+        let public = HttpRequest { method: "GET", base: super::super::okx::URL.into(), path: "/api/v5/market/tickers".into(),
+                                   query: vec![("instType", "SPOT".into())], body: None, not_after: None };
+        let sent = request(Wire::Okx, &client, &public, keys(""), &clock).build().unwrap();
+        assert!(!sent.headers().keys().any(|h| h.as_str().starts_with("ok-access")), "a keyless read is unsigned");
+        assert_eq!(sent.headers()["Accept"], "application/json");
     }
 
     #[test]

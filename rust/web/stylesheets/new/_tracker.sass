@@ -10,6 +10,15 @@
     display: flex
     flex-direction: column
     gap: 1rem
+    // The chart and the figures under it are one group, 1px apart: rounded only at the group's outer corners.
+    .widget--chart:has(+ .data-grid)
+        border-bottom-left-radius: 0
+        border-bottom-right-radius: 0
+    .widget--chart + .data-grid
+        margin-top: calc(1px - 1rem)
+        > .data-grid__item:nth-child(n):nth-child(n):nth-child(n)
+            border-top-left-radius: 0
+            border-top-right-radius: 0
     // The modes row holds two controls, and the nested one has to be able to fold: a parent that
     // shrink-wraps them would report its own width as the room available.
     .widget--chart__modes
@@ -27,6 +36,7 @@
     padding-top: 6rem
     @media (min-width: 768px)
         padding-top: 1rem
+        padding-bottom: 1rem
     // The + rides inside the venue switch, so this row holds only that — and
     // `.filters:has(> .segmented)` hands it the whole line for the segmented to measure itself
     // against.
@@ -128,6 +138,10 @@
         align-items: baseline
         justify-content: space-between
         gap: 2rem
+        // Level with the Positions and Transactions heads: a widget table's th padding and line height.
+        padding-top: 2.5rem
+        &, .label
+            line-height: 1.5rem
     &__empty
         color: var(--concrete)
         text-align: center
@@ -239,9 +253,11 @@
 // runs out of room, which is the only measure that knows what the labels in this locale cost.
 .tracker-record
     display: flex
+    flex-direction: row
     flex-wrap: wrap
     align-items: center
     gap: 1rem
+    row-gap: 4rem
     &__switch, &__filters
         order: 1
     // The switch is two fixed labels and is never the thing in the way; the contextual filter
@@ -363,9 +379,14 @@
     display: flex
     align-items: center
     gap: 1rem
+    // Inside the record's widget: drawn as a .sinput is in a widget's .conversational line.
     input[type="date"]
         max-width: 15rem
         width: auto
+        background: var(--paper)
+        color: var(--link)
+        box-shadow: var(--shadow-indent)
+        border-radius: 1.25rem
 
 .tracker-empty
     text-align: center

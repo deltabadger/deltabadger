@@ -55,7 +55,7 @@ async fn warm_rates_expire_and_missing_rates_refuse_then_retry() {
     clock.set(app.now()+chrono::Duration::hours(11));
     assert_eq!(price(&app,&mut b,id,"16").await.status,200);assert_eq!(manual(&c,id),json!({"price":"20.0"}));assert_eq!(feed.hits.load(Ordering::SeqCst),1);
     clock.set(app.now()+chrono::Duration::hours(1));
-    let answer=price(&app,&mut b,id,"16").await;assert_eq!(answer.status,422);assert!(answer.body.contains("Currency conversion unavailable"));assert_eq!(manual(&c,id),json!({"price":"20.0"}));assert_eq!(feed.hits.load(Ordering::SeqCst),2);
+    let answer=price(&app,&mut b,id,"16").await;assert_eq!(answer.status,422);assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));assert_eq!(manual(&c,id),json!({"price":"20.0"}));assert_eq!(feed.hits.load(Ordering::SeqCst),2);
     *feed.body.lock().unwrap()=json!({"data":{"usd":{"value":100.0},"eur":{"value":80.0}}});
     clock.set(app.now()+chrono::Duration::seconds(299));assert_eq!(price(&app,&mut b,id,"8").await.status,422);assert_eq!(manual(&c,id),json!({"price":"20.0"}));assert_eq!(feed.hits.load(Ordering::SeqCst),2);
     clock.set(app.now()+chrono::Duration::seconds(1));assert_eq!(price(&app,&mut b,id,"8").await.status,200);assert_eq!(manual(&c,id),json!({"price":"10.0"}));assert_eq!(feed.hits.load(Ordering::SeqCst),3);
@@ -94,11 +94,11 @@ async fn unusable_rates_refuse_without_rows_or_jobs_and_clearing_still_works() {
         let before=rows(&c);
         let answer=price(&app,&mut b,id,"80").await;
         assert_eq!(answer.status,422,"{}",answer.body);
-        assert!(answer.body.contains("Currency conversion unavailable"));assert!(!answer.body.contains("fx-secret-placeholder"));
+        assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));assert!(!answer.body.contains("fx-secret-placeholder"));
         assert_eq!(rows(&c),before);
         let answer=price(&app,&mut b,id,"").await;
         assert_eq!(answer.status,200);assert_eq!(manual(&c,id),json!({}));
-        assert!(answer.body.contains("Currency conversion unavailable"));assert!(!answer.body.contains("value=\"0.0\""));
+        assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));assert!(!answer.body.contains("value=\"0.0\""));
     }
 }
 fn rows(c:&Connection)->Vec<String> {
@@ -131,7 +131,7 @@ async fn currency_and_provider_changes_during_io_refuse_and_retry_fresh() {
         };
         let(answer,before)=tokio::join!(writing,changing);
         task.abort();
-        assert_eq!(answer.status,422,"{change}: {}",answer.body);assert!(answer.body.contains("Currency conversion unavailable"));assert_eq!(rows(&c),before);
+        assert_eq!(answer.status,422,"{change}: {}",answer.body);assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));assert_eq!(rows(&c),before);
         app_config::set_plain(&c,"market_data_url",&next.url,app.now()).unwrap();
         let input=if change=="currency"{"5"}else{"8"};
         assert_eq!(price(&app,&mut b,id,input).await.status,200);assert_eq!(manual(&c,id),json!({"price":"10.0"}));
@@ -149,7 +149,23 @@ async fn concurrent_cold_requests_share_a_fill() {
 async fn no_provider_refuses_conversion_without_contacting_the_network() {
     let feed=feed().await;let(_dir,c,id,app,mut b,_)=install(&feed.url,"EUR");
     c.execute("DELETE FROM app_configs WHERE key='market_data_provider'",[]).unwrap();let before=rows(&c);
-    let answer=price(&app,&mut b,id,"8").await;assert_eq!(answer.status,422);assert!(answer.body.contains("Currency conversion unavailable"));assert_eq!(rows(&c),before);assert_eq!(feed.hits.load(Ordering::SeqCst),0);
+    let answer=price(&app,&mut b,id,"8").await;assert_eq!(answer.status,422);assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));assert_eq!(rows(&c),before);assert_eq!(feed.hits.load(Ordering::SeqCst),0);
+}
+
+/// D-ROW-FORM-UNIT: with no rate the page shows dollars and its forms say so; a price typed there is stored as typed and the
+/// row answers in dollars. A form that showed euros while the rate went away stores nothing and refreshes the page.
+#[tokio::test(flavor="current_thread")]
+async fn a_form_in_dollars_saves_without_a_rate_and_one_in_euros_refreshes() {
+    let feed=feed().await;let(_dir,c,id,app,mut b,_)=install(&feed.url,"EUR");
+    c.execute("DELETE FROM app_configs WHERE key='market_data_provider'",[]).unwrap();
+    let path=format!("/tracker/transactions/{id}/price");
+    let answer=b.send(&app,"PATCH",&path,Some(&[("price","8"),("currency","USD")]),Csrf::Header,&[("origin","http://localhost:3000"),("accept","text/vnd.turbo-stream.html")]).await;
+    assert_eq!(answer.status,200,"{}",answer.body);assert_eq!(manual(&c,id),json!({"price":"8.0"}));
+    assert!(answer.body.contains(&format!("account_transaction_{id}")));assert!(answer.body.contains("name=\"currency\" value=\"USD\""));
+    let before=rows(&c);
+    let answer=b.send(&app,"PATCH",&path,Some(&[("price","9"),("currency","EUR")]),Csrf::Header,&[("origin","http://localhost:3000"),("accept","text/vnd.turbo-stream.html")]).await;
+    assert_eq!(answer.status,422);assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));assert_eq!(rows(&c),before);
+    assert_eq!(feed.hits.load(Ordering::SeqCst),0);
 }
 
 #[tokio::test(flavor="current_thread")]
@@ -190,17 +206,17 @@ async fn provider_errors_and_bounded_decoding_never_echo_payload_or_change_rows(
         feed.status.store(status,Ordering::SeqCst);*feed.body.lock().unwrap()=body;
         let(_dir,c,id,app,mut b,_)=install(&feed.url,"EUR");let before=rows(&c);
         let answer=price(&app,&mut b,id,"8").await;
-        assert_eq!(answer.status,422,"{}",answer.body);assert!(answer.body.contains("Currency conversion unavailable"));assert!(!answer.body.contains("fx-secret-placeholder"));assert_eq!(rows(&c),before);
+        assert_eq!(answer.status,422,"{}",answer.body);assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));assert!(!answer.body.contains("fx-secret-placeholder"));assert_eq!(rows(&c),before);
     }
 }
 #[tokio::test(flavor="current_thread")]
-async fn transfers_do_not_need_fx_but_their_rows_show_unavailable() {
+async fn transfers_do_not_need_fx_and_a_form_without_its_unit_refreshes_the_page() {
     let feed=feed().await;*feed.body.lock().unwrap()=json!({"data":{"usd":{"value":100},"eur":{"value":0}}});
     let(_dir,c,id,app,mut b,_)=install(&feed.url,"EUR");
     c.execute("UPDATE account_transactions SET entry_type=5 WHERE id=?1",[id]).unwrap();
     c.execute("INSERT INTO account_transactions(user_id,exchange_id,entry_type,base_currency,base_amount,transacted_at,created_at,updated_at) SELECT user_id,exchange_id,4,base_currency,base_amount,'2024-04-02 00:00:00',created_at,updated_at FROM account_transactions WHERE id=?1",[id]).unwrap();let deposit=c.last_insert_rowid();
     let answer=b.send(&app,"PATCH",&format!("/tracker/transactions/{id}/toggle_transfer"),None,Csrf::Header,&[("origin","http://localhost:3000")]).await;
-    assert_eq!(answer.status,200);assert!(answer.body.contains("Currency conversion unavailable"));assert!(!answer.body.contains("value=\"0.0\""));
+    assert_eq!(answer.status,200);assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));assert!(!answer.body.contains("value=\"0.0\""));
     assert_eq!(c.query_row("SELECT linked_transaction_id FROM account_transactions WHERE id=?1",[id],|r|r.get::<_,i64>(0)).unwrap(),deposit);
 }
 
@@ -250,7 +266,7 @@ async fn prepared_rate_expiring_before_the_transaction_refuses_without_writes() 
     let answer=price(&app,&mut b,id,"80").await;
     assert!(clock.reads.load(Ordering::SeqCst)>=3,"the transaction read the advanced clock");
     assert_eq!(feed.hits.load(Ordering::SeqCst),1,"prepared from the still-fresh cached entry");
-    assert_eq!(answer.status,422,"{}",answer.body);assert!(answer.body.contains("Currency conversion unavailable"));
+    assert_eq!(answer.status,422,"{}",answer.body);assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));
     assert_eq!(rows(&c),unchanged);
 }
 
@@ -267,7 +283,7 @@ async fn numeric_string_feed_saves_usd_and_rejects_garbage_without_effects() {
         *feed.body.lock().unwrap()=json!({"data":{"usd":{"value":"100.0"},"eur":{"value":value}}});
         let(_dir,c,id,app,mut b,_)=install(&feed.url,"EUR");
         let before=rows(&c);let answer=price(&app,&mut b,id,"80").await;
-        assert_eq!(answer.status,422);assert!(answer.body.contains("Currency conversion unavailable"));
+        assert_eq!(answer.status,422);assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));
         assert_eq!(rows(&c),before);
     }
 }

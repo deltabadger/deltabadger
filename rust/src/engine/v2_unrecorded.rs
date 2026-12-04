@@ -41,8 +41,8 @@ const GIVE_UP_DAYS: i64 = 7;
 const LISTED: usize = 3;
 
 /// The venues whose imported history may not reach back far (first import 7 d / ~1 month / 89 d; Hyperliquid keeps the
-/// most recent 10 000 fills): their history never says "none seen" (r3.1).
-const SHORT_REACH: &[&str] = &["Exchanges::Bingx", "Exchanges::Mexc", "Exchanges::Bitget", "Exchanges::Hyperliquid"];
+/// most recent 10 000 fills; OKX's fills 3 months): their history never says "none seen" (r3.1).
+const SHORT_REACH: &[&str] = &["Exchanges::Bingx", "Exchanges::Mexc", "Exchanges::Bitget", "Exchanges::Hyperliquid", "Exchanges::Okx"];
 
 const AMBIGUOUS_LINE: &str = "ambiguous_line";
 const QUEUE_JOB: &str = "queue_job";

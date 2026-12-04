@@ -266,7 +266,7 @@ pub fn render(c:&Connection,ctx:&Ctx,row:&Row,d:&Denomination,labels:Option<&cra
     let path=|suffix:&str|escape(&ctx.path(&format!("/tracker/transactions/{}{suffix}",row.id)));
     let mut action=String::new();
     if matches!(row.kind,4|5){
-        action=format!("      <form class=\"tracker-row__action\" method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><button type=\"submit\">{}</button><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" /></form>\n",path("/toggle_transfer"),ctx.t(if linked{"tracker.transfer_unlink"}else{"tracker.transfer_link"}),escape(&ctx.csrf_token()));
+        action=format!("      <form class=\"tracker-row__action\" method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><button type=\"submit\">{}</button><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" />{}</form>\n",path("/toggle_transfer"),ctx.t(if linked{"tracker.transfer_unlink"}else{"tracker.transfer_link"}),escape(&ctx.csrf_token()),unit_field(d));
     }
     let unit_small=format!("<small>{}</small>",escape(unit(d)));
     let suffix=matches!(d.currency.as_str(),"CHF"|"PLN");
@@ -280,15 +280,15 @@ pub fn render(c:&Connection,ctx:&Ctx,row:&Row,d:&Denomination,labels:Option<&cra
     else if matches!(source,"ours"|"fills"){shown(&ctx.t(&format!("tracker.price_source.{source}")))?}
     else if source=="trade"{format!("      <span class=\"tracker-row__price__known\" title=\"{}\">{NO_VALUE}</span>\n",ctx.t("tracker.price_source.trade"))}
     else if clear_only{
-        format!("{}      <form class=\"tracker-row__price__clear\" action=\"{}\" accept-charset=\"UTF-8\" method=\"post\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" /><input type=\"hidden\" name=\"price\" value=\"\" /><button type=\"submit\" class=\"rbutton rbutton--small\">{}</button></form>\n",
-            shown(&ctx.t("tracker.price_source.stated_known"))?,path("/price"),escape(&ctx.csrf_token()),ctx.t("tracker.price_clear"))
+        format!("{}      <form class=\"tracker-row__price__clear\" action=\"{}\" accept-charset=\"UTF-8\" method=\"post\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" />{}<input type=\"hidden\" name=\"price\" value=\"\" /><button type=\"submit\" class=\"rbutton rbutton--small\">{}</button></form>\n",
+            shown(&ctx.t("tracker.price_source.stated_known"))?,path("/price"),escape(&ctx.csrf_token()),unit_field(d),ctx.t("tracker.price_clear"))
     }else{
         let title=ctx.t(&format!("tracker.price_source.{source}"));
         let value=if source=="stated"{format!(" value=\"{}\"",price.as_ref().map(Dec::to_s_f).ok_or_else(invalid)?)}else{String::new()};
         let placeholder=match source{"waiting"=>ctx.t("tracker.price_waiting"),_=>"—".into()};
         let disabled=if source=="waiting"{" disabled"}else{""};
         let info=if matches!(source,"none"|"waiting"){format!("          <span class=\"tracker-row__info\" role=\"button\" tabindex=\"0\" aria-label=\"{title}\"\n                data-controller=\"tooltip\" data-tooltip-fixed-value=\"true\"\n                data-action=\"click->tooltip#toggle keydown.enter->tooltip#toggle keydown.space->tooltip#toggle:prevent focus->tooltip#showTooltip blur->tooltip#hideTooltip mouseenter->tooltip#showTooltip mouseleave->tooltip#hideTooltip\">\n            {}\n            <div class=\"tooltip tooltip--hint\">{title}</div>\n          </span>\n",include_str!("../../../templates/svg/_24x24_info.html"))}else{String::new()};
-        format!("      <form data-controller=\"form--submit\" action=\"{}\" accept-charset=\"UTF-8\" method=\"post\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" />\n        {}\n        <input type=\"number\" name=\"price\" id=\"price\"{value} step=\"any\" min=\"0\"{disabled} placeholder=\"{placeholder}\" title=\"{title}\" class=\"tracker-row__price__input\" data-action=\"change-&gt;form--submit#submit\" />\n        {}\n{info}</form>",path("/price"),escape(&ctx.csrf_token()),if suffix{""}else{&unit_small},if suffix{&unit_small}else{""})
+        format!("      <form data-controller=\"form--submit\" action=\"{}\" accept-charset=\"UTF-8\" method=\"post\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" />{}\n        {}\n        <input type=\"number\" name=\"price\" id=\"price\"{value} step=\"any\" min=\"0\"{disabled} placeholder=\"{placeholder}\" title=\"{title}\" class=\"tracker-row__price__input\" data-action=\"change-&gt;form--submit#submit\" />\n        {}\n{info}</form>",path("/price"),escape(&ctx.csrf_token()),unit_field(d),if suffix{""}else{&unit_small},if suffix{&unit_small}else{""})
     };
     let amount_cell=if user.hide_balances{String::new()}else{format!("<td>{}</td>",amount_as(&row.amount,labels.and_then(|l|l.label(row.id,crate::tracker::resolver::Side::Base)).map_or(crate::tracker::cash(&row.base),|l|l.is_cash()))?)};
     let money=if user.hide_balances{String::new()}else{format!("    <td class=\"tracker-row__value\">{}</td>\n    <td class=\"tracker-row__fee\">{}</td>\n",value.as_ref().map(|v|amount(v,&d.currency)).transpose()?.unwrap_or(NO_VALUE.into()),row.fee.as_ref().map(|f|figure(f,row.fee_currency.as_deref().unwrap_or(""))).transpose()?.unwrap_or(NO_VALUE.into()))};
@@ -323,10 +323,9 @@ pub fn gap_anchor(gap:&crate::tracker::gaps::StoredGap)->(String,String) {
     if gap.account.number==1 {(gap.exchange_id.to_string(),format!("exchange_id={}",gap.exchange_id))} else {(format!("a{}",gap.account.id),format!("account_id={}",gap.account.id))}
 }
 
-/// FX refusal replaces every monetary cell; never a zero or a mislabeled dollar figure.
-pub fn unavailable(id:i64)->String {
-    format!("<tr id=\"account_transaction_{id}\" class=\"tracker-row\"><td colspan=\"10\"><span class=\"no-value\">Currency conversion unavailable</span></td></tr>\n")
-}
+/// The unit a row form's figures are shown in (3.0, D-ROW-FORM-UNIT): a write answers in it, or refreshes the page when the
+/// rows would now be drawn in another (`transaction::redrawn`), and a typed price is read in it.
+pub fn unit_field(d:&Denomination)->String{format!("<input type=\"hidden\" name=\"currency\" value=\"{}\" />",escape(&d.currency))}
 
 #[cfg(test)]
 mod rounding_tests {

@@ -3305,7 +3305,8 @@ fn serve_on_an_empty_storage_dir_creates_the_install_and_a_second_start_creates_
     assert_eq!(databases(), ["production.sqlite3", "production_queue.sqlite3"], "two files, no cache or cable");
     let first = state();
     assert!(!first[1].is_empty() && first[1] == first[2], "the marker, and the first claim continued the bootstrap's ownership");
-    assert!(first[3].starts_with("15/15/") && !first[5].starts_with("0/"), "seeded: {first:?}");
+    // 2.x's 15 exchanges and the Rust-only OKX (store::RUST_ONLY_EXCHANGES).
+    assert!(first[3].starts_with("16/16/") && !first[5].starts_with("0/"), "seeded: {first:?}");
     assert_eq!(first[7], "0", "no user");
     stop(server);
     assert!(std::fs::read_to_string(logs.path().join("first.log")).unwrap().contains("set up a new install at "), "the first start says it");

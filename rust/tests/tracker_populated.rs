@@ -42,14 +42,13 @@ const V2_PARSES: [&str; 3] = ["populated_bad_nov", "populated_bad_compact", "pop
 
 /// 2.x's regions with SPEC's never-a-number rule applied (RULING-D5B2B §4), each a listed money divergence: where
 /// Rust withholds an amount the cell states why, and the holdings card is its reason. Balances that are stale, unpriced
-/// or not produced by the current key withhold what they decide (money in, value, unrealised, total); a display currency
-/// with no rate withholds every amount.
+/// or not produced by the current key withhold what they decide (money in, value, unrealised, total). A display currency
+/// with no rate is drawn in dollars, as 2.x draws it (`fx::Prepared::shown`).
 fn withheld(name: &str, tiles: String, holdings: String) -> (String, String) {
     let (reason, all) = match name {
         "populated_dead" => ("Tracker figures unavailable: balances not yet synced with the current key", false),
         "populated_stale" => ("Tracker figures unavailable: stale prices", false),
         "populated_unpriced" => ("Tracker figures unavailable: unpriced holdings", false),
-        n if no_rate(n) => ("Currency conversion unavailable", true),
         _ => return (tiles, holdings),
     };
     // PLAN-venue-prices S1: an unpriced holding is listed with no number; the card itself is checked on its own
@@ -87,8 +86,7 @@ fn unpriced_card(name: &str, ours: &str, theirs: &str) -> (String, String) {
     (card(&cut(ours, "<div class=\"widget notice\"", "</div>\n")), card(&theirs.replacen(v2_cells, rust_cells, 1)))
 }
 
-/// 2.x's page with the listed divergences applied (`withheld`), and with no display rate each transaction row's money
-/// stated as unavailable (D5a's rule: never a dollar figure where the reader's currency was asked for).
+/// 2.x's page with the listed divergences applied (`withheld`).
 fn withheld_page(name: &str, body: &str) -> String {
     let [_, _, tiles, holdings, _] = v2_regions(body);
     let (new_tiles, new_holdings) = withheld(name, tiles.clone(), holdings.clone());
@@ -100,14 +98,6 @@ fn withheld_page(name: &str, body: &str) -> String {
         let head = out.find("      <circle cx=\"12\" cy=\"12\" r=\"9\" fill=\"none\"\n").unwrap();
         let end = head + out[head..].find("</svg>\n").unwrap();
         out.replace_range(head..end, "    <circle class=\"stroke--icon\" cx=\"12\" cy=\"12\" r=\"9\"\n            fill=\"none\" stroke-width=\"2\"/>\n");
-    }
-    if no_rate(name) {
-        while let Some(start) = out.find("<tr id=\"account_transaction_") {
-            let id: String = out[start + 28..].chars().take_while(char::is_ascii_digit).collect();
-            let end = start + out[start..].find("</tr>\n").unwrap() + 6;
-            out.replace_range(start..end, &deltabadger::web::tracker::row::unavailable(id.parse().unwrap()).replace("<tr id", "<TR id"));
-        }
-        out = out.replace("<TR id", "<tr id");
     }
     out
 }
@@ -232,7 +222,7 @@ async fn populated_regions_match_v2() {
             v2_body.replace_range(start..end, "");
         }
         sprites += usize::from(answer.body.contains("<svg class=\"tracker-icons\"") && answer.body.contains("<use href=\"#exchange-"));
-        let ours = grid::masked(&tabs::ours_with_inline_marks(&answer.body).unwrap_or_else(|e| panic!("{name}: {e}")), Some(&app), Some(&token));
+        let ours = common::html::row_unit_as_v2(&grid::masked(&tabs::ours_with_inline_marks(&answer.body).unwrap_or_else(|e| panic!("{name}: {e}")), Some(&app), Some(&token)));
         let theirs = grid::masked(&tabs::tracker_page(&withheld_page(&name, &common::html::known_price_as_rust(&v2_body, if CLEAR_ONLY_ROW_9.contains(&name.as_str()) { &[9] } else { &[] }))).unwrap_or_else(|e| panic!("{name}: {e}")), None, None);
         let (ours, theirs) = if name == "populated_unpriced" { unpriced_card(&name, &ours, &theirs) } else { (ours, theirs) };
         if ours != theirs {

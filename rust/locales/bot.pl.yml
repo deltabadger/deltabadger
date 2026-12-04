@@ -1,5 +1,11 @@
 pl:
     bot:
+        grid_mode: "Widok siatki"
+        table:
+            assets: "Aktywa"
+            bot: "Bot"
+            invested: "Zainwestowano"
+            value: "Wartość"
         add_api_keys: "Dodaj klucze API dla %{exchange}"
         hyperliquid_trading_unavailable: "Składanie zleceń na Hyperliquid nie jest jeszcze dostępne w systemie Windows. Salda i historia transakcji nadal działają."
         bot_name: "Nazwa bota"

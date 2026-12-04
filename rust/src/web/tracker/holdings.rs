@@ -74,16 +74,16 @@ pub fn prepare(c:&Connection,ctx:&Ctx,owner:i64,fx:&super::fx::Prepared)->Result
     let scope=super::scope::read(c,ctx,owner)?.map_err(|_|invalid())?;
     let settings:Option<String>=c.query_row("SELECT tracker_settings FROM users WHERE id=?1",[owner],|r|r.get(0))?;
     let data=crate::figures::budget::within(||crate::tracker::figures::page::cold(c,owner,&scope,crate::web::bots::show_cash(settings.as_deref()))).map_err(|e|match e{crate::figures::FiguresError::Sqlite(e)=>WebError::from(e),_=>invalid()})?;
-    let d=fx.denomination(c,owner,ctx.app.now().timestamp())?;
-    let reason=data.reason.or(if d.is_none(){Some("Currency conversion unavailable")}else{None});
+    let d=fx.shown(c,owner,ctx.app.now().timestamp())?;
+    let reason=data.reason;
     let (value,(card,classes))=if let Some(reason)=reason{
         let value=format!("<span class=\"no-value\" title=\"{reason}\">—</span>");
         // Unpriced holdings are listed, each with no number (PLAN-venue-prices S1); any other reason withholds the card.
-        let card=match &d {
-            Some(d) if reason==crate::tracker::figures::page::UNPRICED=>card(ctx,&data,d)?,
+        let card=match reason {
+            crate::tracker::figures::page::UNPRICED=>card(ctx,&data,&d)?,
             _=>(format!("<div class=\"widget tracker-holdings\"><p class=\"tracker-holdings__empty\">{reason}</p></div>"),vec![]),
         };(value,card)
-    }else{let d=d.ok_or_else(invalid)?;(money(data.value.as_ref().ok_or_else(invalid)?,&d)?,card(ctx,&data,&d)?)};
+    }else{(money(data.value.as_ref().ok_or_else(invalid)?,&d)?,card(ctx,&data,&d)?)};
     let sync=synced_label(ctx,data.synced,data.stale);
     let card=format!("{}{card}",super::prices_notice::banner(c,ctx,owner,&scope,&[])?);
     Ok(Presentation{value,card,sync,classes})

@@ -1,5 +1,11 @@
 it:
     bot:
+        grid_mode: "Vista a griglia"
+        table:
+            assets: "Asset"
+            bot: "Bot"
+            invested: "Investito"
+            value: "Valore"
         add_api_keys: "Aggiungi chiavi API per %{exchange}"
         bot_name: 'Nome bot'
         new: "Nuovo bot"

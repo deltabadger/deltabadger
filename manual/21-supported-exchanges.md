@@ -19,6 +19,7 @@ Deltabadger trades crypto on thirteen exchanges and stocks through two brokers. 
 | Hyperliquid | Wallet Address, Agent Private Key | No | Decentralized; every order is public on-chain. Orders below 10 USDC are rejected. |
 | BingX | API Key, Secret Key | No | |
 | Bitrue | API Key, Secret Key | No | |
+| OKX | API Key, Secret Key, Passphrase | No | Keys from okx.com only (not my.okx.com or app.okx.com yet). The account must be in **Spot** or **Futures** mode to trade. |
 
 BitMart has shut down. It can no longer be picked or keyed; a bot still on it shows *This exchange no longer operates — switch the bot to another one*, and you can move it from the exchange chip (see [Managing bots](15-managing-bots.md)).
 
@@ -82,6 +83,7 @@ Enable exactly what the guide lists. Binance, Binance.US and Coinbase reject a k
 | Hyperliquid | **Generate API agent** and copy the **Agent Private Key** (shown once). Never enter your main wallet key. |
 | BingX | **Read-write**, **Spot - Trade**. |
 | Bitrue | **Read Info**, **Trade**. |
+| OKX | **API trading** key with **Read** and **Trade**, plus a **Passphrase**. |
 | Alpaca | Key and secret from the Alpaca dashboard, and **Mode**: **Paper** (default) or **Live**. |
 | Interactive Brokers | Not a key form — connect under **Settings → Connect → Interactive Brokers (beta)** first; the wizard then skips this step. |
 

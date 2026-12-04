@@ -80,6 +80,16 @@ en:
                         -   text_html: '☑️ <b>Read</b> — the only permission the tracker needs; it covers balances, trades, deposits and withdrawals.'
                 -   text_html: 'Click <b>Confirm</b> and complete the verification.'
                 -   text_html: 'Copy and paste your new API keys above.'
+        okx:
+            instructions:
+                -   text_html: 'Log into your %{exchange_link} account on okx.com (keys from my.okx.com or app.okx.com do not work yet).'
+                -   text_html: 'Go to <a href="https://www.okx.com/account/my-api"><b>Profile</b> → <b>API keys</b></a> and click <b>Create API key</b>.'
+                -   text_html: 'Label it (e.g. "deltabadger-tracker") and set a <b>Passphrase</b>.'
+                -   text_html: 'Set permissions:'
+                    sub_instructions:
+                        -   text_html: '☑️ <b>Read</b> — the only permission the tracker needs.'
+                -   text_html: 'Click <b>Submit</b> and complete the verification.'
+                -   text_html: 'Copy and paste your API Key, Secret Key, and Passphrase above.'
         mexc:
             instructions:
                 -   text_html: 'Log into your %{exchange_link} account.'

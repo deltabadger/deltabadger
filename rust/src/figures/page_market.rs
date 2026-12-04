@@ -28,7 +28,7 @@ const KUCOIN_CANDLES: &str = "/api/v1/market/candles";
 /// Clients::Binance#candlestick_data, for Binance and Binance.US alike.
 const BINANCE_KLINES: &str = "/api/v3/klines";
 use crate::venue::kraken::{OHLC as KRAKEN_OHLC, TICKER as KRAKEN_TICKER};
-use crate::venue::{bingx, bitget, bitrue, bitvavo, bybit, coinbase, gemini, hyperliquid, ibkr, mexc};
+use crate::venue::{bingx, bitget, bitrue, bitvavo, bybit, coinbase, gemini, hyperliquid, ibkr, mexc, okx};
 
 /// A closed candle as the figures read it: its time (`bar_time`), the venue's own text of it (the next tail's `start`), and
 /// its open exactly as the venue sent it, a number or a string, read by `Dec::to_d` as the answer itself is.
@@ -140,12 +140,12 @@ fn request(path: &str, query: Vec<(&'static str, String)>) -> HttpRequest {
 
 pub const CANDLE_TTL: i64 = 30 * 86_400;
 /// A series' timeframe in seconds, from Alpaca's `timeframe`, KuCoin's `type` or the other venues' `interval` (MEXC's
-/// hour is `60m` and its week `1W`, Gemini's hour `1hr`, Coinbase's granularities named).
+/// hour is `60m` and its week `1W`, Gemini's hour `1hr`, OKX's `1H`/`4H`/`1Dutc`, Coinbase's granularities named).
 fn seconds(request: &HttpRequest) -> i64 {
     match request.query.iter().find(|(k,_)| *k == "timeframe" || *k == "type" || *k == "interval").map(|(_,v)| v.as_str()) {
         Some("1Min" | "1min" | "1m" | "1" | "ONE_MINUTE") => 60, Some("5Min" | "5min" | "5m" | "5" | "FIVE_MINUTE") => 300,
         Some("15Min" | "15min" | "15m" | "15" | "FIFTEEN_MINUTE") => 900, Some("30Min" | "30min" | "30m" | "30" | "THIRTY_MINUTE") => 1800,
-        Some("1Hour" | "1hour" | "1h" | "60" | "60m" | "1hr" | "ONE_HOUR") => 3600, Some("4Hour" | "4hour" | "4h" | "240") => 14400, Some("1Week" | "1week" | "1w" | "1W") => 604800, Some("1Month") => 2592000, _ => 86400,
+        Some("1Hour" | "1hour" | "1h" | "1H" | "60" | "60m" | "1hr" | "ONE_HOUR") => 3600, Some("4Hour" | "4hour" | "4h" | "4H" | "240") => 14400, Some("1Week" | "1week" | "1w" | "1W") => 604800, Some("1Month") => 2592000, _ => 86400,
     }
 }
 /// Whether a demand is a candle series (kept as a head) rather than one answer: Alpaca's bars, or another venue's series
@@ -156,7 +156,7 @@ fn seconds(request: &HttpRequest) -> i64 {
 /// fill whatever `now` is.
 fn is_series(request: &HttpRequest) -> bool {
     request.path.ends_with("/bars") || is_bitvavo_series(request) || is_gemini_series(request) || is_hyperliquid_series(request) || is_coinbase_series(request)
-        || [KUCOIN_CANDLES, BINANCE_KLINES, KRAKEN_OHLC, bitrue::KLINE, bingx::KLINE, bitget::CANDLES_PATH, bybit::KLINE_PATH, ibkr::HISTORY_PATH].contains(&request.path.as_str())
+        || [KUCOIN_CANDLES, BINANCE_KLINES, KRAKEN_OHLC, bitrue::KLINE, bingx::KLINE, bitget::CANDLES_PATH, bybit::KLINE_PATH, ibkr::HISTORY_PATH, okx::CANDLES].contains(&request.path.as_str())
 }
 /// Clients::Bitvavo#get_candles' path, `/v2/{market}/candles`, at Bitvavo's host.
 fn is_bitvavo_series(request: &HttpRequest) -> bool { request.base == bitvavo::URL && request.path.ends_with("/candles") }
@@ -306,6 +306,7 @@ async fn pages(wire: &impl Transport, request: &HttpRequest, tail: Option<&Bar>,
     if request.path == bingx::KLINE { return bingx_page(wire, request, tail.map(|bar| bar.at), now, compute, held).await; }
     if is_bitvavo_series(request) { return bitvavo_pages(wire, request, tail.map(|bar| bar.at), now, compute, held).await; }
     if request.path == bitget::CANDLES_PATH { return bitget_pages(wire, request, tail.map(|bar| bar.at), now, compute, held).await; }
+    if request.path == okx::CANDLES { return okx_pages(wire, request, tail.map(|bar| bar.at), now, compute, held).await; }
     if request.path == bybit::KLINE_PATH { return bybit_pages(wire, request, tail.map(|bar| bar.at), now, compute, held).await; }
     if request.path == BINANCE_KLINES { return binance_pages(wire, request, tail.map(|bar| bar.at), now, compute, held).await; }
     if request.path == KRAKEN_OHLC { return kraken_page(wire, request, tail.map(|bar| bar.at), now, compute, held).await; }
@@ -604,6 +605,57 @@ fn bitvavo_rows(body: Value, timeframe: i64, now: i64) -> Fetch<(Vec<Bar>, Optio
     }
     Ok((out, oldest, count))
 }
+/// OKX's history-candles page (PLAN-okx D8): 300, its most a page.
+const OKX_PAGE: usize = 300;
+/// OKX answers history-candles newest first, so the series is read back from now: pages of 300, the first without `after`,
+/// each next one older than (`after`) the oldest candle read, until a page reaches `start` or comes back short (or its
+/// oldest is not older than its `after`). A later candle at a time replaces an earlier one. Any failed page fails the series;
+/// past MAX_CANDLE_PAGES pages it is a settled failure.
+async fn okx_pages(wire: &impl Transport, series: &HttpRequest, tail: Option<i64>, now: i64, compute: &Arc<tokio::sync::Semaphore>, held: &mut SeriesBytes<'_>) -> Fetch<Vec<Bar>> {
+    let timeframe = seconds(series);
+    let start = series_start(series, tail)?;
+    let mut after: Option<i64> = None;
+    let mut rows: BTreeMap<i64, Bar> = BTreeMap::new();
+    for _ in 0..MAX_CANDLE_PAGES {
+        let mut query = vec![];
+        if let Some(after) = after { query.push(("after", after.to_string())); }
+        query.extend([("bar", param(series, "interval").to_string()), ("instId", param(series, "symbol").to_string()), ("limit", OKX_PAGE.to_string())]);
+        let page = HttpRequest { method: "GET", base: series.base.clone(), path: series.path.clone(), body: None, not_after: None, query };
+        let body = send(wire, &page).await?;
+        let (bars, oldest, count) = cpu(compute, move || okx_rows(decode(&body)?, start, timeframe, now)).await?;
+        held.take(bars.iter().map(Bar::size).sum())?;
+        rows.extend(bars.into_iter().map(|bar| (bar.at, bar)));
+        match oldest {
+            Some(oldest) if count >= OKX_PAGE && oldest.div_euclid(1000) > start && after.is_none_or(|after| oldest < after) => after = Some(oldest),
+            _ => return Ok(rows.into_values().collect()),
+        }
+    }
+    Err(Failure::Failed(UNAVAILABLE.into()))
+}
+/// One OKX page: `{code: "0", data: [[ts ms, open, high, low, close, vol, …, confirm], …]}`, the newest first. The closed ones
+/// from `start` on, the page's oldest time in ms, and its length. Another code is the venue's failure.
+fn okx_rows(mut body: Value, start: i64, timeframe: i64, now: i64) -> Fetch<(Vec<Bar>, Option<i64>, usize)> {
+    let unreadable = || Failure::Failed(UNAVAILABLE.into());
+    if body.get("code").and_then(Value::as_str) != Some("0") { return Err(unreadable()); }
+    let rows = match body.get_mut("data").map_or(Value::Null, Value::take) { Value::Array(rows) => rows, _ => return Err(unreadable()) };
+    let count = rows.len();
+    let mut oldest: Option<i64> = None;
+    let mut out = vec![];
+    for row in rows {
+        let Value::Array(mut row) = row else { return Err(unreadable()) };
+        let ms = row.first().and_then(integer).ok_or_else(unreadable)?;
+        oldest = Some(oldest.map_or(ms, |o| o.min(ms)));
+        let at = ms.div_euclid(1000);
+        if at >= start && at.saturating_add(timeframe) <= now {
+            let open = row.get_mut(1).map_or(Value::Null, Value::take);
+            Dec::to_d(&open)?;
+            out.push(Bar { at, t: at.to_string().into(), o: open });
+        }
+    }
+    Ok((out, oldest, count))
+}
+/// OKX's bars for the timeframes the chart asks for (a day at most), UTC-opened (`okx::bar`).
+fn okx_bar(timeframe: i64) -> Option<&'static str> { chart_timeframe(timeframe).map(okx::bar) }
 /// Exchanges::Bitget#get_candles: pages of up to 1000 from `startTime` to `endTime` = now, in ms. A page moves the start to
 /// its last candle + 1 s; the walk ends at a page with no candles (`data.blank?`) or fewer than 1000. Any failed page fails
 /// the series. 2.x walks without a cap; past MAX_CANDLE_PAGES pages the series is a settled failure.
@@ -1179,6 +1231,7 @@ impl MarketData for Reader<'_> {
             Figures::Bybit => (bybit::TICKERS_PATH, bybit_prices as Parse, Some(("category", "spot"))),
             Figures::Gemini => (gemini::PRICE_FEED, gemini::price_feed as Parse, None),
             Figures::Coinbase => (coinbase::PRODUCTS, coinbase::ticker_prices as Parse, None),
+            Figures::Okx => (okx::TICKERS_PATH, okx::ticker_prices as Parse, Some(("instType", "SPOT"))),
             _ => return None,
         })));
         if let Some((base, (path, parse, query))) = whole_market {
@@ -1307,6 +1360,7 @@ impl MarketData for Reader<'_> {
             // Bitvavo's path names the market; Bitget's `granularity` is named in its pages.
             Some((row, Figures::Bitvavo)) => Some(venue_series(row.base, &format!("/v2/{}/candles", ticker.ticker), bitvavo_interval(timeframe).map(|name| ("interval", name)))?),
             Some((row, Figures::Bitget)) => Some(venue_series(row.base, bitget::CANDLES_PATH, bitget_granularity(timeframe).map(|name| ("interval", name)))?),
+            Some((row, Figures::Okx)) => Some(venue_series(row.base, okx::CANDLES, okx_bar(timeframe).map(|name| ("interval", name)))?),
             Some((row, Figures::Bybit)) => Some(venue_series(row.base, bybit::KLINE_PATH, bybit_interval(timeframe).map(|name| ("interval", name)))?),
             // Gemini's path names the pair and the resolution; Hyperliquid's series is POST /info (`is_hyperliquid_series`);
             // Coinbase's path names the product.

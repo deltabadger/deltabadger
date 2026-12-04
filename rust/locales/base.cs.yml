@@ -171,6 +171,7 @@ cs:
             updated: "Časové pásmo bylo aktualizováno."
             current_time_is: "Toto časové pásmo se použije v logech bota. Podle něj je aktuální čas"
             currency_updated: "Zobrazovaná měna byla aktualizována."
+            currency_needs_market_data: "Připojte poskytovatele tržních dat pro získání směnných kurzů."
             currency_is_used_for: "Zisky a součty portfolia se zobrazují v této měně. Boti nadále obchodují ve svém vlastním kotovacím aktivu."
         two_fa:
             disabled: 'Dvoufázové ověření bylo vypnuto.'

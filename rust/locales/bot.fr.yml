@@ -1,5 +1,11 @@
 fr:
     bot:
+        grid_mode: "Vue en grille"
+        table:
+            assets: "Actifs"
+            bot: "Bot"
+            invested: "Investi"
+            value: "Valeur"
         add_api_keys: "Ajouter les clés API pour %{exchange}"
         hyperliquid_trading_unavailable: "Le passage d’ordres sur Hyperliquid n’est pas encore disponible sous Windows. Les soldes et l’historique des transactions restent accessibles."
         bot_name: 'Nom du bot'

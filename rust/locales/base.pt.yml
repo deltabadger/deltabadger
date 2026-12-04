@@ -170,6 +170,7 @@ pt:
             updated: 'O seu fuso horário foi atualizado.'
             current_time_is: 'Este fuso horário será usado nos logs do bot. Segundo ele, a hora actual é'
             currency_updated: "A sua moeda de exibição foi atualizada."
+            currency_needs_market_data: "Ligue um fornecedor de dados de mercado para obter as taxas de câmbio."
             currency_is_used_for: "Os lucros e os totais da carteira são mostrados nesta moeda. Os bots continuam a negociar no seu próprio ativo de cotação."
         two_fa:
             disabled: 'A autenticação de dois fatores foi desativada.'

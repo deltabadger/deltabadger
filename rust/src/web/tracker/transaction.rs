@@ -13,14 +13,22 @@ pub(super) fn plain(text:&str)->Option<Dec>{
     if whole.is_empty() || whole.len()>15 || !whole.bytes().all(|b|b.is_ascii_digit()) || part.is_some_and(|p|p.is_empty() || p.len()>18 || !p.bytes().all(|b|b.is_ascii_digit())){return None}
     match Dec::strict(text){Ok(n)=>Some(n),Err(_)=>None}
 }
-fn stream(c:&Connection,ctx:&Ctx,owner:i64,ids:&[i64],d:Option<&crate::figures::totals::Denomination>)->Result<String,WebError>{
+fn stream(c:&Connection,ctx:&Ctx,owner:i64,ids:&[i64],d:&crate::figures::totals::Denomination)->Result<String,WebError>{
     let mut out=String::new();
     // 2.x reloads WHERE id IN (...) in primary-key order, rather than withdrawal order.
     let mut ids=ids.to_vec();ids.sort_unstable();ids.dedup();
-    let labels=match d {Some(_)=>row::labels(c,owner)?,None=>None};
-    for id in ids{let row=Row::load(c,owner,id)?.ok_or_else(invalid)?;out.push_str(&turbo::stream("replace",&format!("account_transaction_{id}"),&match d {Some(d)=>row::render(c,ctx,&row,d,labels.as_ref(),row::Icon::Inline)?,None=>row::unavailable(id)}));}
+    let labels=row::labels(c,owner)?;
+    for id in ids{let row=Row::load(c,owner,id)?.ok_or_else(invalid)?;out.push_str(&turbo::stream("replace",&format!("account_transaction_{id}"),&row::render(c,ctx,&row,d,labels.as_ref(),row::Icon::Inline)?));}
     Ok(out)
 }
+/// The rows a write re-draws, or the whole page when they would no longer be drawn in the unit the page's form showed
+/// (`currency`, its hidden field): a rate that came or went since then would put them under another unit than their
+/// table's header. A form without the field (a page from before it) is refreshed whenever no rate is held.
+fn redrawn(c:&Connection,ctx:&Ctx,owner:i64,ids:&[i64],shown:&crate::figures::totals::Denomination,unit:Option<&str>,held:bool)->Result<String,WebError>{
+    let same=match unit {Some(unit)=>unit==shown.currency,None=>held};
+    if same {stream(c,ctx,owner,ids,shown)} else {Ok("<turbo-stream action=\"refresh\"></turbo-stream>".into())}
+}
+fn unit(params:&Value)->Option<&str>{params.get("currency").and_then(Value::as_str)}
 // AccountTransaction save! validations, including required associations, scoped tx_id
 // uniqueness and the proposed link. Nothing is persisted until every check passes.
 fn validate_save(c:&Connection,row:&Row,linked:Option<i64>)->Result<(),WebError>{
@@ -70,13 +78,22 @@ pub(super) fn set_link(c:&Connection,owner:i64,now:&str,withdrawal:i64,deposit:i
 fn price(c:&Connection,ctx:&Ctx,owner:i64,now:&str,id:i64,params:&Value,fx:&super::fx::Prepared)->Result<Prepared,WebError>{
     let Some(row)=Row::load(c,owner,id)? else{return Ok(Prepared{response:super::layout::missing(),jobs:vec![]})};
     let raw=match params.get("price"){None|Some(Value::Null)=>String::new(),Some(Value::String(s))=>s.clone(),Some(Value::Number(n)) if n.is_f64()=>crate::web::format::float_to_s(n.as_f64().ok_or_else(invalid)?),Some(value)=>value.to_string()};
-    let d=fx.denomination(c,owner,ctx.app.now().timestamp())?;
+    let now_at=ctx.app.now().timestamp();
+    let (held,shown)=(fx.denomination(c,owner,now_at)?,fx.shown(c,owner,now_at)?);
+    let unit=unit(params);
     let usd=if raw.trim().is_empty(){None}else{
         let Some(value)=plain(&raw)else{return Ok(prepared(StatusCode::UNPROCESSABLE_ENTITY))};
-        let Some(d)=d.as_ref() else {
-            return Ok(Prepared{response:(StatusCode::UNPROCESSABLE_ENTITY,[(header::CONTENT_TYPE,turbo::CONTENT_TYPE)],stream(c,ctx,owner,&[id],None)?).into_response(),jobs:vec![]});
+        // The price is in the unit the form showed: dollars need no rate; another currency needs ITS rate held now, and a
+        // form from before the unit field needs the display rate, as before. Otherwise nothing is stored.
+        let rate=match unit {
+            Some("USD")=>Some(Dec::one()),
+            Some(unit)=>held.as_ref().filter(|d|d.currency==unit).map(|d|d.rate.clone()),
+            None=>held.as_ref().map(|d|d.rate.clone()),
         };
-        let usd=number(value.div(&d.rate))?;
+        let Some(rate)=rate else {
+            return Ok(Prepared{response:(StatusCode::UNPROCESSABLE_ENTITY,[(header::CONTENT_TYPE,turbo::CONTENT_TYPE)],redrawn(c,ctx,owner,&[id],&shown,unit,held.is_some())?).into_response(),jobs:vec![]});
+        };
+        let usd=number(value.div(&rate))?;
         // The service validates the converted plain decimal too (not only the input).
         let Some(usd)=plain(&usd.to_s_f())else{return Ok(prepared(StatusCode::UNPROCESSABLE_ENTITY))};
         // Venue-priced, waiting for our own price (D-PRICE-WAITING), or already priced (D-KNOWN-PRICE-READ-ONLY).
@@ -84,10 +101,10 @@ fn price(c:&Connection,ctx:&Ctx,owner:i64,now:&str,id:i64,params:&Value,fx:&supe
         Some(usd)
     };
     store_price(c,owner,now,&row,usd.map(|usd|usd.to_s_f()))?;
-    let body=stream(c,ctx,owner,&[id],d.as_ref())?;
+    let body=redrawn(c,ctx,owner,&[id],&shown,unit,held.is_some())?;
     Ok(Prepared{response:([(header::CONTENT_TYPE,turbo::CONTENT_TYPE)],body).into_response(),jobs:vec![(crate::tracker::jobs::TRACKER_LEDGER,owner.to_string())]})
 }
-fn transfer(c:&Connection,ctx:&Ctx,owner:i64,now:&str,id:i64,fx:&super::fx::Prepared)->Result<Prepared,WebError>{
+fn transfer(c:&Connection,ctx:&Ctx,owner:i64,now:&str,id:i64,params:&Value,fx:&super::fx::Prepared)->Result<Prepared,WebError>{
     let Some(row)=Row::load(c,owner,id)?else{return Ok(Prepared{response:super::layout::missing(),jobs:vec![]})};
     let was_linked=row.linked();
     let pair=if was_linked {
@@ -103,8 +120,9 @@ fn transfer(c:&Connection,ctx:&Ctx,owner:i64,now:&str,id:i64,fx:&super::fx::Prep
         set_link(c,owner,now,withdrawal,deposit,!was_linked)?;
         (vec![withdrawal,deposit],flash::NOTICE,if was_linked{"tracker.transfer_unlinked"}else{"tracker.transfer_linked"},vec![(crate::tracker::jobs::PORTFOLIO_BACKFILL,owner.to_string()),(crate::tracker::jobs::TRACKER_LEDGER,owner.to_string())])
     }else{(vec![id],flash::ALERT,"tracker.transfer_no_candidate",vec![])};
-    let d=fx.denomination(c,owner,ctx.app.now().timestamp())?;
-    let mut body=stream(c,ctx,owner,&ids,d.as_ref())?;
+    let now_at=ctx.app.now().timestamp();
+    let (held,shown)=(fx.denomination(c,owner,now_at)?,fx.shown(c,owner,now_at)?);
+    let mut body=redrawn(c,ctx,owner,&ids,&shown,unit(params),held.is_some())?;
     // The foundation flash template has insignificant boundary whitespace; this route
     // also pins 2.x's unnormalised bytes, including the blank line after the icon.
     let messages=flash::render(&flash::take(&ctx.session,&[(kind,ctx.t(message))]))?;
@@ -120,7 +138,7 @@ async fn mutate(app:App,ctx:Ctx,id:String,is_price:bool,headers:HeaderMap)->Resu
     if !app.db(move|c|Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM account_transactions WHERE id=?1 AND user_id=?2)",(id,owner),|r|r.get::<_,bool>(0))?)).await? {return Ok(super::layout::missing());}
     let fx=super::fx::prepare(&app,owner).await?;
     drop(headers);
-    app.db(move|c|budget::within(||write(c,&ctx,owner,|c,owner,now|if is_price{price(c,&ctx,owner,now,id,params.value(),&fx)}else{transfer(c,&ctx,owner,now,id,&fx)}))).await
+    app.db(move|c|budget::within(||write(c,&ctx,owner,|c,owner,now|if is_price{price(c,&ctx,owner,now,id,params.value(),&fx)}else{transfer(c,&ctx,owner,now,id,params.value(),&fx)}))).await
 
 }
 pub async fn update_price(State(app):State<App>,Extension(ctx):Extension<Ctx>,Path(id):Path<String>,headers:HeaderMap)->Result<Response,WebError>{mutate(app,ctx,id,true,headers).await}

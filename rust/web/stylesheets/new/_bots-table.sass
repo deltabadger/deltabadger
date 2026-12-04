@@ -1,0 +1,175 @@
+// The dashboard's table (3.0), the default layout; "Grid mode" in the dot menu brings the tiles back (bots-view).
+// A row is the tile itself, its wrappers dissolved (display: contents) so its pieces fall into the row's columns:
+// the live updates, the reorder drag and the merge keep working on the same elements in both layouts.
+// Fixed but for the name: each row is a grid of its own, so only fixed tracks line up from row to row and with the head.
+$columns: 13rem minmax(0, 1fr) 12rem 12rem 12rem 8rem 16rem 6rem
+$line: 1px solid color-mix(in srgb, var(--concrete) 22%, transparent)
+
+.bots-table__head
+    display: none
+    &:has(+ .itiles--table)
+        display: grid
+        grid-template-columns: $columns
+        column-gap: 2rem
+        padding-bottom: 1rem
+        color: var(--concrete)
+        font-weight: 600
+        font-size: 1.5rem
+        text-transform: uppercase
+        white-space: nowrap
+        @media (max-width: 767.9px)
+            display: none
+.bots-table__num
+    text-align: right
+
+// Only the table draws these.
+.bot-tile__stack, .bot-tile__name, .bot-tile__venue, .bot-tile__pnl .pnl-invested, .bot-tile__pnl .pnl-value, .bot-tile__pnl .pnl-spark
+    display: none
+
+.itiles--table
+    display: block
+    border-bottom: $line
+    .bot-tile
+        display: grid
+        grid-template-columns: $columns
+        column-gap: 2rem
+        align-items: center
+        padding: 1.5rem 0
+        background: none
+        box-shadow: none
+        border-radius: 0
+        border-top: $line
+        // Every cell's text as the status's ("Paused"): one size, one weight.
+        font-size: 1.75rem
+        font-weight: 600
+        line-height: 3rem
+        &:hover
+            background: color-mix(in srgb, var(--concrete) 6%, transparent)
+        > a, .bot-tile__header, .bot-tile__hgroup, .bot-control, .bot-control__row
+            display: contents
+        .bot-tile__title, .bot-tile__subtitle, .bot-control__row > svg
+            display: none
+    .bot-tile__stack
+        display: flex
+        grid-area: 1 / 1
+        min-width: 0
+    .bot-tile__name
+        display: block
+        grid-area: 1 / 2
+        color: var(--ink)
+        overflow: hidden
+        text-overflow: ellipsis
+        white-space: nowrap
+    // The exchange's logo with the counter and status after it, as on the tile; its name is the tooltip.
+    .bot-tile__venue
+        display: flex
+        grid-area: 1 / 7
+        justify-self: start
+        position: relative
+        z-index: 1
+        color: var(--label-select-inactive)
+        svg
+            width: 2rem
+            height: 2rem
+            fill: currentColor
+        span
+            display: none
+    // The figures' frame (replaced whole by its broadcast): Invested, Value and P/L, one column each. P/L is the tiles':
+    // the percent or the amount, as the $/% switch over the list says (_utilities).
+    .bot-tile__header > :not(.bot-tile__hgroup)
+        grid-area: 1 / 3 / auto / span 4
+    .bot-tile .bot-tile__pnl
+        .pnl-invested, .pnl-value
+            display: block
+            color: var(--ink)
+        .pnl-invested
+            grid-area: 1 / 1
+        .pnl-value
+            grid-area: 1 / 2
+        .pnl-percent, .pnl-amount
+            grid-area: 1 / 3
+        // The bot's P/L over its life, after P/L: its line fitted to the row, in the side it ends on.
+        .pnl-spark
+            display: block
+            grid-area: 1 / 4
+            justify-self: stretch
+            align-self: center
+            // As wide and as tall as a small ticker (the Assets column's pills).
+            width: 100%
+            height: 2.5rem
+            max-height: 2.5rem
+            overflow: visible
+            fill: none
+            path
+                stroke: currentColor
+                stroke-width: 1.5
+                stroke-linejoin: round
+                stroke-linecap: round
+            &.is-gain
+                color: var(--grass)
+            &.is-loss
+                color: var(--berry)
+    .bot-tile__pnl
+        display: grid
+        grid-template-columns: 12rem 12rem 12rem 8rem
+        column-gap: 2rem
+        justify-items: end
+        max-height: none
+        font-size: inherit
+        line-height: inherit
+    .bot-control__status
+        grid-area: 1 / 7
+        width: auto
+        height: 3rem
+        line-height: 3rem
+        padding-left: 3rem
+        background: none
+        box-shadow: none
+        .bot-control__status__text
+            padding: 0
+            font-size: inherit
+    // No progress in the table: the countdown says it.
+    .bot-control__progress
+        display: none
+    .bot-control > [id$="_status_button"]
+        grid-area: 1 / 8
+        justify-self: end
+    @media (max-width: 767.9px)
+        .bot-tile
+            grid-template-columns: max-content minmax(0, 1fr) max-content max-content
+            column-gap: 2rem
+        .bot-tile__venue, .bot-control__status, .pnl-invested, .pnl-value, .pnl-spark
+            display: none !important
+        .bot-tile__header > :not(.bot-tile__hgroup)
+            grid-area: 1 / 3
+        .bot-tile__pnl
+            grid-template-columns: auto
+            .pnl-percent, .pnl-amount
+                grid-area: 1 / 1
+        .bot-control > [id$="_status_button"]
+            grid-area: 1 / 4
+
+// Hidden balances: no amounts are written, and their columns (Invested, Value) go with them; P/L is the percent.
+$columns-hidden: 13rem minmax(0, 1fr) 12rem 8rem 16rem 6rem
+@media (min-width: 768px)
+    body.hide-balances
+        .bots-table__head:has(+ .itiles--table), .itiles--table .bot-tile
+            grid-template-columns: $columns-hidden
+        .bots-table__money
+            display: none
+        .itiles--table
+            .bot-tile__header > :not(.bot-tile__hgroup)
+                grid-area: 1 / 3 / auto / span 2
+            .bot-tile__venue, .bot-control__status
+                grid-area: 1 / 5
+            .bot-tile__pnl
+                grid-template-columns: 12rem 8rem
+                .pnl-percent
+                    grid-area: 1 / 1
+                .pnl-spark
+                    grid-area: 1 / 2
+            .bot-control > [id$="_status_button"]
+                grid-area: 1 / 6
+
+.page-head--bots
+    padding-bottom: 3rem !important

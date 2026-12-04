@@ -46,6 +46,12 @@ pub fn mode(headers: &HeaderMap) -> &'static str {
     cookie(headers, "mode=", &["light", "dark"])
 }
 
+/// The dashboard's layout (3.0): the bots as tiles when the `bots_view` cookie says "grid", else as a table. The dot menu
+/// sets it in the browser (bots-view).
+pub fn bots_grid(headers: &HeaderMap) -> bool {
+    cookie(headers, "bots_view=", &["grid"]) == "grid"
+}
+
 fn cookie(headers: &HeaderMap, prefix: &str, known: &[&'static str]) -> &'static str {
     headers.get_all(header::COOKIE).iter()
         .filter_map(|line| line.to_str().ok())

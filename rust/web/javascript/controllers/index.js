@@ -168,6 +168,9 @@ application.register("segmented", SegmentedController)
 
 import SchemeController from "./scheme_controller"
 application.register("scheme", SchemeController)
+
+import BotsViewController from "./bots_view_controller"
+application.register("bots-view", BotsViewController)
 import ModeController from "./mode_controller"
 application.register("mode", ModeController)
 

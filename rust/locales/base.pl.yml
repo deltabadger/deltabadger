@@ -172,6 +172,7 @@ pl:
             updated: 'Twoja strefa czasowa została zaktualizowana.'
             current_time_is: 'Ta strefa czasowa będzie używana w logach bota. Zgodnie z nią, aktualna godzina to'
             currency_updated: "Twoja waluta wyświetlania została zaktualizowana."
+            currency_needs_market_data: "Połącz dostawcę danych rynkowych, aby pobrać kursy walut."
             currency_is_used_for: "Zyski i sumy portfela są pokazywane w tej walucie. Boty nadal handlują w swoim własnym aktywie rozliczeniowym."
         two_fa:
             disabled: 'Uwierzytelnianie dwuskładnikowe zostało wyłączone.'
