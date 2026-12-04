@@ -991,6 +991,11 @@ async fn openings_alone_say_their_cost_was_estimated() {
     assert!(shown.contains(">No history for part of your A, B, C and others</td>"), "an arrival past the three named: {shown}");
     let shown = row(&[("opened", "A", "40.0"), ("opened", "B", "30.0"), ("opened", "C", "20.0"), ("opened", "D&E", "10.0")]).await;
     assert!(shown.contains(">We estimated what you paid for part of your A, B, C and others, using the price at the start of its recorded history.</td>"), "{shown}");
+    // Openings beside unread periods: history is known to be missing, not only a cost.
+    let fx = with_notes(&[("opened", "ETH", "53.23")]).await;
+    kucoin_row(&fx, fx.s.exchange_id, json!({"key": fx.s.api_key_id, "spans": 1, "uncovered": spans(1), "missing_spans": 1, "missing": spans(1)}));
+    let shown = line(&get(&fx, &app(&fx), "/tracker").await.body, fx.s.exchange_id).unwrap();
+    assert!(shown.contains(">No history for part of your ETH</td>"), "openings and unread periods: {shown}");
     let shown = row(&[("opened", "A&B", "40.0")]).await;
     assert!(shown.contains(">We estimated what you paid for part of your A&amp;B, using"), "escaped once: {shown}");
 }
