@@ -10,6 +10,7 @@ nl:
             why_other: "Een deel van wat er op %{exchange} gebeurde, staat niet in de historie die Deltabadger daar kon lezen."
             evidence: "Wat de tracker vond"
             row_coins: "Geen historie voor een deel van je %{symbols}"
+            row_costs: "We hebben geschat wat je betaalde voor een deel van je %{symbols}, met de prijs aan het begin van de vastgelegde historie."
             row_more: " en andere"
             row_unread: "Een deel van je %{exchange}-historie is onvolledig"
             unread_span: "%{from} – %{to}: trades in deze periode konden niet worden gelezen."

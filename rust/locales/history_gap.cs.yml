@@ -10,6 +10,7 @@ cs:
             why_other: "Část toho, co se stalo na %{exchange}, chybí v historii, kterou odtamtud Deltabadger dokázal načíst."
             evidence: "Co tracker našel"
             row_coins: "Chybí historie pro část tvých %{symbols}"
+            row_costs: "Nákupní cenu části tvých %{symbols} jsme odhadli podle ceny na začátku jejich zaznamenané historie."
             row_more: " a dalších"
             row_unread: "Část tvé historie z %{exchange} je neúplná"
             unread_span: "%{from} – %{to}: obchody z tohoto období se nepodařilo načíst."

@@ -10,6 +10,7 @@ en:
             why_other: "Part of what happened on %{exchange} isn't in the history Deltabadger could read from it."
             evidence: "What the tracker found"
             row_coins: "No history for part of your %{symbols}"
+            row_costs: "We estimated what you paid for part of your %{symbols}, using the price at the start of its recorded history."
             row_more: " and others"
             row_unread: "Part of your %{exchange} history is incomplete"
             unread_span: "%{from} – %{to}: trades in this period couldn't be read."

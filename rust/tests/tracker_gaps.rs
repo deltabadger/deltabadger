@@ -771,7 +771,7 @@ async fn the_polish_flow_from_line_to_import() {
 fn every_locale_has_every_key() {
     let all = deltabadger::web::i18n::all();
     let keys: Vec<&str> = all.iter().filter_map(|(k, _)| k.strip_prefix("en.tracker.history_gap.")).collect();
-    assert_eq!(keys.len(), 28);
+    assert_eq!(keys.len(), 29);
     for locale in deltabadger::web::locale::LOCALES {
         for key in &keys {
             let full = format!("{locale}.tracker.history_gap.{key}");
@@ -955,6 +955,9 @@ async fn with_notes(notes: &[(&str, &str, &str)]) -> Fx {
     let fx = alpaca_synced("0.02").await;
     assert_eq!(run(&fx).await, Outcome::Done);
     let mut row = fx.row().unwrap();
+    // The total arrived is the arrived notes' (as the producer sums it).
+    let arrived: f64 = notes.iter().filter(|(kind, ..)| *kind == "arrived").map(|(_, _, amount)| amount.parse::<f64>().unwrap()).sum();
+    row["gaps"][0]["arrived_usd"] = json!(format!("{arrived:.1}"));
     row["gaps"][0]["notes"] = json!(notes.iter().map(|(kind, symbol, amount)| json!({"kind": kind, "symbol": symbol, "exchange": "Alpaca", "history": "1.0", "held": if *kind == "opened" { Value::Null } else { json!("2.0") }, "amount": amount})).collect::<Vec<_>>());
     deltabadger::app_config::set_plain(&fx.c(), &gaps::key(fx.owner()), &row.to_string(), at()).unwrap();
     fx
@@ -969,6 +972,27 @@ async fn the_row_names_each_coin_once_largest_first() {
     let fx = with_notes(&[("arrived", "A", "40.0"), ("arrived", "B", "30.0"), ("arrived", "C", "20.0"), ("opened", "D", "10.0")]).await;
     let shown = line(&get(&fx, &app(&fx), "/tracker").await.body, fx.s.exchange_id).unwrap();
     assert!(shown.contains(">No history for part of your A, B, C and others</td>"), "{shown}");
+}
+
+/// Plan chart-wait §3: the wording is the whole gap's. Openings alone (each valued at its first recorded day's price)
+/// say their cost was estimated; any arrival, shown or past the three named, says history is missing. " and others"
+/// sits inside the coin list, so the sentence reads as one.
+#[tokio::test(flavor = "current_thread")]
+async fn openings_alone_say_their_cost_was_estimated() {
+    let row = |notes: &'static [(&'static str, &'static str, &'static str)]| async move {
+        let fx = with_notes(notes).await;
+        line(&get(&fx, &app(&fx), "/tracker").await.body, fx.s.exchange_id).unwrap()
+    };
+    let shown = row(&[("opened", "LUNA (Terra)", "66.54"), ("opened", "ETH", "53.23")]).await;
+    assert!(shown.contains(">We estimated what you paid for part of your LUNA (Terra), ETH, using the price at the start of its recorded history.</td>"), "{shown}");
+    let shown = row(&[("arrived", "BTC", "40.0"), ("opened", "ETH", "30.0")]).await;
+    assert!(shown.contains(">No history for part of your BTC, ETH</td>"), "{shown}");
+    let shown = row(&[("opened", "A", "40.0"), ("opened", "B", "30.0"), ("opened", "C", "20.0"), ("arrived", "D", "10.0")]).await;
+    assert!(shown.contains(">No history for part of your A, B, C and others</td>"), "an arrival past the three named: {shown}");
+    let shown = row(&[("opened", "A", "40.0"), ("opened", "B", "30.0"), ("opened", "C", "20.0"), ("opened", "D&E", "10.0")]).await;
+    assert!(shown.contains(">We estimated what you paid for part of your A, B, C and others, using the price at the start of its recorded history.</td>"), "{shown}");
+    let shown = row(&[("opened", "A&B", "40.0")]).await;
+    assert!(shown.contains(">We estimated what you paid for part of your A&amp;B, using"), "escaped once: {shown}");
 }
 
 /// Periods alone: the row says the history is incomplete; the modal dates the first five in the user's zone (a span
