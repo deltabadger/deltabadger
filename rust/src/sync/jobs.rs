@@ -92,6 +92,10 @@ pub trait Connect {
     fn bingx_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
         ReqwestTransport::refused("BingX is not connected here")
     }
+    /// How an OKX key's syncs reach OKX (its passphrase sent as it is). By default nothing is sent.
+    fn okx_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
+        ReqwestTransport::refused("OKX is not connected here")
+    }
     /// How a Kraken key's syncs reach Kraken (2.x's client through ExchangeProxy.for('kraken')). By default
     /// nothing is sent.
     fn kraken_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
@@ -201,6 +205,14 @@ impl Connect for LiveFactory {
             Some(proxy) => match crate::venue::http::client_via(proxy) { Ok(client) => client, Err(why) => return ReqwestTransport::refused(&why) },
         };
         ReqwestTransport::bingx(client, credentials.key.clone(), credentials.secret.clone()).with_sensitive_values(credentials.redaction_values.clone())
+    }
+    fn okx_transport(&self, credentials: &Credentials, proxy: Option<&str>) -> ReqwestTransport {
+        let client = match proxy {
+            None => crate::venue::http::client(),
+            Some(proxy) => match crate::venue::http::client_via(proxy) { Ok(client) => client, Err(why) => return ReqwestTransport::refused(&why) },
+        };
+        ReqwestTransport::okx(client, credentials.key.clone(), credentials.secret.clone(), credentials.passphrase.clone().unwrap_or_default())
+            .with_sensitive_values(credentials.redaction_values.clone())
     }
     fn kraken_transport(&self, credentials: &Credentials, proxy: Option<&str>) -> ReqwestTransport {
         let client = match proxy {
@@ -375,6 +387,8 @@ impl<C: Connect> Job for LedgerSync<C> {
                                                          crate::sync::kraken_ledger::THROTTLE_WAIT).await,
                     Some(LedgerSync::Bingx) =>
                         crate::sync::bingx_ledger::sync(&cx.db, self.venues.bingx_transport(&credentials, proxy.as_deref()), self.key_id, &credentials, cx.clock).await,
+                    Some(LedgerSync::Okx) =>
+                        crate::sync::okx_ledger::sync(&cx.db, self.venues.okx_transport(&credentials, proxy.as_deref()), self.key_id, &credentials, cx.clock).await,
                     // Alpaca's, and a key on any other venue: ledger::load_key refuses it as it always did.
                     Some(LedgerSync::Alpaca) | None => ledger::sync_captured(&cx.db, &self.venues.connect(&credentials), self.key_id, &credentials, cx.clock, self.limits, &version).await,
                 },
@@ -528,6 +542,8 @@ impl<C: Connect> Job for BalanceSync<C> {
                         balances::sync_kraken_captured(&cx.db, self.venues.kraken_transport(&credentials, proxy.as_deref()), self.prices.as_ref(), self.key_id, &credentials, cx.clock, &version).await,
                     Some(BalanceSync::Bingx) =>
                         balances::sync_bingx_captured(&cx.db, self.venues.bingx_transport(&credentials, proxy.as_deref()), self.prices.as_ref(), self.key_id, &credentials, cx.clock, &version).await,
+                    Some(BalanceSync::Okx) =>
+                        balances::sync_okx_captured(&cx.db, self.venues.okx_transport(&credentials, proxy.as_deref()), self.prices.as_ref(), self.key_id, &credentials, cx.clock, &version).await,
                     // The key's process-wide login (its LST and brokerage session kept across runs).
                     Some(BalanceSync::Ibkr) => match credentials.ibkr.as_deref().map(|m| crate::venue::ibkr::login(&version, m)) {
                         Some(Ok(login)) => balances::sync_ibkr_captured(&cx.db, self.venues.ibkr_transport(login.clone(), proxy.as_deref()), login, self.prices.as_ref(), self.key_id, &credentials, cx.clock, &version).await,

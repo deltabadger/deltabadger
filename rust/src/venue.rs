@@ -248,7 +248,8 @@ impl<V:Venue> Handle<V> {
     /// to anything but the credentials it captured.
     #[doc(hidden)]
     pub fn attributed(venue:V)->Self { assert!(venue.producer().is_some(), "a venue without its own producer"); Self::new(venue,None) }
-    pub(crate) fn for_bot(venue:V,c:&rusqlite::Connection,bot:&crate::engine::model::Bot)->Result<Self,crate::engine::EngineError>{
+    #[doc(hidden)]
+    pub fn for_bot(venue:V,c:&rusqlite::Connection,bot:&crate::engine::model::Bot)->Result<Self,crate::engine::EngineError>{
         let producer=match venue.producer(){Some(origin)=>Some(origin),None=>crate::engine::model::credential_version(c,bot)?};
         Self::new(venue,producer).fenced_by(c)
     }
@@ -564,6 +565,7 @@ pub trait VenueFactory {
 pub enum ClockAnswer { Body(String), Failed { status: Option<u16>, message: String } }
 
 pub mod coinbase;
+pub mod okx;
 /// A reversible UUID representation bounded to 32 characters, shared by query-HMAC venues.
 pub(crate) fn client_order_id_32(id: &str, venue: &str) -> Result<String, VenueError> {
     match uuid::Uuid::parse_str(id) {

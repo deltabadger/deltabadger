@@ -15,6 +15,7 @@ use super::hyperliquid::HyperliquidVenue;
 use super::bitrue::BitrueVenue;
 use super::coinbase::CoinbaseVenue;
 use super::bingx::BingxVenue;
+use super::okx::OkxVenue;
 use super::ibkr_venue::IbkrVenue;
 use super::{ClockAnswer, NewOrder, OrderState, PriceSide, Venue, VenueError};
 use crate::crypto::Cipher;
@@ -35,7 +36,7 @@ macro_rules! live_venues {
 
 live_venues!($ Alpaca(AlpacaVenue<ReqwestTransport>), Kraken(KrakenVenue<ReqwestTransport>), Binance(BinanceVenue<ReqwestTransport>),
              Kucoin(KucoinVenue<ReqwestTransport>), Bitvavo(BitvavoVenue<ReqwestTransport>), Gemini(GeminiVenue<ReqwestTransport>),
-             Bitget(BitgetVenue<ReqwestTransport>), Mexc(MexcVenue<ReqwestTransport>), Hyperliquid(HyperliquidVenue<ReqwestTransport>), Bybit(BybitVenue<ReqwestTransport>), Bitrue(BitrueVenue<ReqwestTransport>), Coinbase(CoinbaseVenue<ReqwestTransport>), Bingx(BingxVenue<ReqwestTransport>),
+             Bitget(BitgetVenue<ReqwestTransport>), Mexc(MexcVenue<ReqwestTransport>), Hyperliquid(HyperliquidVenue<ReqwestTransport>), Bybit(BybitVenue<ReqwestTransport>), Bitrue(BitrueVenue<ReqwestTransport>), Coinbase(CoinbaseVenue<ReqwestTransport>), Bingx(BingxVenue<ReqwestTransport>), Okx(OkxVenue<ReqwestTransport>),
              Ibkr(IbkrVenue<ReqwestTransport>));
 
 impl Venue for LiveVenue {

@@ -146,11 +146,12 @@ async fn every_recorded_candle_read_is_answered_as_v2_answers_it() {
     assert_eq!((unreadable, envelope, throttled), (UNREADABLE.len(), ENVELOPE.len(), THROTTLED.len()), "every listed divergence is still recorded");
 }
 
-/// Only the venues whose candles are recorded here say so to eligibility.
+/// Only the venues whose candles are recorded here say so to eligibility, and OKX, Rust-only, whose paging tests/okx.rs
+/// pins against its documented answers.
 #[test]
 fn condition_candles_are_on_only_where_recorded() {
     let on: Vec<&str> = deltabadger::venue::registry::ROWS.iter().filter(|r| r.condition_candles).map(|r| r.name).collect();
-    assert_eq!(on, ["Alpaca", "Kraken", "Binance", "Binance.US", "KuCoin", "Bitvavo", "Gemini", "Bitget", "MEXC", "Hyperliquid", "Bybit", "Bitrue", "Coinbase", "BingX"]);
+    assert_eq!(on, ["Alpaca", "Kraken", "Binance", "Binance.US", "KuCoin", "Bitvavo", "Gemini", "Bitget", "MEXC", "Hyperliquid", "Bybit", "Bitrue", "Coinbase", "BingX", "OKX"]);
 }
 
 /// The default for a venue not yet ported: a refusal, never an empty series (which would read as "no candles").

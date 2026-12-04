@@ -165,6 +165,41 @@ async fn an_unresolved_order_blocks_handback_and_v2_keeps_refusing() {
     assert!(!booted && stderr.contains("still owns this data"), "2.x refuses because the lease says rust: {stderr}");
 }
 
+/// PLAN-okx A7: every claim gives the install the Rust-only OKX row; a handback refuses while the user's data names it (here
+/// an index-group seat on an OKX ticker, a table with no foreign key), then removes the row with its market data, and the
+/// next claim brings it back.
+#[tokio::test(flavor = "current_thread")]
+async fn the_okx_row_comes_with_a_claim_and_leaves_with_a_handback() {
+    let dir = common::v2_install();
+    let p = Paths::from_env(&|_| None, dir.path());
+    let l = lease::lock(&p, now()).unwrap();
+    let o = store::open(&p).unwrap();
+    let s = seed::seed_kraken(&o.primary, &seed::cipher());
+    let okx = |c: &rusqlite::Connection| count(c, "SELECT count(*) FROM exchanges WHERE type = 'Exchanges::Okx'");
+    o.primary.execute("DELETE FROM exchanges WHERE type = 'Exchanges::Okx'", []).unwrap();
+    handover::take_over(&l, &o, &seed::cipher(), "0.2.0", now()).unwrap();
+    assert_eq!(okx(&o.primary), 1, "an upgrade's claim inserts it");
+    handover::take_over(&l, &o, &seed::cipher(), "0.2.0", now()).unwrap();
+    assert_eq!(okx(&o.primary), 1, "once");
+    let id = count(&o.primary, "SELECT id FROM exchanges WHERE type = 'Exchanges::Okx'");
+    o.primary.execute("INSERT INTO tickers (exchange_id, ticker, base, quote, base_asset_id, quote_asset_id, base_decimals, quote_decimals, price_decimals, minimum_base_size, \
+                       minimum_quote_size, trading_enabled, available, created_at, updated_at) VALUES (?1, 'BTC-USDT', 'BTC', 'USDT', ?2, ?3, 8, 1, 1, '0.00001', '0', 1, 1, '2026-01-01', '2026-01-01')",
+                      rusqlite::params![id, s.btc, s.quote]).unwrap();
+    let ticker = o.primary.last_insert_rowid();
+    o.primary.execute("INSERT INTO rust_bot_group_members (bot_id, index_external_id, asset_id, ticker_id, composed, weight) VALUES (0, 'g', ?1, ?2, 0, 1.0)",
+                      rusqlite::params![s.btc, ticker]).unwrap();
+    let (factory, cipher, clock) = (FakeFactory::default(), seed::cipher(), deltabadger::engine::FixedClock(now()));
+    let back = || handover::hand_back(&l, &o, &factory, &cipher, &clock);
+    assert!(matches!(back().await, Err(EngineError::Ineligible(lines)) if lines.iter().any(|l| l.contains("OKX is used (rust_bot_group_members)"))));
+    assert_eq!(okx(&o.primary), 1, "refused: nothing removed");
+    o.primary.execute("DELETE FROM rust_bot_group_members", []).unwrap();
+    back().await.unwrap();
+    assert_eq!(okx(&o.primary), 0, "2.x is never handed a row it cannot load");
+    assert_eq!(count(&o.primary, &format!("SELECT count(*) FROM tickers WHERE id = {ticker}")), 0);
+    handover::take_over(&l, &o, &seed::cipher(), "0.2.0", now()).unwrap();
+    assert_eq!(okx(&o.primary), 1, "the next claim brings it back");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_completed_handback_is_adopted_by_v2() {
     if !common::v2::enabled() { return; }

@@ -213,6 +213,23 @@ en:
                     -   text_html: 'Copy and paste your new API keys into the form above.'
                 private_key: 'Secret Key'
                 public_key: 'API Key'
+            okx:
+                instructions:
+                    -   text_html: 'Log into your %{exchange_link} account on okx.com (keys from my.okx.com or app.okx.com do not work yet).'
+                    -   text_html: 'Go to <a href="https://www.okx.com/account/my-api"><b>Profile</b> → <b>API keys</b></a>.'
+                    -   text_html: 'Click <b>Create API key</b>, choose <b>API trading</b>, label it (e.g. "Deltabadger") and set a <b>Passphrase</b>.'
+                    -   text_html: 'Set permissions:'
+                        sub_instructions:
+                            -   text_html: '☑️ <b>Read</b>'
+                            -   text_html: '☑️ <b>Trade</b><br><strong>⚠️ Important:</strong> Do not enable Withdraw permissions.'
+                            -   text_html: 'IP whitelist:'
+                                sub_instructions:
+                                    -   text_html: '🔘 Whitelist %{whitelist_ip}.'
+                    -   text_html: 'Click <b>Submit</b> and complete the verification.'
+                    -   text_html: 'Your OKX account must be in <b>Spot</b> or <b>Futures</b> mode (<b>Trade</b> → <b>Settings</b> → <b>Account mode</b>).'
+                    -   text_html: 'Copy and paste your API Key, Secret Key, and Passphrase into the form above.'
+                private_key: 'Secret Key'
+                public_key: 'API Key'
             bitrue:
                 instructions:
                     -   text_html: 'Log into your %{exchange_link} account.'

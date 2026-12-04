@@ -64,6 +64,23 @@ fn rust_seeds_what_v2_seeds_under_each_environment() {
         let rust = seeded(&env, now);
         assert_eq!(rust.keys().collect::<Vec<_>>(), first.keys().collect::<Vec<_>>(), "{name}: the tables");
         for (table, rows) in &rust {
+            // PLAN-okx D12: the Rust-only exchanges are seeded after 2.x's own, which never has them.
+            let rust_only = |row: &&_| table == "exchanges" && deltabadger::store::RUST_ONLY_EXCHANGES.iter()
+                .any(|(ty, ..)| serde_json::to_value(row).unwrap().as_array().unwrap().contains(&serde_json::json!(format!("text:{ty}"))));
+            assert_eq!(rows.iter().filter(rust_only).count(), if table == "exchanges" { deltabadger::store::RUST_ONLY_EXCHANGES.len() } else { 0 }, "{name}: {table}");
+            let mut rows: Vec<_> = rows.iter().filter(|r| !rust_only(r)).cloned().collect();
+            // …and so take the exchanges' autoincrement past 2.x's.
+            if table == "sqlite_sequence" {
+                for row in &mut rows {
+                    let mut v = serde_json::to_value(&*row).unwrap();
+                    if v[1] == "text:exchanges" {
+                        let n: usize = v[2].as_str().unwrap().trim_start_matches("integer:").parse().unwrap();
+                        v[2] = serde_json::json!(format!("integer:{}", n - deltabadger::store::RUST_ONLY_EXCHANGES.len()));
+                        *row = serde_json::from_value(v).unwrap();
+                    }
+                }
+            }
+            let rows = &rows;
             let expected = v2.get(table).unwrap_or(&first[table]);
             if let Some(i) = (0..rows.len().max(expected.len())).find(|&i| rows.get(i) != expected.get(i)) {
                 panic!("{name}: {table} differs first at row {i} of {} (2.x {}):\n  2.x {:?}\n  Rust  {:?}",

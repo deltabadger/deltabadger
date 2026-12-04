@@ -53,7 +53,7 @@ pub fn coingecko_id(venue_type: &str) -> Option<&'static str> {
         "Exchanges::Binance" => "binance", "Exchanges::BinanceUs" => "binance_us", "Exchanges::Bingx" => "bingx", "Exchanges::Bitget" => "bitget",
         "Exchanges::Bitrue" => "bitrue", "Exchanges::Bitvavo" => "bitvavo", "Exchanges::Bybit" => "bybit_spot", "Exchanges::Coinbase" => "gdax",
         "Exchanges::Gemini" => "gemini", "Exchanges::Hyperliquid" => "hyperliquid-spot", "Exchanges::Kraken" => "kraken", "Exchanges::Kucoin" => "kucoin",
-        "Exchanges::Mexc" => "mxc", "Exchanges::Bitmart" => "bitmart",
+        "Exchanges::Mexc" => "mxc", "Exchanges::Okx" => "okex", "Exchanges::Bitmart" => "bitmart",
         _ => return None,
     })
 }

@@ -228,6 +228,13 @@ impl ReqwestTransport {
         t.passphrase = passphrase;
         t
     }
+    /// OKX v5's wire (`sign::Wire::Okx`): the passphrase is sent as it is, so it is redacted like the key and secret.
+    pub fn okx(client: reqwest::Client, key: String, secret: String, passphrase: String) -> Self {
+        let mut t = Self { wire: Wire::Okx, ..Self::new(client, key, secret) };
+        if !passphrase.is_empty() { t.sensitive.push(passphrase.clone()); }
+        t.passphrase = passphrase;
+        t
+    }
     /// Clients::Gemini's wire: the secret only signs the payload and is never sent.
     pub fn gemini(client: reqwest::Client, key: String, secret: String) -> Self { Self { wire: Wire::Gemini, ..Self::new(client, key, secret) } }
     /// Clients::Mexc's wire: the key in X-MEXC-APIKEY; the secret only signs (`sign::MEXC_QUERY`).

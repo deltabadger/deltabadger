@@ -551,6 +551,77 @@ pub(crate) async fn sync_bingx_captured<T: Transport>(db: &Db, transport: T, pri
     sync_venue(db, version, prices, key_id, credentials, clock, venue, read).await
 }
 
+pub async fn sync_okx<T: Transport>(db: &Db, transport: T, prices: &dyn PriceSource, key_id: i64, credentials: &Credentials, clock: &dyn Clock)
+                                    -> Result<Result<Summary, Failure>, SyncError> {
+    let version = super::capture_bound_version(db, key_id, credentials).await?;
+    sync_okx_captured(db, transport, prices, key_id, credentials, clock, &version).await
+}
+
+/// PLAN-okx D9: an OKX key's holdings are its trading account (GET /api/v5/account/balance) and its funding account (GET
+/// /api/v5/asset/balances, where deposits land): trading cash (`trading_holdings`), funding `availBal` free and `frozenBal`
+/// locked, summed per currency. Both reads
+/// must succeed: the first failure is the sync's, and nothing is written from half the account.
+pub(crate) async fn sync_okx_captured<T: Transport>(db: &Db, transport: T, prices: &dyn PriceSource, key_id: i64, credentials: &Credentials,
+                                                    clock: &dyn Clock, version: &crate::engine::model::CredentialVersion)
+                                                    -> Result<Result<Summary, Failure>, SyncError> {
+    use crate::venue::okx::{OkxVenue, BALANCE_PATH, FUNDING_BALANCE_PATH, FUNDING_BILLS_PATH, OKX, URL};
+    let read = move |_: String| async move {
+        let venue = OkxVenue::new(transport, URL);
+        let read = |path: &'static str, query: Vec<(&'static str, String)>| venue.read_text(path, query, MAX_BINANCE_ACCOUNT_BYTES);
+        // PLAN-okx B7: a transfer between the two accounts while they are read would count it twice or not at all. The
+        // funding account is read on both sides of the trading one, and every transfer is a funding bill, so the snapshot is
+        // kept only when neither the funding balances nor the newest bill moved (a few tries).
+        for _ in 0..3 {
+            let before = match read(FUNDING_BILLS_PATH, vec![("limit", "1".into())]).await { Ok(t) => okx_newest_bill(&t), Err(why) => return Ok(Err(why)) };
+            let funding = match read(FUNDING_BALANCE_PATH, vec![]).await { Ok(t) => t, Err(why) => return Ok(Err(why)) };
+            let trading = match read(BALANCE_PATH, vec![]).await { Ok(t) => t, Err(why) => return Ok(Err(why)) };
+            let again = match read(FUNDING_BALANCE_PATH, vec![]).await { Ok(t) => t, Err(why) => return Ok(Err(why)) };
+            let after = match read(FUNDING_BILLS_PATH, vec![("limit", "1".into())]).await { Ok(t) => okx_newest_bill(&t), Err(why) => return Ok(Err(why)) };
+            // A refused read is the sync's failure as OKX words it (`okx_held`), never a retry.
+            let refused = serde_json::from_str::<Value>(&funding).ok().is_some_and(|v| v["code"].as_str().is_some_and(|c| c != "0"));
+            if refused || (before.is_some() && before == after && okx_funding_same(&funding, &again)) {
+                return Ok(Ok(format!("{{\"trading\":{trading},\"funding\":{funding}}}")));
+            }
+        }
+        Ok(Err("OKX balances kept moving between the trading and funding accounts while read".into()))
+    };
+    let venue = VenueBalances { kept: None, names: binance_names, record: None, types: &[OKX], failure_text: str::to_string,
+                                condemns: |venue, text| condemns(&crate::engine::venue_rules::OKX, venue, text), held: okx_held };
+    sync_venue(db, version, prices, key_id, credentials, clock, venue, read).await
+}
+
+/// Whether two funding reads hold the same balances (unreadable is never the same).
+fn okx_funding_same(a: &str, b: &str) -> bool {
+    let rows = |t: &str| serde_json::from_str::<Value>(t).ok().and_then(|v| crate::venue::okx::funding_balances(&v).ok());
+    matches!((rows(a), rows(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// The newest funding bill's id of a GET /api/v5/asset/bills?limit=1 answer ("" for an account without one); None unreadable.
+fn okx_newest_bill(text: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v["code"].as_str() != Some("0") { return None; }
+    match v["data"].as_array()?.first() { None => Some(String::new()), Some(row) => row["billId"].as_str().map(str::to_string) }
+}
+
+/// The two OKX answers `sync_okx_captured` joins: each envelope's code "0" (else the venue's error, read by the key's
+/// failure handling), every row's `ccy`, `availBal` and `frozenBal`; a currency naming no listed asset is skipped.
+fn okx_held(text: &str, names: &HashMap<String, i64>, asset_ids: &[i64]) -> Result<Result<Vec<Held>, Failed>, Unread> {
+    use crate::venue::okx::{funding_balances, trading_holdings};
+    let node = wire::read(text, &mut Budget(MAX_BINANCE_ACCOUNT_NODES), None).map_err(|r| Unread::refused(r, "an account"))?;
+    let Ok(body) = Raw::from_node(&node) else { return Ok(Err(("unreadable account".into(), vec![]))) };
+    let rows = match (trading_holdings(&body.value["trading"]), funding_balances(&body.value["funding"])) {
+        (Ok(trading), Ok(funding)) => trading.into_iter().chain(funding),
+        (Err(e), _) | (_, Err(e)) => return Ok(Err(read_by_key(e.message()))),
+    };
+    let mut found: HashMap<i64, (BigDec, BigDec)> = HashMap::new();
+    for (ccy, free, locked) in rows {
+        let Some(asset) = names.get(&ccy).filter(|id| asset_ids.contains(id)) else { continue };
+        let slot = found.entry(*asset).or_insert_with(|| (BigDec::zero(), BigDec::zero()));
+        *slot = (&slot.0 + &free, &slot.1 + &locked);
+    }
+    Ok(Ok(asset_ids.iter().filter_map(|id| found.remove(id).map(|(free, locked)| (*id, free, locked))).filter(holding).collect()))
+}
+
 /// One balance sync of one Kraken key, as AccountBalance::SyncJob runs it for that key: Exchanges::Kraken#get_balances (one
 /// signed POST BalanceEx) then AccountBalance::Sync. A failure records the venue's first error; Kraken's invalid-key words
 /// mark the key incorrect, `EGeneral:Permission denied` does not.

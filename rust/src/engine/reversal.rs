@@ -77,8 +77,13 @@ enum Outcome { Cancelled, Failed }
 pub async fn cancel_captured<V: Venue + Attributed>(c: &Connection, venue: &V, bot_id: i64, now: DateTime<Utc>) -> Result<Vec<i64>, EngineError> {
     let mut cancelled = vec![];
     let bot = model::load_bot(c, bot_id)?;
-    let kucoin = model::exchange_type(c, &bot)? == crate::venue::kucoin::KUCOIN;
+    // D-KUCOIN-CANCEL-OBLIGATION, which OKX shares (PLAN-okx D5a): an accepted cancel there is only a request, so a cancel is
+    // resolved only by the order's final state.
+    let venue_type = model::exchange_type(c, &bot)?;
+    let final_cancel = matches!(venue_type.as_str(), crate::venue::kucoin::KUCOIN | crate::venue::okx::OKX);
+    let okx = venue_type == crate::venue::okx::OKX;
     for entry in entries(&bot) {
+        let mut booked: Option<crate::venue::OrderState> = None;
         let Some(id) = entry["id"].as_i64() else { return Err(EngineError::Data(format!("bot {bot_id}: unreadable {CANCELS} entry {entry}"))) };
         let external: Option<String> = c.query_row(&format!("SELECT {} FROM transactions WHERE id = ?1", crate::venue_ids::order_id(c, "transactions")?), [id], |r| r.get(0)).unwrap_or(None);
         let was_sent = entry["sent"] == true;
@@ -95,15 +100,28 @@ pub async fn cancel_captured<V: Venue + Attributed>(c: &Connection, venue: &V, b
                 // D-KUCOIN-CANCEL-OBLIGATION (UTA r5, r6.1): on KuCoin a cancel that may have gone out is resolved only by a
                 // final state, the venue's or the row's own; anything else keeps the cancel entry and the reserve. 2.x drops
                 // both, so a lost status read could drop the reserve of an order that filled.
-                let uncertain = |e: &VenueError| (kucoin || order.record.is_some()) && !matches!(e, VenueError::Rejected(_));
+                let uncertain = |e: &VenueError| (final_cancel || order.record.is_some()) && !matches!(e, VenueError::Rejected(_));
                 let row_final = || c.query_row("SELECT external_status IN (2, 3) FROM transactions WHERE id = ?1", [id], |r| r.get::<_, bool>(0)).unwrap_or(false);
                 match venue.cancel_with(&order).await {
+                    // PLAN-okx B1 (Codex r4.1, r5.1): on OKX a cancel ends only in a final state, the venue's (booked in the
+                    // write that ends the entry, so no restart finds the entry gone and the fill unbooked) or the row's own,
+                    // whatever this attempt answered (a 5xx or a refusal may follow a cancel OKX already did); anything else
+                    // keeps the entry and the reserve.
+                    Ok(()) if okx => match okx_final(venue, &order, &ext, now).await {
+                        Some(state) => { booked = Some(state); Outcome::Cancelled }
+                        None => continue,
+                    },
+                    Err(_) if okx => match okx_final(venue, &order, &ext, now).await {
+                        Some(state) => { booked = Some(state); Outcome::Cancelled }
+                        None if row_final() => Outcome::Cancelled,
+                        None => continue,
+                    },
                     Ok(()) => Outcome::Cancelled,
                     Err(e) if was_sent => match venue.order_result(&order, |_, _, _| Ok(true)).await.value {
                         Ok((found, _)) if found.iter().any(|o| o.txid == ext && o.status == OrderStatus::Cancelled) => Outcome::Cancelled,
-                        Ok((found, _)) if kucoin && found.iter().any(|o| o.txid == ext && o.status == OrderStatus::Closed) => Outcome::Cancelled,
-                        _ if kucoin && row_final() => Outcome::Cancelled,
-                        _ if kucoin || uncertain(&e) => continue,
+                        Ok((found, _)) if final_cancel && found.iter().any(|o| o.txid == ext && o.status == OrderStatus::Closed) => Outcome::Cancelled,
+                        _ if final_cancel && row_final() => Outcome::Cancelled,
+                        _ if final_cancel || uncertain(&e) => continue,
                         _ => { super::log(&format!("[engine] bot {bot_id}: could not cancel order {ext} while reversing: {e:?}")); Outcome::Failed }
                     },
                     Err(e) if uncertain(&e) => continue,
@@ -125,6 +143,12 @@ pub async fn cancel_captured<V: Venue + Attributed>(c: &Connection, venue: &V, b
                             json!({ "order_id": ext }).to_string(), crate::codec::format_time(now)])?;
             }
             write(tx, bot_id, &pending, &cancels)?;
+            if let Some(state) = &booked {
+                if let Some(cap) = super::polling::apply_in(tx, bot_id, id, state, true, now)? {
+                    super::amount_limit::owe_mail(tx, bot_id, cap, now)?;
+                    super::tick::stop_for_amount_limit(tx, bot_id, cap, now)?;
+                }
+            }
             if let Outcome::Cancelled = outcome { settle(tx, bot_id, id)?; }
             Ok(())
         })?;
@@ -181,6 +205,12 @@ async fn hf_cancel<V: Venue + Attributed>(c: &Connection, venue: &V, bot_id: i64
         Ok(())
     })?;
     Ok(true)
+}
+
+/// The order's final state as OKX reads it now (closed or cancelled), else None (open, unread or not found).
+async fn okx_final<V: Venue + Attributed>(venue: &V, order: &crate::venue::OrderRef, ext: &str, now: DateTime<Utc>) -> Option<crate::venue::OrderState> {
+    let (found, _) = venue.order_result(order, |_, _, _| Ok(true)).await.value.ok()?;
+    found.into_iter().find(|o| o.txid == ext && matches!(o.status, OrderStatus::Closed | OrderStatus::Cancelled)).map(|o| o.settled(now))
 }
 
 fn mark_sent(c: &Connection, bot_id: i64, id: i64) -> Result<(), EngineError> {
