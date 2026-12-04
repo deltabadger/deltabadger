@@ -128,7 +128,7 @@ enum Source { Fills, Updates, Done }
 impl Source {
     fn name(self) -> &'static str { match self { Self::Fills => "fills", Self::Updates => "updates", Self::Done => "done" } }
     fn named(s: &str) -> Option<Self> { [Self::Fills, Self::Updates, Self::Done].into_iter().find(|v| v.name() == s) }
-    /// The info `type` and the honeymaker method #read_by_time names in its failure.
+    /// The info `type` and the method #read_by_time names in its failure.
     fn kind(self) -> (&'static str, &'static str) {
         if self == Self::Fills { ("userFillsByTime", "user_fills_by_time") } else { ("userNonFundingLedgerUpdates", "user_non_funding_ledger_updates") }
     }

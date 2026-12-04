@@ -4,7 +4,7 @@
 //! with 2.x's JSON types (`as_json`): a `.to_d` size is BigDecimal#to_s's plain string ("5.0"), an Integer a number,
 //! nil null, and a passed-through venue value as the venue sent it. That is the data-api ticker row shape
 //! `jobs::import::ticker_records_for` reads (sizes as strings or numbers), less the `*_external_id`s the synchronizer adds.
-//! Public endpoints only: no key, nothing signed. Request contracts are 2.x's (honeymaker 0.12.5's clients), pinned by
+//! Public endpoints only: no key, nothing signed. Request contracts are 2.x's clients', pinned by
 //! rust/tests/catalogue.rs against the recorded answers.
 use super::http::{self, HttpRequest, Transport, TransportError};
 use crate::v2::{self, BigDec};
@@ -99,7 +99,7 @@ async fn gemini_ask<T: Transport>(t: &T, base: &str, path: String, limit: usize)
     }
 }
 
-/// A failed request as Honeymaker's Client#with_rescue returns it: the answer's body (or the transport's message) and its
+/// A failed request as 2.x's Client#with_rescue returns it: the answer's body (or the transport's message) and its
 /// status (None: no answer).
 #[derive(Debug)]
 struct Failure { errors: Vec<String>, status: Option<u16>, transient: bool }

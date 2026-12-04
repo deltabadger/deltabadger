@@ -393,7 +393,7 @@ fn liquidation_grid_difference(name: &str, _: &std::path::Path, v2: &Value, rust
                 bots[0]["after"]["transient_data"]["liquidation_pending"]["id"]=nonce.clone();
             } else {
                 // D-6C-PRE-SEND: Kraken's transport proves a refused connection sent nothing.
-                // Honeymaker wraps it as a generic failure, which 2.x leaves ambiguous.
+                // 2.x wraps it as a generic failure and leaves it ambiguous.
                 bots[0]["after"]["transient_data"].as_object_mut().unwrap().remove("liquidation_pending");
                 bots.retain(|b|b["before"]!=b["after"]);
             }

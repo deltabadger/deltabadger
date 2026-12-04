@@ -1,4 +1,4 @@
-//! The KuCoin trading adapter (venue::kucoin) over recorded bodies: its signer and posted bytes against honeymaker's own
+//! The KuCoin trading adapter (venue::kucoin) over recorded bodies: its signer and posted bytes against 2.x's own
 //! requests, its reads, placement answers mapped as Exchange#ambiguous_placement_error? maps them, order polls, cancel and
 //! recovery by client order id (plan K r4: recovery only ever FINDS an order; absence is never concluded). 2.x-free.
 mod common;
@@ -49,12 +49,12 @@ fn recorded_headers(v: &Value) -> Vec<(String, String)> {
 fn query_of(r: &HttpRequest) -> Vec<(String, String)> { r.query.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
 fn pairs_of(v: &[(&str, &str)]) -> Vec<(String, String)> { v.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
 
-// ---- the pins: the fixture is 2.x's and honeymaker's, recorded from the files it names
+// ---- the pins: the fixture is 2.x's, recorded from the files it names
 
-// ---- K1: signing, byte-identical to Honeymaker::Clients::Kucoin#signed_headers under a frozen #timestamp_ms
+// ---- K1: signing, byte-identical to Clients::Kucoin#signed_headers under a frozen #timestamp_ms
 
 #[test]
-fn every_recorded_honeymaker_signed_request_is_reproduced() {
+fn every_recorded_signed_request_is_reproduced() {
     let cases = fixture()["signing"].as_array().unwrap().clone();
     assert_eq!(cases.len(), 14);
     for c in cases {
@@ -65,7 +65,7 @@ fn every_recorded_honeymaker_signed_request_is_reproduced() {
         let body = c["body"].as_str().map(|b| serde_json::from_str::<Value>(b).unwrap());
         let r = HttpRequest { method, base: URL.into(), path: c["path"].as_str().unwrap().into(), query, body, not_after: None };
         assert_eq!(kucoin::query_text(&r), c["query"].as_str().unwrap_or(""), "Faraday::Utils.build_query: {c}");
-        assert_eq!(kucoin::body_text(&r).as_deref(), c["body"].as_str(), "the POST body is the bytes honeymaker sends: {c}");
+        assert_eq!(kucoin::body_text(&r).as_deref(), c["body"].as_str(), "the POST body is the bytes 2.x sends: {c}");
         let h = kucoin::headers(&r, c["api_key"].as_str().unwrap(), c["api_secret"].as_str().unwrap(), c["passphrase"].as_str().unwrap(), c["timestamp"].as_i64().unwrap());
         assert_eq!(lower(&h), recorded_headers(&c["headers"]), "{c}");
     }
@@ -75,7 +75,7 @@ fn every_recorded_honeymaker_signed_request_is_reproduced() {
 fn a_public_read_carries_no_key() {
     let r = HttpRequest { method: "GET", base: URL.into(), path: "/api/v1/market/allTickers".into(), query: vec![], body: None, not_after: None };
     let h = lower(&kucoin::headers(&r, "k", "s", "p", 1));
-    assert_eq!(h, pairs_of(&[("accept", "application/json"), ("content-type", "application/json")]), "honeymaker's unauthenticated_headers");
+    assert_eq!(h, pairs_of(&[("accept", "application/json"), ("content-type", "application/json")]), "2.x's unauthenticated_headers");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -137,7 +137,7 @@ async fn a_failed_or_unreadable_price_is_never_a_price() {
         assert!(matches!(v.price(&btc_usdt(), PriceSide::Ask).await, Err(VenueError::Ambiguous(_))), "{body}");
     }
     let (_, v) = venue(json!({ "GET /api/v1/market/orderbook/level2_20": fail(400, json!({ "code": "400100", "msg": "bad" })) }));
-    assert_eq!(v.price(&btc_usdt(), PriceSide::Ask).await, Err(VenueError::Rejected(vec![r#"{"code":"400100","msg":"bad"}"#.into()])), "honeymaker's failure is the body");
+    assert_eq!(v.price(&btc_usdt(), PriceSide::Ask).await, Err(VenueError::Rejected(vec![r#"{"code":"400100","msg":"bad"}"#.into()])), "2.x's failure is the body");
     // allTickers is the whole market: its read has a stated limit, and a body over it is never read as a price.
     let huge = format!(r#"{{"code":"200000","data":{{"ticker":[{{"symbol":"BTC-USDT","last":"1","pad":"{}"}}]}}}}"#, "x".repeat(kucoin::ALL_TICKERS_LIMIT));
     let (_, v) = venue(json!({ "GET /api/v1/market/allTickers": ok(json!(huge)) }));
@@ -255,7 +255,7 @@ async fn placement_answers_map_to_v2_ambiguity_rules() {
         (env(Value::Null), no_id.clone(), false, false),
         (env(json!({ "orderId": "" })), no_id.clone(), false, false),
         (env(json!({ "orderId": 5 })), no_id, false, false),
-        // An HTTP-200 envelope with a refusal: honeymaker's api_error text, definitive...
+        // An HTTP-200 envelope with a refusal: 2.x's api_error text, definitive...
         (ok(json!({ "code": "200004", "msg": "Balance insufficient!" })), rejected("KuCoin API error 200004: Balance insufficient!"), false, false),
         (ok(json!({ "code": "400100", "msg": "Order size below the minimum requirement." })), rejected("KuCoin API error 400100: Order size below the minimum requirement."), false, false),
         // ...except the venue's own outage and busy answers (r5), whatever their status.
@@ -392,7 +392,7 @@ async fn every_documented_status_combination_maps_as_parse_order_status() {
         assert_eq!((t.requests()[0].method, t.requests()[0].path.as_str(), t.requests()[0].query.is_empty()), ("GET", "/api/v1/orders/O1", true));
     }
     let (_, v) = venue(json!({ "GET /api/v1/orders/O1": env(json!(null)) }));
-    assert_eq!(v.orders(&["O1".into()]).await, Ok(vec![]), "honeymaker's \"Order not found\": missing");
+    assert_eq!(v.orders(&["O1".into()]).await, Ok(vec![]), "2.x's \"Order not found\": missing");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -607,7 +607,7 @@ fn every_recorded_v2_order_parse_is_reproduced() {
 // ---- K4: wiring
 
 /// A 401 on a read carries its status (plan CI T3): the index probe and the tick read it as a rejected key, as
-/// Exchange#raise_on_invalid_key! does with honeymaker's `data: { status: 401 }`. A placement's 401 stays a definitive refusal.
+/// Exchange#raise_on_invalid_key! does with 2.x's `data: { status: 401 }`. A placement's 401 stays a definitive refusal.
 #[tokio::test(flavor = "current_thread")]
 async fn a_401_read_is_unauthorized_and_a_401_placement_is_rejected() {
     let body = json!({ "code": "400003", "msg": "KC-API-KEY not exists" });

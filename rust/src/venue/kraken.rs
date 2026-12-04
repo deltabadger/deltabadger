@@ -1,8 +1,8 @@
-//! Exchanges::Kraken + Honeymaker::Clients::Kraken for buys, one leg per basket member, over a Transport (spec E1). 2.x is the oracle; each
+//! Exchanges::Kraken + Clients::Kraken for buys, one leg per basket member, over a Transport (spec E1). 2.x is the oracle; each
 //! method names the 2.x method it ports. The engine's FakeVenue reads the same raw bodies with the parsers below.
 //!
 //! Where the code lives (spec E §1, settled by E1's dependency test): a module of this crate on the shared transport. Linking
-//! honeymaker's core crate turns on serde_json/arbitrary_precision crate-wide, which changes how parity JSON is held
+//! the 2.x client's Rust core crate turns on serde_json/arbitrary_precision crate-wide, which changes how parity JSON is held
 //! (tests/sync_vectors.rs: three tests fail with it on), so its reviewed logic is ported here instead.
 //!
 //! Signing (`private_headers`) happens inside the transport at send time (ReqwestTransport with `Auth::Kraken`), so the nonce
@@ -20,12 +20,12 @@ use hmac::{Hmac, Mac};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256, Sha512};
 
-/// Honeymaker::Clients::Kraken::URL.
+/// Clients::Kraken::URL.
 pub const URL: &str = "https://api.kraken.com";
 pub const UNREADABLE: &str = "Kraken: unreadable response";
 /// KRAKEN's throttle text (engine::venue_rules), named on a read answered with HTTP 429/418 so VenueRules::is_throttle sees it.
 const HTTP_THROTTLE: &str = "EAPI:Rate limit exceeded";
-/// Honeymaker::Clients::Kraken#closed_orders_from_trades's `max_pages`.
+/// Clients::Kraken#closed_orders_from_trades's `max_pages`.
 const TRADES_MAX_PAGES: u32 = 20;
 /// Exchanges::Kraken::TRADES_RECOVERY_REACH: max_pages × Kraken's 50-trade page.
 const TRADES_RECOVERY_REACH: u64 = 20 * 50;
@@ -37,7 +37,7 @@ pub const ABSENCE_UNPROVEN: &str = "Kraken: no order with this client order id w
 pub(crate) const ASSET_MAP: [(&str, &str); 10] = [("ZUSD", "USD"), ("ZEUR", "EUR"), ("ZGBP", "GBP"), ("ZJPY", "JPY"), ("ZCHF", "CHF"),
     ("ZCAD", "CAD"), ("ZAUD", "AUD"), ("XXBT", "XBT"), ("XETH", "ETH"), ("XXDG", "XDG")];
 
-// ---- signing: Honeymaker::Clients::Kraken#private_headers / #nonce, byte for byte (tests/fixtures/kraken_signing.json)
+// ---- signing: Clients::Kraken#private_headers / #nonce, byte for byte (tests/fixtures/kraken_signing.json)
 
 /// URI.encode_www_form: keep A-Z a-z 0-9 * - . _, space → +, everything else %XX (uppercase).
 pub fn www_form(pairs: &[(String, String)]) -> String {
@@ -50,7 +50,7 @@ pub fn www_form(pairs: &[(String, String)]) -> String {
 }
 
 /// Base64.decode64 = String#unpack1("m"): the lenient branch of 2.x's interpreter (pack.c) (bytes outside the alphabet are skipped; '=' in the
-/// third or fourth slot ends the input). Ported from honeymaker's core (crates/honeymaker/src/encode.rs).
+/// third or fourth slot ends the input).
 fn v2_decode64(input: &[u8]) -> Vec<u8> {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let table = |c: u8| T.iter().position(|&x| x == c).map_or(-1, |p| p as i32);
@@ -109,7 +109,7 @@ pub fn private_headers(path: &str, body: &str, key: &str, secret: &str) -> Vec<(
          ("User-Agent".into(), "Honeymaker Ruby".into())]
 }
 
-/// Honeymaker::Clients::Kraken#nonce: microseconds, max(now, last + 1), per API key, process-wide. One engine process owns an
+/// Clients::Kraken#nonce: microseconds, max(now, last + 1), per API key, process-wide. One engine process owns an
 /// install (the whole-install lock) and 2.x is stopped meanwhile, so no other writer shares the key's sequence.
 pub fn next_nonce(key: &str) -> u64 {
     static LAST: std::sync::Mutex<Option<std::collections::HashMap<[u8; 32], u64>>> = std::sync::Mutex::new(None);
@@ -140,7 +140,7 @@ pub(crate) fn unreadable() -> VenueError { VenueError::Ambiguous(UNREADABLE.into
 fn v2_to_s(v: &Value) -> String { v.as_str().map_or_else(|| v.to_string(), str::to_string) }
 
 /// `Ok(())` for a clean body; `Rejected` for a non-empty `error`; `Ambiguous` when `error` is missing or not an array, or a
-/// success body has no `result` (honeymaker 0.12.3: unreadable).
+/// success body has no `result` (unreadable).
 pub(crate) fn check(body: &Value) -> Result<(), VenueError> {
     let Some(e) = body["error"].as_array() else { return Err(unreadable()) };
     if !e.is_empty() { return Err(VenueError::Rejected(e.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())); }
@@ -297,7 +297,7 @@ pub fn ohlc_request(base: &str, pair: &str, interval: &str, since: i64) -> HttpR
 pub fn tokenized(code: &str) -> bool { code.bytes().any(|b| b.is_ascii_lowercase()) }
 
 /// AddOrder, Ticker and OHLC: "required on requests for non-crypto pairs, i.e. use `tokenized_asset` for xStocks" (Kraken's
-/// REST docs). 2.x never sends it (honeymaker Clients::Kraken), so 2.x lists these pairs untradable.
+/// REST docs). 2.x never sends it, so 2.x lists these pairs untradable.
 fn asset_class(pair: &str) -> Option<(&'static str, String)> { tokenized(pair).then(|| ("asset_class", "tokenized_asset".to_string())) }
 
 /// One pair's public Ticker query, for the adapter and the page reader alike: `pair`, and an xStock's class.
@@ -367,7 +367,7 @@ pub(crate) fn free_balance(body: &Value, asset_symbol: &str) -> Result<BigDec, V
     Ok(free)
 }
 
-/// Honeymaker::Clients::Kraken#aggregate_trades per wanted order, as Exchanges::Kraken#order_data_from_trade_aggregate maps
+/// Clients::Kraken#aggregate_trades per wanted order, as Exchanges::Kraken#order_data_from_trade_aggregate maps
 /// it: closed, VWAP price, amounts unknown. The aggregate names its first trade's pair (2.x looks it up as a ticker).
 /// TradesHistory's `count.to_i`: an Integer, a numeric String, or else 0.
 pub(crate) fn trades_count(body: &Value) -> u64 {
@@ -411,7 +411,7 @@ impl<T: Transport> KrakenVenue<T> {
     #[doc(hidden)]
     pub fn with_base(mut self, base: &str) -> Self { self.base = base.into(); self }
 
-    /// One private POST as honeymaker's #with_rescue returns it to a sync: the 2xx body of at most `limit` bytes, unparsed
+    /// One private POST as 2.x's #with_rescue returns it to a sync: the 2xx body of at most `limit` bytes, unparsed
     /// (`Ok`), else the failure's text: the answer's body, or Faraday's (or the transport's) message.
     pub async fn read_text(&self, path: &str, limit: usize) -> Result<String, String> { self.read_form(path, &[], limit, false).await }
 
@@ -461,7 +461,7 @@ impl<T: Transport> KrakenVenue<T> {
         HttpRequest { method: "POST", base: self.base.clone(), path: path.into(), query: vec![], body: Some(Value::Object(body)), not_after: None }
     }
 
-    /// One call as honeymaker's with_rescue + Exchanges::Kraken read it, then the body's `error`/`result` check. A transport
+    /// One call as 2.x's with_rescue + Exchanges::Kraken read it, then the body's `error`/`result` check. A transport
     /// failure that sent nothing is Transient; one that may have sent is Transient on a read and Ambiguous on a placement
     /// (Exchange#ambiguous_placement_error?). A non-2xx answer is Faraday's raise_error: the body (or its status) refused,
     /// except that on a placement only a 4xx is definitive. A 2xx that is not a readable JSON object is unreadable.
@@ -471,7 +471,7 @@ impl<T: Transport> KrakenVenue<T> {
         Ok(body)
     }
 
-    /// `call` before the body's `error`/`result` check: what honeymaker returns, for a reader that inspects `error` itself.
+    /// `call` before the body's `error`/`result` check: what 2.x returns, for a reader that inspects `error` itself.
     async fn fetch(&self, r: &HttpRequest, placement: bool) -> Result<Value, VenueError> {
         match http::decode_json(&self.answer(r, placement).await?) {
             Ok(v) if v.is_object() => Ok(v),
@@ -479,7 +479,7 @@ impl<T: Transport> KrakenVenue<T> {
         }
     }
 
-    /// `fetch` for a bulk price read: a 2xx body that is not JSON is honeymaker's Failure (its text), as
+    /// `fetch` for a bulk price read: a 2xx body that is not JSON is 2.x's Failure (its text), as
     /// Exchanges::Kraken#get_tickers_prices returns it, never a raise.
     async fn fetch_prices(&self, r: &HttpRequest) -> Result<Value, VenueError> {
         let text = self.answer(r, false).await?;
@@ -490,7 +490,7 @@ impl<T: Transport> KrakenVenue<T> {
         }
     }
 
-    /// One send as honeymaker's with_rescue reads it: the 2xx body's text, or the failure.
+    /// One send as 2.x's with_rescue reads it: the 2xx body's text, or the failure.
     async fn answer(&self, r: &HttpRequest, placement: bool) -> Result<String, VenueError> {
         let redact = |m: String| self.transport.redact_diagnostic(&m);
         let resp = match self.transport.send(r).await {
@@ -682,7 +682,7 @@ impl<T: Transport> Venue for KrakenVenue<T> {
     /// Exchanges::Kraken#get_candles: one OHLC read since a second before the start (`start_at -= 1.second`, then `to_i`),
     /// the rows from that mutated start on (fractions kept, so a row in its second is dropped after a fractional start),
     /// the forming candle with them; 3 days, 1 week and 1 month built from the daily ones. No cache, as in 2.x. A 2xx
-    /// that is not JSON is honeymaker's Failure (its text).
+    /// that is not JSON is 2.x's Failure (its text).
     async fn candles(&self, ticker: &Ticker, start_at: DateTime<Utc>, timeframe: Timeframe) -> Result<Vec<Candle>, VenueError> {
         let since = start_at - chrono::Duration::seconds(1);
         let body = self.fetch_prices(&ohlc_request(&self.base, &ticker.ticker, ohlc_interval(timeframe), since.timestamp())).await?;
@@ -701,7 +701,7 @@ impl<T: Transport> Venue for KrakenVenue<T> {
 }
 
 // D-RULE-KRAKEN-KEY / D-RULE-KRAKEN-MAXFEE: persisted key and re-quote cap only.
-// The address is sent as 2.x (honeymaker 0.12.5) sends it: Kraken refuses a withdrawal whose address does not match the key's.
+// The address is sent as 2.x sends it: Kraken refuses a withdrawal whose address does not match the key's.
 impl<T: Transport> KrakenVenue<T> {
     async fn send_withdrawal(
         &self,

@@ -51,7 +51,7 @@ async fn every_recorded_bulk_price_read_is_answered_as_v2_answers_it() {
                 }
                 prices.iter().cloned().collect::<Map<String, Value>>() == want && prices.len() == want.len()
             }
-            // honeymaker returns a transport failure as a Failure: the figures go stale (rebalance::value, transport_raises false).
+            // 2.x returns a transport failure as a Failure: the figures go stale (rebalance::value, transport_raises false).
             (Err(VenueError::Transient(_)), _, Some(_), _) => network,
             (Err(VenueError::Rejected(e)), _, Some(v2), _) => !network && Value::from(e.clone()) == *v2,
             // 2.x's KeyError keeps its text ("Key path price not found"); another raise is the adapter's unreadable answer.

@@ -1,4 +1,4 @@
-//! Bitrue spot orders (A6), ported from Exchanges::Bitrue and honeymaker 0.12.5.
+//! Bitrue spot orders (A6), ported from Exchanges::Bitrue.
 //! Reuses QueryHmacHex, parse_binance_shaped and poll_each. T1/T2/T3/T4/T5/T6/T8 are 2.x parity.
 //! D9 sends a client id; D-BITRUE-AMBIG retains unproven placements; D-BITRUE-NUM refuses unreadable numbers.
 //! Official spot docs name no client-id length limit (checked 2026-10-21); the reversible 32-hex UUID is used

@@ -1,4 +1,4 @@
-//! Bybit V5 spot, ported from Exchanges::Bybit and honeymaker. D-BYBIT-AMBIG keeps an intent on server errors.
+//! Bybit V5 spot, ported from Exchanges::Bybit. D-BYBIT-AMBIG keeps an intent on server errors.
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -146,7 +146,7 @@ impl<T: Transport> BybitVenue<T> {
         if code.is_empty() { return Err(if placement { VenueError::Ambiguous(NO_CODE.into()) } else { unreadable() }); }
         if code != "0" {
             let message = to_s(&body["retMsg"]);
-            // 2.x find_order retries history for Honeymaker's exact missing-order error, too.
+            // 2.x find_order retries history for the exact missing-order error, too.
             // HTTP failures returned above remain failed reads, even when their JSON contains this text.
             if r.path == REALTIME_PATH && message == "Order not found" { return Ok(Value::Null); }
             return Err(refusal(placement, code, message));

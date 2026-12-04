@@ -162,7 +162,7 @@ impl From<Fail> for PageFail { fn from(fail: Fail) -> Self { Self { fail, venue:
 /// One page's ledger entries (id, entry) and the cursor to the next, if any.
 type Page = (Vec<(String, Raw)>, Option<String>);
 
-/// One answer as Exchanges::Kraken#get_ledger reads it: honeymaker's failure or a non-empty `error` fails it (its first
+/// One answer as Exchanges::Kraken#get_ledger reads it: 2.x's failure or a non-empty `error` fails it (its first
 /// entry); `result.ledger` may be absent, null or empty (no rows); `result.cursor.next` names the next page.
 fn read_page(body: &str) -> Result<Page, PageFail> {
     let node = page_of(body, "Kraken ledger", MAX_PAGE_NODES)?;
@@ -270,7 +270,7 @@ impl<'a, T: Transport> Walk<'a, T> {
         let mut fields: Vec<(&'static str, String)> = self.start.map(|s| ("start", s.to_string())).into_iter().collect();
         fields.push(("with_cursor", "true".into()));
         if let Some(c) = &self.cursor { fields.push(("cursor", c.clone())); }
-        // ponytail: the deprecated `aclass` form field, as honeymaker's wire is a form body; switch to a JSON body and the
+        // ponytail: the deprecated `aclass` form field, as 2.x's wire is a form body; switch to a JSON body and the
         // `{asset, aclass}` list form if Kraken removes `aclass`.
         if self.source == Source::Tokenized { fields.push(("aclass", "tokenized_asset".into())); }
         fields

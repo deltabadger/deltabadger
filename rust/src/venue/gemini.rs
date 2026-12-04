@@ -1,9 +1,9 @@
-//! Honeymaker::Clients::Gemini and Exchanges::Gemini for the engine's spot orders (plan VB slice B3): prices, balances,
+//! Clients::Gemini and Exchanges::Gemini for the engine's spot orders (plan VB slice B3): prices, balances,
 //! placement, polls, cancel and recovery by client order id. 2.x is the oracle; each method names the 2.x method it ports.
 //!
-//! Signing (Honeymaker::Clients::Gemini#post_signed, `signers::gemini`): every private call is an empty-body POST whose
+//! Signing (Clients::Gemini#post_signed, `signers::gemini`): every private call is an empty-body POST whose
 //! parameters travel base64'd in X-GEMINI-PAYLOAD with `request` and a millisecond `nonce`, HMAC-SHA384'd. The transport
-//! (`sign::Wire::Gemini`) signs at send time, with SPEC-E §2.9's process-wide nonce `max(now_ms, last + 1)` (honeymaker
+//! (`sign::Wire::Gemini`) signs at send time, with SPEC-E §2.9's process-wide nonce `max(now_ms, last + 1)` (2.x
 //! sends the plain clock: every nonce Rust sends is one 2.x could have sent, and two calls in one ms never collide). The
 //! request's params are its JSON `body`, in the caller's order; nothing is sent as a body.
 //!
@@ -159,7 +159,7 @@ impl<T: Transport> GeminiVenue<T> {
     /// #get_public.
     fn public(&self, path: String) -> HttpRequest { HttpRequest { method: "GET", base: self.base.clone(), path, query: vec![], body: None, not_after: None } }
 
-    /// One call as honeymaker's #with_rescue returns it and Exchange#ambiguous_placement_error? reads it for a placement. A
+    /// One call as 2.x's #with_rescue returns it and Exchange#ambiguous_placement_error? reads it for a placement. A
     /// transport failure is the shared split (`http::transport_failure`). A non-2xx answer is its body (Faraday's message
     /// when empty); a read's 401 is `Unauthorized`; on a placement only a 4xx, or a placement-safe InvalidNonce whatever its
     /// status, is definitive, anything else may have placed the order. A 2xx that is not JSON is unreadable.
@@ -182,7 +182,7 @@ impl<T: Transport> GeminiVenue<T> {
         self.call(&self.private(path, params), false, http::MAX_BODY).await
     }
 
-    /// One signed POST as honeymaker's #with_rescue returns it to the ledger and balance syncs: the 2xx body of at most
+    /// One signed POST as 2.x's #with_rescue returns it to the ledger and balance syncs: the 2xx body of at most
     /// `limit` bytes, unparsed (`Ok`), else the failure's text: the answer's body, or Faraday's (or the transport's) message.
     pub async fn read_text(&self, path: &str, params: Vec<(&'static str, Value)>, limit: usize) -> Result<String, String> {
         let r = self.private(path, params);
@@ -423,7 +423,7 @@ impl<T: Transport> super::Venue for GeminiVenue<T> {
     where F: FnOnce() -> Result<crate::sync::balances::Catalog, VenueError> { self.available(|code| code == ticker.quote_code).await }
 
     /// Exchanges::Gemini#get_tickers_prices (`price_feed`). 2.x caches the answer for a minute; this reads fresh. A 2xx body
-    /// that is not JSON is honeymaker's Failure (its text). Each price is its decimal's `to_s('F')`.
+    /// that is not JSON is 2.x's Failure (its text). Each price is its decimal's `to_s('F')`.
     async fn tickers_prices(&self, _symbols: &[String]) -> Result<Vec<(String, Value)>, VenueError> {
         let text = self.answer(&self.public(PRICE_FEED.into()), false, PRICE_FEED_LIMIT).await?;
         let body = match http::decode_json(&text) {
@@ -440,7 +440,7 @@ impl<T: Transport> super::Venue for GeminiVenue<T> {
 }
 
 // D-RULE-GEMINI-V2 / D-RULE-CLIENT-ID: immutable v2 destination, amount and clientTransferId.
-// Honeymaker 0.12.5 only has v1; v2 fields: https://developer.gemini.com/rest/fund-management
+// 2.x only has v1; v2 fields: https://developer.gemini.com/rest/fund-management
 impl<T: Transport> GeminiVenue<T> {
     async fn send_withdrawal(&self, r: &crate::engine::withdrawal::Request) -> crate::engine::withdrawal::SendResult {
         use super::withdrawal::{gemini_network, Destination, GEMINI_MEMO_FREE};

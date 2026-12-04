@@ -1,4 +1,4 @@
-//! The Bitvavo trading adapter (venue::bitvavo, plan VB slice A3) over recorded bodies: its signer against honeymaker's own
+//! The Bitvavo trading adapter (venue::bitvavo, plan VB slice A3) over recorded bodies: its signer against 2.x's own
 //! requests (the `Prehash` scheme KuCoin shares, tests/kucoin.rs pinning KuCoin's), its rules against Exchanges::Bitvavo::ERRORS,
 //! #parse_order_data and the sizing wire recorded from 2.x, and its reads, placement, polls, the gone-order recovery from
 //! the trades, the recovery by client order id (it can only FIND an order) and cancel. 2.x-free.
@@ -43,10 +43,10 @@ fn order(kind: OrderKind, quote: bool, volume: &str) -> NewOrder {
 }
 fn gone() -> Value { fail(404, json!({ "errorCode": 240, "error": "No order found. Please be aware that simultaneously updating the same order may return this error." })) }
 
-/// Honeymaker::Clients::Bitvavo#signed_headers, byte for byte under a frozen #timestamp_ms: GETs with and without a query, an
+/// Clients::Bitvavo#signed_headers, byte for byte under a frozen #timestamp_ms: GETs with and without a query, an
 /// escaped one, POSTs (the JSON body as sent), a DELETE (its query signed, where KuCoin's signs the path alone), a public read.
 #[test]
-fn every_recorded_honeymaker_request_is_reproduced() {
+fn every_recorded_request_is_reproduced() {
     let cases = fixture()["signing"].as_array().unwrap().clone();
     assert_eq!(cases.len(), 20);
     for c in cases {
@@ -57,7 +57,7 @@ fn every_recorded_honeymaker_request_is_reproduced() {
         let body = c["body"].as_str().map(|b| serde_json::from_str::<Value>(b).unwrap());
         let r = HttpRequest { method, base: URL.into(), path: c["path"].as_str().unwrap().into(), query, body, not_after: None };
         assert_eq!(deltabadger::venue::binance::build_query(&r.query), c["query"].as_str().unwrap_or(""), "Faraday::Utils.build_query: {c}");
-        assert_eq!(r.body.as_ref().map(Value::to_string).as_deref(), c["body"].as_str(), "the body honeymaker sends: {c}");
+        assert_eq!(r.body.as_ref().map(Value::to_string).as_deref(), c["body"].as_str(), "the body 2.x sends: {c}");
         let h = bitvavo::headers(&r, c["api_key"].as_str().unwrap(), c["api_secret"].as_str().unwrap(), c["timestamp"].as_i64().unwrap());
         let want = lower(&c["headers"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect::<Vec<_>>());
         assert_eq!(lower(&h), want, "{c}");

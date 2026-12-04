@@ -31,7 +31,7 @@ fn raw_order(status: &str, cl: &str) -> Value {
             "descr": { "pair": "XBTEUR", "type": "buy", "ordertype": "market", "price": "0" } })
 }
 
-// ---- signing: byte-identical to Honeymaker::Clients::Kraken#private_headers (honeymaker a0cc074, crates/honeymaker/tests/vectors)
+// ---- signing: byte-identical to Clients::Kraken#private_headers
 
 #[test]
 fn every_recorded_gem_signature_is_reproduced() {
@@ -56,7 +56,7 @@ fn nonces_strictly_increase_per_key() {
     for _ in 0..10_000 { let n = kraken::next_nonce("nonce-key"); assert!(n > last, "{n} <= {last}"); last = n; }
 }
 
-// ---- requests and answers, as Exchanges::Kraken + Honeymaker::Clients::Kraken send and read them
+// ---- requests and answers, as Exchanges::Kraken + Clients::Kraken send and read them
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_market_buy_in_quote_posts_the_gems_add_order_fields_plus_client_id_and_deadline() {

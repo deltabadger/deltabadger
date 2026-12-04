@@ -189,7 +189,7 @@ impl Venue for FakeVenue {
 
     async fn fills_from_trades(&self, txids: &[String], _since: DateTime<Utc>) -> Result<Vec<OrderState>, VenueError> {
         self.wait().await;
-        // Honeymaker::Clients::Kraken#closed_orders_from_trades: page by ofs until count (max 20 pages), then aggregate.
+        // Clients::Kraken#closed_orders_from_trades: page by ofs until count (max 20 pages), then aggregate.
         let mut trades: Vec<Value> = vec![];
         let mut seen = std::collections::HashSet::new();
         for _ in 0..20 {

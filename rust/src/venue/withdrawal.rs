@@ -1,9 +1,9 @@
 //! Withdrawal reads (PLAN-withdrawal-rules V1): the venues' address books, the §4 destination contract a rule is held to,
 //! the fee reads and quotes, the §6 sizing, and shared E1 send/recovery validation.
 //!
-//! 2.x is the oracle where it is right (tests/fixtures/withdrawal_vectors.json `reads`, recorded through honeymaker
-//! 0.12.5): Binance's and Kraken's listing requests and filters (the coin, Kraken's `verified`), Gemini's NETWORK_MAP and
-//! `active`, and the coin list's default network and chain shape. Where 2.x is wrong the port diverges, by name:
+//! 2.x is the oracle where it is right (tests/fixtures/withdrawal_vectors.json `reads`): Binance's and Kraken's listing
+//! requests and filters (the coin, Kraken's `verified`), Gemini's NETWORK_MAP and `active`, and the coin list's default
+//! network and chain shape. Where 2.x is wrong the port diverges, by name:
 //! - D-RULE-LISTED-ENTRY: an entry is the full destination (address, network, tag; Kraken's key). 2.x keeps the address
 //!   only and sends a rule's own network and free-form tag beside it. A rule's stored network, tag and key must equal the
 //!   entry's; a field the rule leaves empty is taken from the one entry that matches, never inferred; two distinct matches
@@ -34,7 +34,7 @@ use serde_json::Value;
 
 /// The refusal every surface shows for a destination the contract does not admit (§4).
 pub const NOT_LISTED_KEY: &str = "errors.withdrawal_address_not_listed";
-/// Binance's (and MEXC's) honeymaker recvWindow for the wallet reads, as 2.x sends it.
+/// Binance's (and MEXC's) recvWindow for the wallet reads, as 2.x sends it.
 pub const RECV_WINDOW: &str = "5000";
 pub const BINANCE_ADDRESSES: &str = "/sapi/v1/capital/withdraw/address/list";
 pub const BINANCE_COINS: &str = "/sapi/v1/capital/config/getall";

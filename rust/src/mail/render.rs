@@ -203,7 +203,7 @@ pub fn email_already_taken(from: &str, urls: &Urls, to: &Recipient) -> Message {
     message(from, false, &to.email, subject, urls, &body)
 }
 
-/// Honeymaker::Exchanges::Kraken::ERROR_PATTERNS (0.12.3), first match wins: the code and what it names.
+/// Exchanges::Kraken::ERROR_PATTERNS (0.12.3), first match wins: the code and what it names.
 fn classify_kraken(message: &str) -> Option<(&'static str, Vec<(&'static str, String)>)> {
     // /\AEAccount:Invalid permissions:(?<asset>\S+) trading restricted for (?<country>\w+)\.?\z/
     if let Some((asset, country)) = message.strip_prefix("EAccount:Invalid permissions:").and_then(|rest| rest.split_once(" trading restricted for ")) {

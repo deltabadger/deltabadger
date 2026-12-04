@@ -584,7 +584,7 @@ fn bitvavo_bitget_and_bybit_series_are_kept_across_steps_and_asked_for_as_v2_ask
 /// one read of its fixed recent window, kept from the start on; Hyperliquid's allMids and one candleSnapshot, both POST
 /// /info, the body in the line; Coinbase's windows of 350 days to now. Each a cold read, a tail from the last stored candle, a
 /// moved overlap and the whole series read again; a failed read leaves only that holding without a grid; a price read
-/// answering an error, or refused (honeymaker returns it a Failure), leaves the bot's prices stale; a tokenized stock priced and charted by its pair;
+/// answering an error, or refused (2.x returns it a Failure), leaves the bot's prices stale; a tokenized stock priced and charted by its pair;
 /// and a pair bot whose listing is not available, unpriced.
 #[test]
 fn gemini_hyperliquid_and_coinbase_series_are_kept_across_steps_and_asked_for_as_v2_asks() {

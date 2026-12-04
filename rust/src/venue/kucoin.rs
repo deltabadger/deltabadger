@@ -1,8 +1,8 @@
-//! Honeymaker::Clients::Kucoin and Exchanges::Kucoin for the engine's spot orders (plan K, slices K1-K3): prices, balances,
+//! Clients::Kucoin and Exchanges::Kucoin for the engine's spot orders (plan K, slices K1-K3): prices, balances,
 //! placement, polls, cancel and recovery by client order id. 2.x is the oracle; each method names the 2.x method it ports. The
 //! classic (LF) endpoints, as 2.x runs them (plan K ruling O1); `venue::live` builds it for every KuCoin bot.
 //!
-//! Signing (Honeymaker::Clients::Kucoin#signed_headers): KC-API-SIGN = base64(HMAC-SHA256(secret, timestamp + METHOD + path +
+//! Signing (Clients::Kucoin#signed_headers): KC-API-SIGN = base64(HMAC-SHA256(secret, timestamp + METHOD + path +
 //! `?query` (a GET with params) | the JSON body (a POST) | nothing (a DELETE))), the passphrase likewise HMAC'd, key version 2.
 //! The transport (`http::ReqwestTransport::kucoin`) signs at send time over exactly the query and body bytes it sends.
 use super::binance::{build_query, Pairs};
@@ -50,10 +50,10 @@ const PAGE_SIZE: &str = "500";
 /// ponytail: a page walk stops at 100 pages (50,000 rows, the range cap) and fails, never reads as complete.
 const MAX_PAGES: i64 = 100;
 
-/// Honeymaker's #get_public paths: sent with its unauthenticated headers.
+/// 2.x's #get_public paths: sent with its unauthenticated headers.
 pub fn is_public(path: &str) -> bool { path.starts_with("/api/v1/market/") || path.starts_with("/api/v2/symbols") }
 
-/// The query as it is signed: classic as honeymaker signs it and Faraday sends it (Faraday::Utils.build_query: sorted,
+/// The query as it is signed: classic as 2.x signs it and Faraday sends it (Faraday::Utils.build_query: sorted,
 /// escaped); an HF or UTA route as sent, in order and unescaped.
 pub fn query_text(r: &HttpRequest) -> String {
     if in_order(&r.path) { r.query.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&") } else { build_query(&r.query) }
@@ -67,7 +67,7 @@ pub fn in_order(path: &str) -> bool { path.starts_with("/api/v1/hf/") || path.st
 /// the order the client built them in (serde_json's preserve_order).
 pub fn body_text(r: &HttpRequest) -> Option<String> { r.body.as_ref().map(Value::to_string) }
 
-/// The headers honeymaker sends with `r` at `timestamp_ms`: #signed_headers (`sign::KUCOIN`), or #unauthenticated_headers on
+/// The headers 2.x sends with `r` at `timestamp_ms`: #signed_headers (`sign::KUCOIN`), or #unauthenticated_headers on
 /// a public read.
 pub fn headers(r: &HttpRequest, key: &str, secret: &str, passphrase: &str, timestamp_ms: i64) -> Vec<(String, String)> {
     if is_public(&r.path) { return super::sign::json_headers(); }
@@ -371,7 +371,7 @@ impl<T: Transport> KucoinVenue<T> {
         HttpRequest { method, base: self.base.clone(), path, query, body, not_after: None }
     }
 
-    /// One call as honeymaker's #with_rescue returns it and Exchange#ambiguous_placement_error? reads it for a placement. A
+    /// One call as 2.x's #with_rescue returns it and Exchange#ambiguous_placement_error? reads it for a placement. A
     /// transport failure that sent nothing is Transient (Rejected on a placement: definitive); one that may have sent is
     /// Transient on a read and Ambiguous on a placement. A non-2xx answer is its body (Faraday's message when empty); on a
     /// placement only a 4xx, or a placement-safe 400002 whatever its status, is definitive. A 2xx that is not JSON is unreadable.
@@ -379,12 +379,12 @@ impl<T: Transport> KucoinVenue<T> {
         http::decode_json(&self.answer(r, placement, limit).await?).map_err(|_| unreadable())
     }
 
-    /// One send as honeymaker's #with_rescue reads it: the 2xx body's text, or the failure.
+    /// One send: the 2xx body's text, or the failure.
     async fn answer(&self, r: &HttpRequest, placement: bool, limit: usize) -> Result<String, VenueError> {
         let resp = self.transport.send_limited(r, limit).await.map_err(|e| http::transport_failure(e, placement, |m| self.transport.redact_diagnostic(&m)))?;
         if !(200..300).contains(&resp.status) {
             let message = if resp.body.is_empty() { format!("the server responded with status {} for {} {}", resp.status, r.method, r.url()) } else { resp.body };
-            // Honeymaker attaches the status (data: { status: }) and Exchange#raise_on_invalid_key! reads a 401 as a rejected key.
+            // 2.x attaches the status (data: { status: }) and Exchange#raise_on_invalid_key! reads a 401 as a rejected key.
             if !placement && resp.status == 401 { return Err(VenueError::Unauthorized(vec![message])); }
             let definitive = (400..500).contains(&resp.status) || crate::engine::placement::safe_rejection(std::slice::from_ref(&message));
             return Err(if placement && !definitive { VenueError::Ambiguous(message) } else { VenueError::Rejected(vec![message]) });
@@ -396,7 +396,7 @@ impl<T: Transport> KucoinVenue<T> {
         self.call(&self.request("GET", path, query, None), false, limit).await
     }
 
-    /// One signed GET as honeymaker's #with_rescue returns it to Exchanges::Kucoin's ledger reads: the 2xx body of at most
+    /// One signed GET as 2.x's #with_rescue returns it to Exchanges::Kucoin's ledger reads: the 2xx body of at most
     /// `limit` bytes, unparsed (`Ok`), else the failure's text: the answer's body, or Faraday's (or the transport's) message.
     pub async fn read_text(&self, path: &str, query: Vec<(&'static str, String)>, limit: usize) -> Result<String, String> {
         let r = self.request("GET", path.into(), query, None);
@@ -731,7 +731,7 @@ impl<T: Transport> super::Venue for KucoinVenue<T> {
     /// #set_market_order / #set_limit_order through Clients::Kucoin#place_order: POST /api/v1/orders with clientOid, side,
     /// symbol, type, then a market order's `size` or `funds`, or a limit order's `size` and `price`. `clientOid` is the
     /// intent id (spec E §2.6; 2.x sends a fresh random UUID). Sent at most once. The stored id is the raw orderId. An
-    /// error envelope is honeymaker's api_error text (the placement layer reads 500000/230005 as unknown, 400002 as safe);
+    /// error envelope is 2.x's api_error text (the placement layer reads 500000/230005 as unknown, 400002 as safe);
     /// a success without an orderId, or an answer without a code, may have placed the order: Ambiguous.
     async fn add_order(&self, o: &NewOrder) -> Result<String, VenueError> {
         self.prepared_for_send()?;
@@ -874,7 +874,7 @@ impl<T: Transport> super::Venue for KucoinVenue<T> {
     /// out, where String#to_d reads "12x" as 12. 2.x caches the answer for a minute; this reads fresh. Each price is its
     /// decimal's `to_s('F')`.
     async fn tickers_prices(&self, _symbols: &[String]) -> Result<Vec<(String, Value)>, VenueError> {
-        // A 2xx body that is not JSON is honeymaker's Failure (its text), never a raise.
+        // A 2xx body that is not JSON is 2.x's Failure (its text), never a raise.
         let text = self.answer(&self.request("GET", "/api/v1/market/allTickers".into(), vec![], None), false, ALL_TICKERS_LIMIT).await?;
         let body = match http::decode_json(&text) {
             Err(http::DecodeError::NotJson) => return Err(VenueError::Rejected(vec![self.transport.redact_diagnostic(&text)])),

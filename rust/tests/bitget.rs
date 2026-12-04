@@ -1,4 +1,4 @@
-//! The Bitget trading adapter (venue::bitget, plan VB slice A4) over recorded bodies: its signer against honeymaker's own
+//! The Bitget trading adapter (venue::bitget, plan VB slice A4) over recorded bodies: its signer against 2.x's own
 //! requests (the `Prehash` scheme KuCoin and Bitvavo share, base64 with the passphrase as it is), its rules against
 //! Exchanges::Bitget::ERRORS, #parse_order_data, the sizing wire and both sides of #set_market_order / #set_limit_order
 //! recorded from 2.x, and its reads, placement, polls, the recovery by clientOid (it can only FIND an order) and cancel.
@@ -45,10 +45,10 @@ fn order(kind: OrderKind, quote: bool, volume: &str, side: Side) -> NewOrder {
                deadline: "2026-09-01T10:00:10Z".parse().unwrap(), day: false }
 }
 
-/// Honeymaker::Clients::Bitget#signed_headers, byte for byte under a frozen #timestamp_ms: GETs with and without a query, an
+/// Clients::Bitget#signed_headers, byte for byte under a frozen #timestamp_ms: GETs with and without a query, an
 /// escaped one, POSTs (the JSON body as sent, nils compacted), and the public reads (no signature).
 #[test]
-fn every_recorded_honeymaker_request_is_reproduced() {
+fn every_recorded_request_is_reproduced() {
     let cases = fixture()["signing"].as_array().unwrap().clone();
     assert_eq!(cases.len(), 22);
     for c in cases {
@@ -59,7 +59,7 @@ fn every_recorded_honeymaker_request_is_reproduced() {
         let body = c["body"].as_str().filter(|b| !b.is_empty()).map(|b| serde_json::from_str::<Value>(b).unwrap());
         let r = HttpRequest { method, base: URL.into(), path: c["path"].as_str().unwrap().into(), query, body, not_after: None };
         assert_eq!(deltabadger::venue::binance::build_query(&r.query), c["query"].as_str().unwrap_or(""), "Faraday::Utils.build_query: {c}");
-        assert_eq!(r.body.as_ref().map(Value::to_string).as_deref(), c["body"].as_str().filter(|b| !b.is_empty()), "the body honeymaker sends: {c}");
+        assert_eq!(r.body.as_ref().map(Value::to_string).as_deref(), c["body"].as_str().filter(|b| !b.is_empty()), "the body 2.x sends: {c}");
         let h = bitget::headers(&r, c["api_key"].as_str().unwrap(), c["api_secret"].as_str().unwrap(), c["passphrase"].as_str().unwrap(), c["timestamp"].as_i64().unwrap());
         let want = lower(&c["headers"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect::<Vec<_>>());
         assert_eq!(lower(&h), want, "{c}");
@@ -113,7 +113,7 @@ fn shaped(v: &Value, index: &Value) -> Ticker {
              minimum_base_size: bd(shape["minimum_base_size"].as_str().unwrap()), minimum_quote_size: bd(shape["minimum_quote_size"].as_str().unwrap()), ..btc_usdt() }
 }
 
-/// What 2.x handed honeymaker's #place_order, as the adapter's POST body names it (no clientOid).
+/// What 2.x handed #place_order, as the adapter's POST body names it (no clientOid).
 fn want_body(w: &Value) -> Value {
     let mut want = json!({ "symbol": w["symbol"], "side": w["side"], "orderType": w["order_type"], "size": w["size"], "force": w["force"] });
     if let Some(p) = w.get("price") { want["price"] = p.clone(); }
@@ -246,7 +246,7 @@ async fn placement_answers_map_as_v2_maps_them() {
     }
     let Err(VenueError::Rejected(e)) = place(fail(400, err("43012", "Insufficient balance"))).await else { panic!() };
     assert_eq!(BITGET.failure_kind(&e), Some("insufficient_funds"));
-    // An error envelope inside HTTP 200 is honeymaker's api_error text.
+    // An error envelope inside HTTP 200 is 2.x's api_error text.
     assert_eq!(place(ok(err("43012", "Insufficient balance"))).await, Err(VenueError::Rejected(vec!["Bitget API error 43012: Insufficient balance".into()])));
     let Err(VenueError::Rejected(e)) = place(fail(400, err("40008", "Request timestamp expired"))).await else { panic!() };
     assert!(placement::safe_rejection(&e), "40008: no row, the run rescheduled");
@@ -255,7 +255,7 @@ async fn placement_answers_map_as_v2_maps_them() {
     assert!(matches!(place(fail(503, json!("<html>upstream</html>"))).await, Err(VenueError::Ambiguous(_))));
     assert!(matches!(place(json!([{ "network": "post_send", "message": "Net::ReadTimeout" }])).await, Err(VenueError::Ambiguous(_))));
     assert!(matches!(place(json!([{ "network": "pre_send", "message": "refused" }])).await, Err(VenueError::Rejected(_))));
-    // The body's fields in honeymaker's order, then the intent id as clientOid.
+    // The body's fields in 2.x's order, then the intent id as clientOid.
     let (t, v) = venue(json!({ "POST /api/v2/spot/trade/place-order": ok(envelope(json!({ "orderId": "o1" }))) }));
     v.add_order(&order(OrderKind::Limit { price: "63840.0".into() }, false, "0.000939", Side::Buy)).await.unwrap();
     assert_eq!(t.requests()[0].body.as_ref().unwrap().to_string(),

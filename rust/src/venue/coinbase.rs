@@ -1,4 +1,4 @@
-//! Exchanges::Coinbase and honeymaker's Advanced Trade client. D-CB-PAGING exhausts batch pages;
+//! Exchanges::Coinbase and 2.x's Advanced Trade client. D-CB-PAGING exhausts batch pages;
 //! placement keeps its intent unless the answer proves rejection. Recovery can find, never prove absence.
 use super::binance::Pairs;
 use super::http::{self, HttpRequest, Transport};

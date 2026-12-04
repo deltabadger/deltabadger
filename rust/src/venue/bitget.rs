@@ -1,9 +1,9 @@
-//! Honeymaker::Clients::Bitget and Exchanges::Bitget for the engine's spot orders (plan VB slice A4): prices, balances,
+//! Clients::Bitget and Exchanges::Bitget for the engine's spot orders (plan VB slice A4): prices, balances,
 //! placement, polls, cancel and the recovery by client order id. The classic v2 spot API, as 2.x runs it (owner ruling:
 //! no UTA/v3). 2.x is the oracle (post-audit, AUDIT-bitget G1-G7, merged in #608); each method names the 2.x method it ports.
 //! `venue::live` builds it for every Bitget bot.
 //!
-//! Signing (Honeymaker::Clients::Bitget#signed_headers): ACCESS-SIGN = base64(HMAC-SHA256(secret, timestamp + METHOD + path +
+//! Signing (Clients::Bitget#signed_headers): ACCESS-SIGN = base64(HMAC-SHA256(secret, timestamp + METHOD + path +
 //! `?query` (a GET with params) | the JSON body (a POST))), the passphrase sent as it is, `locale: en-US` (`sign::BITGET`). The
 //! transport (`http::ReqwestTransport::bitget`) signs at send time over exactly the query and body bytes it sends.
 //!
@@ -61,10 +61,10 @@ const HISTORY_REFUSED: [&str; 14] = ["40001", "40002", "40003", "40006", "40009"
 /// The whole market's tickers in one body: its read stops at this many bytes, never a price from a cut body.
 pub const TICKERS_LIMIT: usize = 4 * 1024 * 1024;
 
-/// Honeymaker's #get_public paths: sent with its unauthenticated headers.
+/// 2.x's #get_public paths: sent with its unauthenticated headers.
 pub fn is_public(path: &str) -> bool { path.starts_with("/api/v2/spot/public/") || path.starts_with("/api/v2/spot/market/") }
 
-/// The headers honeymaker sends with `r` at `timestamp_ms`: #signed_headers (`sign::BITGET`), or #unauthenticated_headers on a
+/// The headers 2.x sends with `r` at `timestamp_ms`: #signed_headers (`sign::BITGET`), or #unauthenticated_headers on a
 /// public read.
 pub fn headers(r: &HttpRequest, key: &str, secret: &str, passphrase: &str, timestamp_ms: i64) -> Vec<(String, String)> {
     if is_public(&r.path) { return super::sign::json_headers(); }
@@ -78,11 +78,11 @@ pub fn split_order_id(order_id: &str) -> (Option<String>, String) {
 
 pub(crate) fn unreadable() -> VenueError { VenueError::Ambiguous(UNREADABLE.into()) }
 fn required(v: &Value) -> Result<BigDec, VenueError> { super::json::required(v, unreadable) }
-/// `x&.to_d`: null or absent is None (honeymaker's BigDecimal() has refused anything that is no decimal already).
+/// `x&.to_d`: null or absent is None (2.x's BigDecimal() has refused anything that is no decimal already).
 fn optional(v: &Value) -> Result<Option<BigDec>, VenueError> { if v.is_null() { Ok(None) } else { required(v).map(Some) } }
 /// `#to_s` of a scalar, as 2.x interpolates it (nil is "").
 fn to_s(v: &Value) -> String { match v { Value::String(s) => s.clone(), Value::Null => String::new(), other => other.to_string() } }
-/// Honeymaker's `result.data["code"] == "00000"`: a String only.
+/// 2.x's `result.data["code"] == "00000"`: a String only.
 fn ok(body: &Value) -> bool { body.get("code").and_then(Value::as_str) == Some(OK) }
 
 /// Client#api_error: "Bitget API error <code>: <msg>", the parts that are present (`msg`, else `message`).
@@ -101,7 +101,7 @@ pub fn envelope(text: &str) -> (Option<Value>, Option<Value>) {
 }
 
 /// Exchanges::Bitget#order_gone?: the gem's "Order not found" (an empty list), or 40109 / 43001 as the body's String code or
-/// in honeymaker's "API error <code>" text.
+/// in 2.x's "API error <code>" text.
 pub fn gone(messages: &[String]) -> bool {
     let message = messages.join(" ");
     if message.contains("Order not found") { return true; }
@@ -112,7 +112,7 @@ pub fn gone(messages: &[String]) -> bool {
     code.is_some_and(|c| ORDER_GONE_CODES.contains(&c.as_str()))
 }
 
-/// Exchanges::Bitget#parse_order_data, after honeymaker's #normalize_order (whose BigDecimal() refuses a number that is no
+/// Exchanges::Bitget#parse_order_data, after 2.x's #normalize_order (whose BigDecimal() refuses a number that is no
 /// decimal, as here). The price is `priceAvg` when present, else `price`, a zero one none. `size` is quote coins on a market
 /// buy and base coins otherwise (G2). ORDER_STATUS_MAP; an order type or a status it does not list is refused, as 2.x raises.
 pub fn parse_order(order_id: &str, o: &Value) -> Result<OrderState, VenueError> {
@@ -218,7 +218,7 @@ impl<T: Transport> BitgetVenue<T> {
         HttpRequest { method, base: self.base.clone(), path: path.into(), query, body, not_after: None }
     }
 
-    /// One send as honeymaker's #with_rescue reads it: the 2xx body's text, or the failure. A transport failure is the shared
+    /// One send: the 2xx body's text, or the failure. A transport failure is the shared
     /// split (`http::transport_failure`). A non-2xx answer is its body (Faraday's message when empty); a read's 401 is
     /// `Unauthorized`; on a placement only a 4xx (Bitget's business errors are HTTP 400), or a placement-safe 40008 whatever
     /// its status, is definitive.
@@ -240,7 +240,7 @@ impl<T: Transport> BitgetVenue<T> {
 
     async fn get(&self, path: &str, query: Vec<(&'static str, String)>) -> Result<Value, VenueError> { self.call(&self.request("GET", path, query, None), false).await }
 
-    /// One signed GET as honeymaker's #with_rescue returns it to Exchanges::Bitget's ledger and balance reads: the 2xx body of
+    /// One signed GET as 2.x's #with_rescue returns it to Exchanges::Bitget's ledger and balance reads: the 2xx body of
     /// at most `limit` bytes, unparsed (`Ok`), else the failure's text: the answer's body, or Faraday's (or the transport's) message.
     pub async fn read_text(&self, path: &str, query: Vec<(&'static str, String)>, limit: usize) -> Result<String, String> {
         let r = self.request("GET", path, query, None);
@@ -290,7 +290,7 @@ impl<T: Transport> BitgetVenue<T> {
     }
 
     /// Clients::Bitget#get_order as Exchanges::Bitget#get_order reads it: the order, or None for one Bitget no longer has
-    /// (#order_gone?). An error envelope is honeymaker's api_error text; a list's first order is the order.
+    /// (#order_gone?). An error envelope is 2.x's api_error text; a list's first order is the order.
     async fn order_info(&self, query: Vec<(&'static str, String)>) -> Result<Option<Value>, VenueError> {
         let body = match self.get(ORDER_INFO_PATH, query).await {
             Err(VenueError::Rejected(m) | VenueError::Unauthorized(m) | VenueError::Coded { errors: m, .. }) if gone(&m) => return Ok(None),
@@ -382,7 +382,7 @@ impl<T: Transport> super::Venue for BitgetVenue<T> {
     /// #set_market_order / #set_limit_order through Clients::Bitget#place_order: POST place-order with symbol, side, orderType,
     /// size, (a limit's) price, force (`ioc` market, `gtc` limit), then clientOid (the intent id; 2.x sends none). A market
     /// order's size is in the unit its side takes (G1) and a limit order's in base (#532), as `WireFormat::Bitget` converted
-    /// it. Sent at most once. The stored id is "<symbol>-<orderId>". An error envelope is honeymaker's api_error text; a 00000 answer without an orderId, or an answer
+    /// it. Sent at most once. The stored id is "<symbol>-<orderId>". An error envelope is 2.x's api_error text; a 00000 answer without an orderId, or an answer
     /// without a code, may have placed the order: Ambiguous.
     async fn add_order(&self, o: &NewOrder) -> Result<String, VenueError> {
         // `WireFormat::Bitget` sizes the order in its unit (a market buy in quote, everything else in base) before the intent.
@@ -512,7 +512,7 @@ impl<T: Transport> super::Venue for BitgetVenue<T> {
     where F: FnOnce() -> Result<crate::sync::balances::Catalog, VenueError> { self.available(|code| code == ticker.quote_code).await }
 
     /// Exchanges::Bitget#get_tickers_prices (`ticker_prices`). 2.x caches the answer for a minute; this reads fresh. A 2xx
-    /// body that is not JSON is honeymaker's Failure (its text). Each price is its decimal's `to_s('F')`.
+    /// body that is not JSON is 2.x's Failure (its text). Each price is its decimal's `to_s('F')`.
     async fn tickers_prices(&self, _symbols: &[String]) -> Result<Vec<(String, Value)>, VenueError> {
         let text = self.answer(&self.request("GET", TICKERS_PATH, vec![], None), false, TICKERS_LIMIT).await?;
         let body = match http::decode_json(&text) {
