@@ -1,12 +1,12 @@
-//! Honeymaker::Clients::Hyperliquid (with hyperliquid-rb 0.1.1 for orders and cancels) and Exchanges::Hyperliquid for the
+//! Clients::Hyperliquid (with hyperliquid-rb 0.1.1 for orders and cancels) and Exchanges::Hyperliquid for the
 //! engine's spot orders (plan VB slice B1): prices, balances, placement, polls, cancel, the gone-order recovery from the
 //! fills and the recovery by cloid. 2.x is the oracle (post-audit, AUDIT-hyperliquid H1-H8); each method names the 2.x method it
 //! ports. `venue::live` builds it for every Hyperliquid bot.
 //!
 //! Every read is a POST to /info whose JSON body names its `type` and the account's address (the API key). An order or a
 //! cancel is a POST to /exchange whose body here is `{action}`: the transport (`sign::Wire::Hyperliquid`) mints the nonce
-//! from the process-wide monotonic source (Honeymaker::Clients::Hyperliquid.next_nonce, `signers::hyperliquid::NONCE`) and
-//! signs the action with the agent key at send time, as honeymaker's `build_exchange` wrapper drives hyperliquid-rb's
+//! from the process-wide monotonic source (Clients::Hyperliquid.next_nonce, `signers::hyperliquid::NONCE`) and
+//! signs the action with the agent key at send time, as 2.x's `build_exchange` wrapper drives hyperliquid-rb's
 //! `post_action` (no vault, no expiry, through ExchangeProxy.for('hyperliquid') like every other request).
 //!
 //! Hyperliquid spot has no market order. A market plan reaches the adapter crossed (`OrderKind::Crossed`, D-679, plan VB
@@ -52,7 +52,7 @@ pub const UNREADABLE: &str = "Hyperliquid: unreadable response";
 /// Exchanges::Hyperliquid::TIME_PAGE_LIMITS[:user_fills_by_time], and TIME_PAGE_LIMIT for every other time-ranged read.
 pub const FILLS_PAGE: usize = 2000;
 pub const TIME_PAGE: usize = 500;
-/// Honeymaker::Clients::Hyperliquid::FILLS_PAGES: the cap on one order's cost walk.
+/// Clients::Hyperliquid::FILLS_PAGES: the cap on one order's cost walk.
 const FILLS_PAGES: usize = 25;
 /// ponytail: 2.x's read_by_time has no page cap; the venue serves at most the 10000 most recent fills, so this many pages
 /// only stops a cursor that never ends.
@@ -108,7 +108,7 @@ pub fn cloid(cl_ord_id: &str) -> Option<String> {
     (hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("0x{hex}"))
 }
 
-/// Honeymaker::Clients::Hyperliquid#parse_order_status, suffix-aware: the whole cancel and reject family is cancelled; a
+/// Clients::Hyperliquid#parse_order_status, suffix-aware: the whole cancel and reject family is cancelled; a
 /// triggered order rests.
 pub fn order_status(status: &str) -> OrderStatus {
     match status {
@@ -162,7 +162,7 @@ impl<T: Transport> HyperliquidVenue<T> {
     /// A POST to /info with this body (the key check's one read).
     pub fn info_request(&self, body: Value) -> HttpRequest { self.post(INFO, body) }
 
-    /// Honeymaker::Clients::Hyperliquid#post_info's body: its `type` first, then the request's fields in honeymaker's order.
+    /// Clients::Hyperliquid#post_info's body: its `type` first, then the request's fields in 2.x's order.
     pub fn info_body(kind: &str, fields: Vec<(&str, Value)>) -> Value {
         let mut body = serde_json::Map::new();
         body.insert("type".into(), kind.into());
@@ -170,7 +170,7 @@ impl<T: Transport> HyperliquidVenue<T> {
         Value::Object(body)
     }
 
-    /// One /info read as honeymaker's #with_rescue returns it: a transport failure as the shared split, a non-2xx answer its
+    /// One /info read as 2.x's #with_rescue returns it: a transport failure as the shared split, a non-2xx answer its
     /// body (Faraday's message when empty), a read's 401 `Unauthorized`; a 2xx that is not JSON is unreadable.
     async fn info(&self, kind: &str, fields: Vec<(&str, Value)>) -> Result<Value, VenueError> {
         let r = self.post(INFO, Self::info_body(kind, fields));
@@ -194,7 +194,7 @@ impl<T: Transport> HyperliquidVenue<T> {
         }
     }
 
-    /// One /exchange action through hyperliquid-rb's Transport#handle_response as honeymaker's #with_status_rescue returns it.
+    /// One /exchange action through hyperliquid-rb's Transport#handle_response as 2.x's #with_status_rescue returns it.
     /// An HTTP 200 is the parsed answer (not JSON: unreadable, which on a placement may have placed the order). A 4xx is
     /// ClientError "HTTP <status>: <error>" (a refusal: nothing reached the matching engine), a 5xx ServerError (on a placement
     /// the order may have been taken), any other status "Unexpected HTTP <status>". A transport failure is the shared split.
@@ -227,7 +227,7 @@ impl<T: Transport> HyperliquidVenue<T> {
                 return entry["index"].as_u64().map(|i| 10_000 + i).ok_or_else(|| VenueError::Transient(UNREADABLE.into()));
             }
         }
-        // hyperliquid-rb's Error, labelled by honeymaker's #with_rescue with its class.
+        // hyperliquid-rb's Error, labelled by 2.x's #with_rescue with its class.
         Err(VenueError::Rejected(vec![format!("Hyperliquid::Error: Unknown coin name: {coin}")]))
     }
 

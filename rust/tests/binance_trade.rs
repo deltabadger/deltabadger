@@ -1,4 +1,4 @@
-//! The Binance trading adapter (venue::binance) over recorded bodies, its signer against honeymaker's own output, and its
+//! The Binance trading adapter (venue::binance) over recorded bodies, its signer against 2.x's own output, and its
 //! answers mapped as Exchanges::Binance and Exchange#ambiguous_placement_error? map them. 2.x-free: no install, no network.
 use deltabadger::engine::model::Ticker;
 use deltabadger::v2::BigDec;
@@ -42,10 +42,10 @@ fn camel(snake: &str) -> String {
     out
 }
 
-// ---- signing: byte-identical to Honeymaker::Clients::Binance#sign_params under a frozen #timestamp_ms
+// ---- signing: byte-identical to Clients::Binance#sign_params under a frozen #timestamp_ms
 
 #[test]
-fn every_recorded_honeymaker_signed_query_is_reproduced() {
+fn every_recorded_signed_query_is_reproduced() {
     let cases = vectors()["signing"].as_array().unwrap().clone();
     assert_eq!(cases.len(), 32);
     for c in cases {
@@ -59,7 +59,7 @@ fn every_recorded_honeymaker_signed_query_is_reproduced() {
         let r = v.signed(method, c["path"].as_str().unwrap(), params, now);
         assert_eq!((r.method, r.path.as_str()), (method, c["path"].as_str().unwrap()), "{c}");
         assert_eq!(r.url().query(), c["query"].as_str(), "{c}");
-        assert!(r.body.is_none() && c["body"].is_null(), "honeymaker sends every param in the query, a POST too: {c}");
+        assert!(r.body.is_none() && c["body"].is_null(), "2.x sends every param in the query, a POST too: {c}");
     }
 }
 
@@ -166,7 +166,7 @@ async fn placement_answers_map_to_v2_ambiguity_rules() {
         (ok(json!({ "symbol": "BTCUSDT" })), Err(VenueError::Ambiguous("Failed to set Binance market order (order_id is BTCUSDT-)".into()))),
         (ok(json!({ "symbol": "BTCUSDT", "orderId": null })), Err(VenueError::Ambiguous("Failed to set Binance market order (order_id is BTCUSDT-)".into()))),
         (json!([{ "network": "post_send", "message": "read timeout" }]), Err(VenueError::Ambiguous("read timeout".into()))),
-        // Provably never sent: honeymaker's Failure, a definitive refusal (2.x writes a failed row and does not retry).
+        // Provably never sent: 2.x's Failure, a definitive refusal (2.x writes a failed row and does not retry).
         (json!([{ "network": "pre_send", "message": "refused" }]), Err(VenueError::Rejected(vec!["refused".into()]))),
         (json!([{ "network": "permanent", "message": "certificate" }]), Err(VenueError::Rejected(vec!["certificate".into()]))),
     ];

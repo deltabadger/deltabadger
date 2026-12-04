@@ -1,5 +1,5 @@
 //! The withdrawal-rule vectors (PLAN-withdrawal-rules X0), recorded from 2.x
-//! under the locked honeymaker. No engine reads them yet (E0 does); this holds the fixture to its pins and its shape.
+//! under its locked client. No engine reads them yet (E0 does); this holds the fixture to its pins and its shape.
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -37,7 +37,7 @@ fn every_plan_classifier_case_is_recorded_as_one_v2_row() {
             assert!(!sent, "{}: a row that is not a failure sent nothing", c["case"]);
         }
     }
-    // The status a venue answered never reaches the row (honeymaker 0.12.5 keeps it in `data` only): Gemini's HTTP 500
+    // The status a venue answered never reaches the row (2.x keeps it in `data` only): Gemini's HTTP 500
     // `System` and its HTTP 400 `InsufficientFunds` are told apart by their bodies alone.
     let (_, system) = only_row(by_case(&v, "classifier", "gemini_http_500_system"));
     assert_eq!(system, r#"Withdrawal failed: {"result":"error","reason":"System","message":"A system error occurred, please try again"}"#);

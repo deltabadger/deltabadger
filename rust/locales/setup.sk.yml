@@ -17,6 +17,11 @@ sk:
                 all_held_on: "Pridali ste všetky indexy dostupné na %{exchange}."
                 none: "Nie je dostupný žiadny index."
                 none_on: "Na %{exchange} nie je dostupný žiadny index."
+            join:
+                no_index: "Do tohto výberu nemožno pridať žiadny index. Odoberte z neho niečo, aby ste videli viac."
+                no_index_on: "Do tohto výberu nemožno pridať žiadny index z %{exchange}. Odoberte z neho niečo, aby ste videli viac."
+                no_asset: "Do tohto výberu nemožno pridať žiadne aktívum. Odoberte z neho niečo, aby ste videli viac."
+                no_asset_on: "Do tohto výberu nemožno pridať žiadne aktívum z %{exchange}. Odoberte z neho niečo, aby ste videli viac."
             stocks_ask_admin: "Požiadaj svojho administrátora o aktiváciu obchodovania s akciami."
             stocks_activate_cta: "Aktivovať obchodovanie s akciami v nastaveniach"
             add_more_assets: "Pridať ďalšie aktíva"

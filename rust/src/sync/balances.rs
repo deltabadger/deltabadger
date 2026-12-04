@@ -739,7 +739,7 @@ type HeldRead<N> = fn(&str, &N, &[i64]) -> Result<Result<Vec<Held>, Failed>, Unr
 /// Kraken's identity.
 type NamesRead<N> = fn(&Connection, i64) -> Result<N, SyncError>;
 
-/// One honeymaker venue's balance sync for one key, as AccountBalance::SyncJob runs it: `read` (given the key's exchange
+/// One venue's balance sync for one key, as AccountBalance::SyncJob runs it: `read` (given the key's exchange
 /// type) sends the one signed GET; nothing is written until its answer is read whole and every number in it checked; then
 /// AccountBalance::Sync (`finish`). A failure records the venue's text and, where `condemns`, marks the key incorrect.
 #[allow(clippy::too_many_arguments)]
@@ -787,7 +787,7 @@ where R: std::future::Future<Output = Result<Result<String, String>, SyncError>>
     let (held, record, (kept, kept_error), skipped) = match read {
         Ok(Ok(held)) => held,
         Ok(Err(failed)) => return fail(failed).await,
-        // A 2xx body that is not JSON: honeymaker's failure is the body itself, read as any failure is.
+        // A 2xx body that is not JSON: 2.x's failure is the body itself, read as any failure is.
         Err((Unread::NotJson, body)) => return fail(read_by_key((venue.failure_text)(&body))).await,
         Err((Unread::Raised(why), _)) => return fail((why, vec![])).await,
     };

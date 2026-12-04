@@ -42,7 +42,7 @@ pub fn kraken_permissions(kind: i64) -> (&'static [&'static str], &'static [&'st
     }
 }
 
-/// Faraday's message for an answer it raised on (raise_error), as honeymaker returns it: the body, or the status line.
+/// Faraday's message for an answer it raised on (raise_error), as 2.x returns it: the body, or the status line.
 fn raised(response: &HttpResponse, method: &str, url: &str) -> String {
     if response.body.is_empty() { format!("the server responded with status {} for {method} {url}", response.status) } else { response.body.clone() }
 }
@@ -168,7 +168,7 @@ pub fn kucoin_read_verdict(answer: &Result<HttpResponse, TransportError>, method
     if crate::engine::venue_rules::KUCOIN.is_invalid_key(std::slice::from_ref(&failure)) { Verdict::Valid(false) } else { Verdict::Failure(failure) }
 }
 
-/// What honeymaker's #with_rescue hands Exchanges::Gemini for a key check's answer: the parsed 2xx body (`Ok(None)` for an empty
+/// What 2.x's #with_rescue hands Exchanges::Gemini for a key check's answer: the parsed 2xx body (`Ok(None)` for an empty
 /// one, which Faraday's JSON middleware reads as nil), or the failure's text (the body, else Faraday's message).
 fn gemini_result(answer: &Result<HttpResponse, TransportError>, url: &str) -> Result<Option<Value>, String> {
     let response = answer.as_ref().map_err(transport)?;
@@ -222,7 +222,7 @@ pub fn gemini_read_verdict(answer: &Result<HttpResponse, TransportError>, url: &
     if crate::engine::venue_rules::GEMINI.is_invalid_key(std::slice::from_ref(&failure)) { Verdict::Valid(false) } else { Verdict::Failure(failure) }
 }
 
-/// Exchanges::Gemini#get_api_key_validity's probe: honeymaker's #cancel_order(order_id: 0), or #get_raw_balances for a
+/// Exchanges::Gemini#get_api_key_validity's probe: 2.x's #cancel_order(order_id: 0), or #get_raw_balances for a
 /// withdrawal key and for a reading key's balance read. The params are the signed payload's (`sign::Wire::Gemini`).
 pub fn gemini_request(base: &str, kind: i64) -> HttpRequest {
     let (path, params) = if kind != 0 { (crate::venue::gemini::BALANCES, serde_json::Map::new()) }
@@ -230,7 +230,7 @@ pub fn gemini_request(base: &str, kind: i64) -> HttpRequest {
     HttpRequest { method: "POST", base: base.into(), path: path.into(), query: vec![], body: Some(Value::Object(params)), not_after: None }
 }
 
-/// #get_api_key_validity's probe: honeymaker's #cancel_order of the zero id, or #get_accounts(type: 'trade') for a withdrawal key
+/// #get_api_key_validity's probe: 2.x's #cancel_order of the zero id, or #get_accounts(type: 'trade') for a withdrawal key
 /// and for a reading key's balance read.
 /// D-KUCOIN-HF-MODE: whether GET /api/v1/user/api-key names KuCoin's `permission` (`Spot` on HF, `Unified` on UTA) as an
 /// exact comma-separated token. None when the answer cannot tell: not 2xx, not the success code, or `data.permission`
@@ -247,12 +247,12 @@ pub fn kucoin_request(base: &str, kind: i64) -> HttpRequest {
     HttpRequest { method, base: base.into(), path, query, body: None, not_after: None }
 }
 
-/// Honeymaker's GetApiKeyInfo call: a private POST with only its nonce (added and signed by the Kraken wire at send time).
+/// 2.x's GetApiKeyInfo call: a private POST with only its nonce (added and signed by the Kraken wire at send time).
 pub fn kraken_request(base: &str) -> HttpRequest {
     HttpRequest { method: "POST", base: base.into(), path: KRAKEN_PATH.into(), query: vec![], body: Some(Value::Object(Default::default())), not_after: None }
 }
 
-/// Honeymaker's api_description: a signed GET with the gem's default recvWindow.
+/// 2.x's api_description: a signed GET with the gem's default recvWindow.
 pub fn binance_request<T: Transport>(venue: &crate::venue::binance::BinanceVenue<T>, now: chrono::DateTime<chrono::Utc>) -> HttpRequest {
     venue.signed("GET", BINANCE_PATH, vec![("recvWindow", crate::venue::binance::PLACE_RECV_WINDOW.into())], now)
 }
@@ -276,7 +276,7 @@ fn error_code(text: &str) -> Option<Value> {
 /// `code == n` as 2.x compares a decoded number with an Integer (a String never equals one).
 fn code_is(code: Option<&Value>, n: i64) -> bool { code.and_then(Value::as_f64).is_some_and(|c| c == n as f64) }
 
-/// An answer as honeymaker hands it to the check: the 2xx body decoded (Ok(None) when it is not a JSON object), or the
+/// An answer as 2.x hands it to the check: the 2xx body decoded (Ok(None) when it is not a JSON object), or the
 /// failure's text.
 fn decoded(answer: &Result<HttpResponse, TransportError>, method: &str, url: &str) -> Result<Option<serde_json::Map<String, Value>>, String> {
     match answer {
@@ -426,7 +426,7 @@ pub const BITGET_NO_TRADE: [&str; 1] = ["40014"];
 /// Exchanges::Bitget#get_api_key_validity's probe: a cancel of order 0 on BTCUSDT.
 pub const BITGET_PROBE: [(&str, &str); 2] = [("symbol", "BTCUSDT"), ("orderId", "0")];
 
-/// What honeymaker's #with_rescue hands Exchanges::Bitget for a key check's answer: the parsed 2xx body (`Ok(None)` for an
+/// What 2.x's #with_rescue hands Exchanges::Bitget for a key check's answer: the parsed 2xx body (`Ok(None)` for an
 /// empty one, which Faraday's JSON middleware reads as nil), or the failure's text (the body, else Faraday's message).
 fn bitget_result(answer: &Result<HttpResponse, TransportError>, method: &str, url: &str) -> Result<Option<Value>, String> {
     let response = answer.as_ref().map_err(transport)?;
@@ -600,7 +600,7 @@ pub async fn mexc_check_identified<T: Transport>(transport: &T, venue: &crate::v
     (answer, verdict, probe)
 }
 
-/// What honeymaker's #post_info (#with_rescue) hands Exchanges::Hyperliquid for a key check's answer: the parsed 2xx body
+/// What 2.x's #post_info (#with_rescue) hands Exchanges::Hyperliquid for a key check's answer: the parsed 2xx body
 /// (`Ok(None)` for an empty one, which Faraday's JSON middleware reads as nil), or the failure's text (the body, else
 /// Faraday's message).
 fn hyperliquid_result(answer: &Result<HttpResponse, TransportError>, url: &str) -> Result<Option<Value>, String> {

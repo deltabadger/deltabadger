@@ -17,14 +17,14 @@ pub(crate) enum Encode { Base64, Hex }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Passphrase { Hmac, Plain, None }
 
-/// Honeymaker's Binance-shaped clients (#get_signed, #post_signed, #delete_signed): the call's params (nils compacted) and
+/// 2.x's Binance-shaped clients (#get_signed, #post_signed, #delete_signed): the call's params (nils compacted) and
 /// `timestamp`, a hex HMAC-SHA256 over `build_query` of exactly those added as `signature`, every pair in the query on every
 /// method (a POST has no body); the key in `key_header`; the timestamp Client#timestamp_ms, `(Time.now.utc.to_f * 1_000).to_i`,
 /// as `stamp` reads the clock.
 pub(crate) struct QueryHmacHex { pub key_header: &'static str, pub stamp: fn(chrono::DateTime<chrono::Utc>) -> i64 }
-/// Honeymaker::Clients::Binance (and ::BinanceUs), its timestamp as binance.rs has always computed it.
+/// Clients::Binance (and ::BinanceUs), its timestamp as binance.rs has always computed it.
 pub(crate) const BINANCE_QUERY: QueryHmacHex = QueryHmacHex { key_header: "X-MBX-APIKEY", stamp: super::binance::timestamp_ms };
-/// Honeymaker::Clients::Mexc, its timestamp as 2.x's Float makes it (`bitvavo::v2_ms`: 02:00:00.250 is ...249), so a
+/// Clients::Mexc, its timestamp as 2.x's Float makes it (`bitvavo::v2_ms`: 02:00:00.250 is ...249), so a
 /// request is the one 2.x sends at the same moment.
 pub(crate) const MEXC_QUERY: QueryHmacHex = QueryHmacHex { key_header: "X-MEXC-APIKEY", stamp: super::bitvavo::v2_ms };
 
@@ -50,7 +50,7 @@ pub(crate) struct Prehash {
     pub input: PrehashInput,
     pub encode: Encode,
     pub passphrase: Passphrase,
-    /// Whether a DELETE signs its `?query` (Honeymaker::Clients::Bitvavo#delete_signed) or the path alone (::Kucoin's).
+    /// Whether a DELETE signs its `?query` (Clients::Bitvavo#delete_signed) or the path alone (::Kucoin's).
     pub delete_query: bool,
     /// The key, signature, timestamp and passphrase headers.
     pub names: [&'static str; 4],
@@ -59,22 +59,22 @@ pub(crate) struct Prehash {
     pub iso_time: bool,
 }
 
-/// Honeymaker::Clients::Kucoin#signed_headers: base64, the passphrase HMAC'd, KC-API-KEY-VERSION 2; a DELETE signs the path.
+/// Clients::Kucoin#signed_headers: base64, the passphrase HMAC'd, KC-API-KEY-VERSION 2; a DELETE signs the path.
 pub(crate) const KUCOIN: Prehash = Prehash { input: PrehashInput::MethodPath, encode: Encode::Base64, passphrase: Passphrase::Hmac, delete_query: false,
     names: ["KC-API-KEY", "KC-API-SIGN", "KC-API-TIMESTAMP", "KC-API-PASSPHRASE"], extra: &[("KC-API-KEY-VERSION", "2")], iso_time: false };
 /// D-KUCOIN-HF-ORDERS: KuCoin's HF routes sign a DELETE's `?query` too, as KuCoin's authentication requires.
 pub(crate) const KUCOIN_HF: Prehash = Prehash { delete_query: true, ..KUCOIN };
-/// Honeymaker::Clients::Bitvavo#signed_headers: hex, no passphrase, BITVAVO-ACCESS-WINDOW 10000; a DELETE signs `?query`.
+/// Clients::Bitvavo#signed_headers: hex, no passphrase, BITVAVO-ACCESS-WINDOW 10000; a DELETE signs `?query`.
 pub(crate) const BITVAVO: Prehash = Prehash { input: PrehashInput::MethodPath, encode: Encode::Hex, passphrase: Passphrase::None, delete_query: true,
     names: ["BITVAVO-ACCESS-KEY", "BITVAVO-ACCESS-SIGNATURE", "BITVAVO-ACCESS-TIMESTAMP", ""], extra: &[("BITVAVO-ACCESS-WINDOW", "10000")], iso_time: false };
-/// Honeymaker::Clients::Bitget#signed_headers: base64, the passphrase as it is, `locale: en-US`; it signs no DELETE.
+/// Clients::Bitget#signed_headers: base64, the passphrase as it is, `locale: en-US`; it signs no DELETE.
 pub(crate) const BITGET: Prehash = Prehash { input: PrehashInput::MethodPath, encode: Encode::Base64, passphrase: Passphrase::Plain, delete_query: false,
     names: ["ACCESS-KEY", "ACCESS-SIGN", "ACCESS-TIMESTAMP", "ACCESS-PASSPHRASE"], extra: &[("locale", "en-US")], iso_time: false };
 /// OKX v5: base64 over ISO timestamp + METHOD + path(?query) + body, the passphrase as it is.
 pub(crate) const OKX: Prehash = Prehash { input: PrehashInput::MethodPath, encode: Encode::Base64, passphrase: Passphrase::Plain, delete_query: false,
     names: ["OK-ACCESS-KEY", "OK-ACCESS-SIGN", "OK-ACCESS-TIMESTAMP", "OK-ACCESS-PASSPHRASE"], extra: &[], iso_time: true };
 
-/// Honeymaker Bybit V5: timestamp + key + receive window + exact query or JSON body.
+/// Bybit V5: timestamp + key + receive window + exact query or JSON body.
 pub(crate) const BYBIT: Prehash = Prehash { input: PrehashInput::BybitV5, encode: Encode::Hex, passphrase: Passphrase::None, delete_query: false,
     names: ["X-BAPI-API-KEY", "X-BAPI-SIGN", "X-BAPI-TIMESTAMP", ""], extra: &[("X-BAPI-RECV-WINDOW", "5000")], iso_time: false };
 
@@ -86,7 +86,7 @@ pub(crate) fn hmac(secret: &str, message: &str, encode: Encode) -> String {
     match encode { Encode::Base64 => base64::engine::general_purpose::STANDARD.encode(bytes), Encode::Hex => hex::encode(bytes) }
 }
 
-/// The JSON headers every honeymaker client sends (#unauthenticated_headers): a public read's whole set.
+/// The JSON headers every 2.x client sends (#unauthenticated_headers): a public read's whole set.
 pub(crate) fn json_headers() -> Vec<(String, String)> {
     vec![("Accept".to_string(), "application/json".to_string()), ("Content-Type".to_string(), "application/json".to_string())]
 }
@@ -127,22 +127,22 @@ pub(crate) fn prehash(scheme: &Prehash, r: &HttpRequest, query: &str, key: &str,
 pub(crate) enum Wire {
     /// Clients::Alpaca: key and secret headers, a JSON body.
     Alpaca,
-    /// Honeymaker::Clients::Binance#headers: the key in X-MBX-APIKEY; the secret only signs (`venue::binance`) and is never sent.
+    /// Clients::Binance#headers: the key in X-MBX-APIKEY; the secret only signs (`venue::binance`) and is never sent.
     Binance,
-    /// Honeymaker::Clients::Kraken (venue::kraken): a private call is a nonce-first form body signed at send time.
+    /// Clients::Kraken (venue::kraken): a private call is a nonce-first form body signed at send time.
     Kraken,
-    /// Honeymaker::Clients::Kucoin (venue::kucoin): KC-API-* headers signed at send time over the exact query and body sent.
+    /// Clients::Kucoin (venue::kucoin): KC-API-* headers signed at send time over the exact query and body sent.
     Kucoin,
-    /// Honeymaker::Clients::Bitvavo (venue::bitvavo): BITVAVO-ACCESS-* headers, `Prehash` as KuCoin's, hex.
+    /// Clients::Bitvavo (venue::bitvavo): BITVAVO-ACCESS-* headers, `Prehash` as KuCoin's, hex.
     Bitvavo,
-    /// Honeymaker::Clients::Bitget (venue::bitget): ACCESS-* headers, `Prehash` base64 with the passphrase as it is.
+    /// Clients::Bitget (venue::bitget): ACCESS-* headers, `Prehash` base64 with the passphrase as it is.
     Bitget,
-    /// Honeymaker::Clients::Gemini (venue::gemini, signers::gemini): a private call is an empty-body POST whose params (the
+    /// Clients::Gemini (venue::gemini, signers::gemini): a private call is an empty-body POST whose params (the
     /// request's JSON body) travel in X-GEMINI-PAYLOAD with a nonce minted at send time; a public read is a plain GET.
     Gemini,
-    /// Honeymaker::Clients::Mexc#headers (venue::mexc): Binance's wire with the key in X-MEXC-APIKEY.
+    /// Clients::Mexc#headers (venue::mexc): Binance's wire with the key in X-MEXC-APIKEY.
     Mexc,
-    /// Honeymaker::Clients::Hyperliquid (venue::hyperliquid, signers::hyperliquid): JSON POSTs; an /exchange body's `action`
+    /// Clients::Hyperliquid (venue::hyperliquid, signers::hyperliquid): JSON POSTs; an /exchange body's `action`
     /// is signed at send time with a nonce from the process-wide source and posted as `{action, nonce, signature}`.
     Hyperliquid,
     /// Bybit V5: hex HMAC over timestamp + key + receive window + query/body.
@@ -214,7 +214,7 @@ pub(crate) fn request(wire: Wire, client: &reqwest::Client, r: &HttpRequest, key
             if let Some(not_after) = r.not_after { b = b.header("expTime", not_after.timestamp_millis().to_string()); }
             if let Some(body) = &r.body { b = b.body(body.to_string()); }
         }
-        // Honeymaker::Clients::Bitrue#exchange_information uses get_public, whose headers are empty.
+        // Clients::Bitrue#exchange_information uses get_public, whose headers are empty.
         Wire::Bitrue if !r.query.iter().any(|(k, _)| *k == "signature") => {}
         Wire::Bingx => {
             if r.query.iter().any(|(k, _)| *k == "signature") {
@@ -224,9 +224,9 @@ pub(crate) fn request(wire: Wire, client: &reqwest::Client, r: &HttpRequest, key
         }
         Wire::Alpaca | Wire::Binance | Wire::Mexc | Wire::Bitrue => {
             b = match wire {
-                // Honeymaker::Clients::Binance#headers: the key only when the client has a key and a secret (`authenticated?`);
+                // Clients::Binance#headers: the key only when the client has a key and a secret (`authenticated?`);
                 // the figures' public reads have neither.
-                // Honeymaker::Clients::Mexc#headers likewise.
+                // Clients::Mexc#headers likewise.
                 Wire::Binance | Wire::Mexc if keys.key.is_empty() || keys.secret.is_empty() => b,
                 Wire::Binance => b.header(BINANCE_QUERY.key_header, keys.key),
                 Wire::Mexc => b.header(MEXC_QUERY.key_header, keys.key),
@@ -260,7 +260,7 @@ pub(crate) fn request(wire: Wire, client: &reqwest::Client, r: &HttpRequest, key
             b = b.header("Accept", "application/json").header("Content-Type", "application/json");
             let signer = super::signers::hyperliquid::signing_key(keys.secret);
             let body = match (&r.body, signer) {
-                // The nonce is minted here, at send time (Honeymaker::Clients::Hyperliquid.next_nonce), and signed with the action.
+                // The nonce is minted here, at send time (Clients::Hyperliquid.next_nonce), and signed with the action.
                 (Some(body), Some(key)) if r.path == super::hyperliquid::EXCHANGE => {
                     let nonce = super::signers::hyperliquid::NONCE.next_at(super::binance::timestamp_ms(clock.now()).max(0) as u64);
                     super::signers::hyperliquid::signed_body(&key, &body["action"], nonce)
@@ -339,7 +339,7 @@ mod tests {
         let client = reqwest::Client::new();
         let mut r = HttpRequest { method: "GET", base: super::super::bitrue::URL.into(), path: "/api/v1/exchangeInfo".into(), query: vec![], body: None, not_after: None };
         let build = |r: &HttpRequest| request(Wire::Bitrue, &client, r, Keys { key: "key", secret: "secret", passphrase: "", ibkr: None }, &clock).build().unwrap();
-        assert!(build(&r).headers().is_empty(), "honeymaker's public get sends no headers");
+        assert!(build(&r).headers().is_empty(), "2.x's public get sends no headers");
         r.path = "/api/v1/account".into();
         r.query = BITRUE_QUERY.sign("secret", vec![], crate::engine::Clock::now(&clock));
         let signed = build(&r);

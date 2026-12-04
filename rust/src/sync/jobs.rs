@@ -48,17 +48,17 @@ pub trait Connect {
     }
     /// How far apart a Binance ledger read's calls go; a test against a local server waits for nothing.
     fn binance_pacing(&self) -> crate::sync::binance_ledger::Pacing { crate::sync::binance_ledger::Pacing::LIVE }
-    /// How a KuCoin key's syncs reach KuCoin (Honeymaker.client('kucoin', passphrase:, proxy: ExchangeProxy.for('kucoin'))).
+    /// How a KuCoin key's syncs reach KuCoin (2.x's client through ExchangeProxy.for('kucoin')).
     /// By default nothing is sent.
     fn kucoin_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
         ReqwestTransport::refused("KuCoin is not connected here")
     }
-    /// How a Bitvavo key's syncs reach Bitvavo (Honeymaker.client('bitvavo', proxy: ExchangeProxy.for('bitvavo'))). By default
+    /// How a Bitvavo key's syncs reach Bitvavo (2.x's client through ExchangeProxy.for('bitvavo')). By default
     /// nothing is sent.
     fn bitvavo_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
         ReqwestTransport::refused("Bitvavo is not connected here")
     }
-    /// How a MEXC key's syncs reach MEXC (Honeymaker.client('mexc', proxy: ExchangeProxy.for('mexc'))). By default nothing is
+    /// How a MEXC key's syncs reach MEXC (2.x's client through ExchangeProxy.for('mexc')). By default nothing is
     /// sent.
     fn mexc_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
         ReqwestTransport::refused("MEXC is not connected here")
@@ -68,17 +68,17 @@ pub trait Connect {
     }
     /// How far apart a Bitvavo ledger read's calls go (Exchanges::Bitvavo::LEDGER_READ_PAUSE); a test waits for nothing.
     fn bitvavo_pause(&self) -> Duration { crate::sync::bitvavo_ledger::READ_PAUSE }
-    /// How a Gemini key's syncs reach Gemini (Honeymaker.client('gemini', proxy: ExchangeProxy.for('gemini'))). By default
+    /// How a Gemini key's syncs reach Gemini (2.x's client through ExchangeProxy.for('gemini')). By default
     /// nothing is sent.
     fn gemini_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
         ReqwestTransport::refused("Gemini is not connected here")
     }
-    /// How a Bitget key's syncs reach Bitget (Honeymaker.client('bitget', passphrase:, proxy: ExchangeProxy.for('bitget'))).
+    /// How a Bitget key's syncs reach Bitget (2.x's client through ExchangeProxy.for('bitget')).
     /// By default nothing is sent.
     fn bitget_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
         ReqwestTransport::refused("Bitget is not connected here")
     }
-    /// How a Hyperliquid key's syncs reach Hyperliquid (Honeymaker.client('hyperliquid', proxy: ExchangeProxy.for('hyperliquid'))).
+    /// How a Hyperliquid key's syncs reach Hyperliquid (2.x's client through ExchangeProxy.for('hyperliquid')).
     /// By default nothing is sent.
     fn hyperliquid_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
         ReqwestTransport::refused("Hyperliquid is not connected here")
@@ -96,7 +96,7 @@ pub trait Connect {
     fn okx_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
         ReqwestTransport::refused("OKX is not connected here")
     }
-    /// How a Kraken key's syncs reach Kraken (Honeymaker.client('kraken', proxy: ExchangeProxy.for('kraken'))). By default
+    /// How a Kraken key's syncs reach Kraken (2.x's client through ExchangeProxy.for('kraken')). By default
     /// nothing is sent.
     fn kraken_transport(&self, _credentials: &Credentials, _proxy: Option<&str>) -> ReqwestTransport {
         ReqwestTransport::refused("Kraken is not connected here")

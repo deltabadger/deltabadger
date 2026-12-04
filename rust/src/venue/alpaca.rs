@@ -694,7 +694,7 @@ impl VenueFactory for LiveFactory {
         let Some(row) = super::registry::row(exchange_type).filter(|r| r.trades) else { return unconnected() };
         if row.exchange_type == crate::sync::ALPACA { return LiveVenue::Alpaca(self.alpaca(credentials, sensitive)); }
         let identity = credentials.clone();
-        // Honeymaker.client(<name_id>, proxy: ExchangeProxy.for(<name_id>)), read at each build, and where the adapter reads
+        // ExchangeProxy.for(<name_id>), read at each build, and where the adapter reads
         // them the exchange's tickers (#parse_order_data, #parse_trade_data, #asset_from_symbol).
         let pairs = |c: &Connection| -> Result<super::binance::Pairs, String> {
             if !row.needs_pairs { return Ok(super::binance::Pairs::default()); }

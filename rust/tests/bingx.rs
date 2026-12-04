@@ -1,4 +1,4 @@
-//! The BINGX trading adapter (venue::bingx, plan VB slice A7) over recorded bodies: its signer against honeymaker's own requests
+//! The BINGX trading adapter (venue::bingx, plan VB slice A7) over recorded bodies: its signer against 2.x's own requests
 //! (the `QueryHmacHex` scheme Binance shares, tests/binance_trade.rs pinning Binance's), its rules against
 //! Exchanges::Bingx::ERRORS, #parse_order_data (`parse_binance_shaped`) and the sizing wire recorded from 2.x, and its
 //! reads, placement, per-order polls, the recovery by client order id (it can only FIND an order) and cancel. 2.x-free.
@@ -111,10 +111,10 @@ fn raw_order(id: &str, status: &str, kind: &str, executed: &str, cumulative: &st
             "type": kind, "side": "BUY", "origQuoteOrderQty": if kind == "LIMIT" { Value::Null } else { json!("60") } })
 }
 
-/// Honeymaker::Clients::BingX's signed requests, byte for byte under a frozen #timestamp_ms: GETs and POSTs with
+/// Clients::BingX's signed requests, byte for byte under a frozen #timestamp_ms: GETs and POSTs with
 /// every param in the query (an escaped one included), X-BX-APIKEY on every request of a keyed client, a public read.
 #[test]
-fn every_recorded_honeymaker_request_is_reproduced() {
+fn every_recorded_request_is_reproduced() {
     let cases = fixture()["signing"].as_array().unwrap().clone();
     assert_eq!(cases.len(), 24);
     for c in cases {
@@ -158,7 +158,7 @@ fn every_recorded_honeymaker_request_is_reproduced() {
         );
         assert!(
             r.body.is_none() && c["body"].as_str().is_none_or(str::is_empty),
-            "honeymaker sends every param in the query, a POST too: {c}"
+            "2.x sends every param in the query, a POST too: {c}"
         );
         // Faraday's header names are case-insensitive (it keeps "X-bingx-apikey").
         let h: std::collections::BTreeMap<String, Value> = c["headers"]

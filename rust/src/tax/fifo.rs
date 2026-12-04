@@ -1801,6 +1801,7 @@ mod tests {
             f.calculate(&rows).unwrap();
             seen.push((taxable, grouped, f.disposals.iter().map(|x| (x.source, x.cost_basis.to_s_f(), x.gain_loss.to_s_f())).collect::<Vec<_>>()));
         }
+        // The engine alone (a report drops a rename before any engine: tax_parity `a_ticker_rename_is_no_swap_in_any_report`).
         // Recorded 2026-12-04, unquoted legs: with swaps taxable (grouped or not) the swap-out disposes the bought lot (its
         // whole basis, a loss) and the swap-in is a new lot at the day's value. Swaps not taxable: grouped, the basis carries
         // to the sale; ungrouped, nothing is disposed at the swap, but the bought basis does not reach the sale either.

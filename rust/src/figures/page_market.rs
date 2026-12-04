@@ -177,17 +177,17 @@ fn bar_price(bar: &Value) -> Fetch<Dec> {
 }
 /// A response's body; decoding it is CPU work (`decode`). A transport failure (not sent, or maybe sent) is raised, for a
 /// retry, where 2.x raises it: Alpaca's market data (Client.network_failure) and IBKR's. Every other venue reads through
-/// a honeymaker client, whose `with_rescue` returns any Faraday error as a Failure: settled, as an error answer is.
+/// a 2.x client, whose `with_rescue` returns any Faraday error as a Failure: settled, as an error answer is.
 async fn send(wire: &impl Transport, request: &HttpRequest) -> Fetch<String> {
     match wire.send_limited(request, MAX_BYTES).await {
         Ok(reply) if (200..300).contains(&reply.status) => Ok(reply.body),
         Ok(_) | Err(TransportError::Permanent(_)) => Err(Failure::Failed(UNAVAILABLE.into())),
-        Err(_) if honeymaker(request) => Err(Failure::Failed(UNAVAILABLE.into())),
+        Err(_) if rescues_transport(request) => Err(Failure::Failed(UNAVAILABLE.into())),
         Err(_) => Err(Failure::Raised(UNAVAILABLE.into())),
     }
 }
-/// Whether a request goes to a venue the figures read through its honeymaker client (any but Alpaca's and IBKR's).
-fn honeymaker(request: &HttpRequest) -> bool {
+/// Whether a request goes to a venue the figures read through its 2.x client (any but Alpaca's and IBKR's).
+fn rescues_transport(request: &HttpRequest) -> bool {
     crate::venue::registry::ROWS.iter().any(|row| row.base == request.base && row.figures.is_some_and(|f| !matches!(f, Figures::Alpaca | Figures::Ibkr)))
 }
 fn decode(body: &str) -> Fetch<Value> { crate::venue::http::decode_json(body).map_err(|_| Failure::Failed(UNAVAILABLE.into())) }
@@ -2161,10 +2161,10 @@ mod r4_cache_tests {
         assert!(is_series(&HttpRequest { body: None, ..mids.clone() }) && !is_series(&mids));
     }
 
-    /// A transport failure is a retry (raised) only where 2.x raises it, Alpaca's market data; a honeymaker venue's is its
+    /// A transport failure is a retry (raised) only where 2.x raises it, Alpaca's market data; any other venue's is its
     /// Failure (settled).
     #[tokio::test]
-    async fn a_honeymaker_venue_s_transport_failure_is_settled(){
+    async fn any_venue_but_alpaca_s_transport_failure_is_settled(){
         struct Refused;
         impl Transport for Refused {
             async fn send(&self, _: &HttpRequest) -> Result<HttpResponse, TransportError> { Err(TransportError::NotSent("refused".into())) }

@@ -17,6 +17,11 @@ en:
                 all_held_on: "You've added every index available on %{exchange}."
                 none: "No index is available."
                 none_on: "No index is available on %{exchange}."
+            join:
+                no_index: "No index can be added to this selection. Remove something from it to see more."
+                no_index_on: "No index on %{exchange} can be added to this selection. Remove something from it to see more."
+                no_asset: "No asset can be added to this selection. Remove something from it to see more."
+                no_asset_on: "No asset on %{exchange} can be added to this selection. Remove something from it to see more."
             stocks_ask_admin: "Ask your admin to activate stock trading."
             stocks_activate_cta: "Activate stock trading in Settings"
             add_more_assets: "Add more assets"

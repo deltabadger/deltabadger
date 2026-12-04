@@ -343,7 +343,7 @@ pub(crate) async fn holdings<V: crate::venue::Venue>(c: &rusqlite::Connection, v
             // `rescue ArgumentError; next`: a price that is no number is left out, not read as zero.
             Ok(raw) => Ok(raw.into_iter().map(|(code, v)| (code, crate::figures::dec::Dec::venue_number(&v)))
                 .filter(|(_, p)| !matches!(p, Err(crate::figures::num::NumError::NotANumber))).collect()),
-            // A transport failure raises out of Clients::Alpaca (`transport_raises`); honeymaker returns it as a Failure, which
+            // A transport failure raises out of Clients::Alpaca (`transport_raises`); 2.x returns it as a Failure, which
             // leaves the figures stale (index::priced and the tick's price reads apply the same rule).
             Err(VenueError::Transient(m)) if venue.rules().transport_raises => return Ok(Err(ValueFail::Transient(m))),
             Err(VenueError::Transient(m)) => Err(Failure::Failed(m)),

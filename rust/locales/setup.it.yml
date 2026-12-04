@@ -17,6 +17,11 @@ it:
                 all_held_on: "Hai aggiunto tutti gli indici disponibili su %{exchange}."
                 none: "Nessun indice disponibile."
                 none_on: "Nessun indice disponibile su %{exchange}."
+            join:
+                no_index: "Non è possibile aggiungere alcun indice a questa selezione. Rimuovi qualcosa per vederne altri."
+                no_index_on: "Non è possibile aggiungere alcun indice di %{exchange} a questa selezione. Rimuovi qualcosa per vederne altri."
+                no_asset: "Non è possibile aggiungere alcun asset a questa selezione. Rimuovi qualcosa per vederne altri."
+                no_asset_on: "Non è possibile aggiungere alcun asset di %{exchange} a questa selezione. Rimuovi qualcosa per vederne altri."
             stocks_ask_admin: "Chiedi al tuo amministratore di attivare il trading di azioni."
             stocks_activate_cta: "Attiva il trading di azioni nelle impostazioni"
             add_more_assets: "Aggiungi altre attività"

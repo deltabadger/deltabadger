@@ -203,7 +203,7 @@ impl<'a, T: Transport> Walk<'a, T> {
         walk
     }
 
-    /// One signed GET (the gem's recvWindow), stamped now, its body read as honeymaker returns it: the failure's text
+    /// One signed GET (the gem's recvWindow), stamped now, its body read as 2.x returns it: the failure's text
     /// (`Err(Ok)`), or the parsed answer.
     async fn get(&self, path: &str, mut params: Vec<(&'static str, String)>, what: &str) -> Result<Node, Result<String, Fail>> {
         params.push(("recvWindow", RECV_WINDOW.to_string()));

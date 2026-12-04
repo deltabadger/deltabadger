@@ -11,7 +11,7 @@
 {%- if tile.has_coins %}
         <span class="ticker-group ticker-group--many">
 {%- for pill in tile.pills %}<span class="ticker ticker--small" style="background-color: {{ pill.color }}" data-ticker-symbol="{{ pill.symbol }}" data-ticker-asset-id="{{ pill.id }}">{{ pill.symbol }}</span>{% endfor %}
-{%- if tile.more > 0 %}<span class="ticker ticker--small ticker--more">+{{ tile.more }}</span>{% endif %}
+{%- if tile.more > 0 %}<span class="ticker ticker--small ticker--more">…</span>{% endif %}
         </span>
 {%- endif %}
       </span>

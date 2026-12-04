@@ -1,4 +1,4 @@
-//! Honeymaker::Clients::Binance (and ::BinanceUs) for the tracker's reads (signed GETs), and Exchanges::Binance for the
+//! Clients::Binance (and ::BinanceUs) for the tracker's reads (signed GETs), and Exchanges::Binance for the
 //! engine's spot buys, one leg per basket member (spec E2): prices, balance, placement, polls and the fill rebuild. 2.x is the oracle; each
 //! method names the 2.x method it ports. Binance.US is this adapter configured (Exchanges::BinanceUs < Exchanges::Binance): its host
 //! (`US_URL`) and its rules row (`venue_rules::BINANCE_US`, which also names it in messages); nothing else differs.
@@ -16,7 +16,7 @@ pub const BINANCE: &str = "Exchanges::Binance";
 pub const BINANCE_US: &str = "Exchanges::BinanceUs";
 /// Exchanges::Binance::READ_RECV_WINDOW: signed reads use Binance's maximum.
 pub const READ_RECV_WINDOW: &str = "60000";
-/// Honeymaker::Clients::Binance#new_order's default recvWindow, which Exchanges::Binance keeps for a placement: a stale order
+/// Clients::Binance#new_order's default recvWindow, which Exchanges::Binance keeps for a placement: a stale order
 /// is rejected (-1021), never executed late.
 pub const PLACE_RECV_WINDOW: &str = "5000";
 pub const UNREADABLE: &str = "Binance: unreadable response";
@@ -126,7 +126,7 @@ impl<T: Transport> BinanceVenue<T> {
     /// The exchange's tickers (`Pairs::load`), which the trading methods read.
     pub fn with_pairs(mut self, pairs: Pairs) -> Self { self.pairs = pairs; self }
 
-    /// One signed request as honeymaker builds it, on GET, POST and DELETE alike: the call's params (nils compacted) and
+    /// One signed request as 2.x builds it, on GET, POST and DELETE alike: the call's params (nils compacted) and
     /// `timestamp`, signed over `build_query` of exactly those, and the signature added; Faraday then sends every pair in the
     /// query, sorted by key (a POST has no body).
     pub fn signed(&self, method: &'static str, path: &str, params: Vec<(&'static str, String)>, now: DateTime<Utc>) -> HttpRequest {
@@ -140,7 +140,7 @@ impl<T: Transport> BinanceVenue<T> {
 
     /// One signed GET (`signed`). `Ok`: the body of a 2xx answer of at most `limit` bytes, unparsed. `Err`: #with_rescue's
     /// text for the failure: the answer's body when it has one, else Faraday's own message (a transport failure included:
-    /// honeymaker returns it, it never raises).
+    /// 2.x returns it, it never raises).
     pub async fn signed_get(&self, path: &str, params: Vec<(&'static str, String)>, now: DateTime<Utc>, limit: usize) -> Result<String, String> {
         self.get(self.signed("GET", path, params, now), limit).await
     }
@@ -155,7 +155,7 @@ impl<T: Transport> BinanceVenue<T> {
         }
     }
 
-    /// An unsigned GET (honeymaker's #exchange_information): the params sorted, no key, no signature.
+    /// An unsigned GET (2.x's #exchange_information): the params sorted, no key, no signature.
     pub async fn public_get(&self, path: &str, params: Vec<(&'static str, String)>, limit: usize) -> Result<String, String> { self.get(self.request("GET", path, params), limit).await }
 
     async fn get(&self, request: HttpRequest, limit: usize) -> Result<String, String> {
@@ -215,7 +215,7 @@ impl<T: Transport> BinanceVenue<T> {
         self.signed(method, path, params, self.transport.now())
     }
 
-    /// One call as honeymaker's #with_rescue and Exchanges::Binance read it (Exchange#ambiguous_placement_error? for a
+    /// One call as 2.x's #with_rescue and Exchanges::Binance read it (Exchange#ambiguous_placement_error? for a
     /// placement). A transport failure that sent nothing is Transient; one that may have sent is Transient on a read and
     /// Ambiguous on a placement. A non-2xx answer is Faraday's raise_error, reported as #parse_error_message reads it (the
     /// body's `msg`, else the body, else Faraday's message); on a placement only a 4xx, or a -1021 rejection
@@ -225,7 +225,7 @@ impl<T: Transport> BinanceVenue<T> {
         http::decode_json(&self.answer(r, placement).await?).map_err(|_| unreadable())
     }
 
-    /// `call` for the bulk price and candle reads: a 2xx body that is not JSON is honeymaker's Failure (its text), as
+    /// `call` for the bulk price and candle reads: a 2xx body that is not JSON is 2.x's Failure (its text), as
     /// Exchanges::Binance#get_tickers_prices and #get_candles return it, never a raise.
     async fn call_prices(&self, r: &HttpRequest) -> Result<serde_json::Value, super::VenueError> {
         let text = self.answer(r, false).await?;
@@ -235,7 +235,7 @@ impl<T: Transport> BinanceVenue<T> {
         }
     }
 
-    /// One send as honeymaker's #with_rescue reads it: the 2xx body's text, or the failure.
+    /// One send: the 2xx body's text, or the failure.
     async fn answer(&self, r: &HttpRequest, placement: bool) -> Result<String, super::VenueError> {
         use super::VenueError;
         let resp = self.transport.send(r).await.map_err(|e| http::transport_failure(e, placement, |m| self.transport.redact_diagnostic(&m)))?;
@@ -658,7 +658,7 @@ impl<T: Transport> super::Venue for BinanceVenue<T> {
     /// whole seconds in milliseconds. Each row's time is read in whole seconds (`Time.at(ms / 1000)`); every row is kept,
     /// the forming one too, nothing built. A page whose last row opened at or before `timeframe.ago` (in whole seconds,
     /// times 1000, at that page) asks again from a second after that row; an empty page, or a later last row, ends the
-    /// walk. Any failed page fails the read (#parse_error_message's `msg`, else honeymaker's text; a 2xx that is not JSON
+    /// walk. Any failed page fails the read (#parse_error_message's `msg`, else 2.x's text; a 2xx that is not JSON
     /// is that text too). D-COND-CANDLE-CAP: past MAX_CANDLE_PAGES pages it is a settled failure.
     async fn candles(&self, ticker: &Ticker, start_at: DateTime<Utc>, timeframe: Timeframe) -> Result<Vec<Candle>, super::VenueError> {
         let mut start = start_at.timestamp();
@@ -983,7 +983,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signs_as_honeymaker_does() {
+    fn signs_binance_s_documented_example() {
         // Binance's own documented example (SIGNED endpoint security, HMAC): this secret over this query.
         let secret = "NhqPtmdSJYdKjVHjA7PZj4Mge3R5YNiP1e3UZjInClVN65XAbvqqM6A7H5fATj0j";
         let query = "symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1&recvWindow=5000&timestamp=1499827319559";

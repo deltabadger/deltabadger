@@ -201,7 +201,7 @@ impl ReqwestTransport {
     pub fn with_clock(mut self, clock: std::sync::Arc<dyn crate::engine::Clock + Send + Sync>) -> Self { self.clock = clock; self }
     /// `key`/`secret` as Clients::Alpaca sends them (`@api_key.to_s`: a missing key is an empty header).
     pub fn new(client: reqwest::Client, key: String, secret: String) -> Self { Self { client, sensitive:vec![key.clone(),secret.clone()],key, secret, passphrase: String::new(), refused: None, clock: std::sync::Arc::new(crate::engine::SystemClock), wire: Wire::Alpaca, ibkr: None } }
-    /// Honeymaker::Clients::Binance's wire.
+    /// Clients::Binance's wire.
     /// The request exactly as this transport would sign and send it, unsent. For the live withdrawal recorder's
     /// --drop-reply, which sends it itself and discards the reply; production sends go through `send`.
     pub fn signed_request(&self, r: &HttpRequest) -> reqwest::RequestBuilder {
@@ -209,14 +209,14 @@ impl ReqwestTransport {
         super::sign::request(self.wire, &self.client, r, keys, &*self.clock)
     }
     pub fn binance(client: reqwest::Client, key: String, secret: String) -> Self { Self { wire: Wire::Binance, ..Self::new(client, key, secret) } }
-    /// Honeymaker::Clients::Kucoin's wire: the passphrase is HMAC'd with the secret, and neither is ever sent as it is.
+    /// Clients::Kucoin's wire: the passphrase is HMAC'd with the secret, and neither is ever sent as it is.
     pub fn kucoin(client: reqwest::Client, key: String, secret: String, passphrase: String) -> Self {
         let mut t = Self { wire: Wire::Kucoin, ..Self::new(client, key, secret) };
         if !passphrase.is_empty() { t.sensitive.push(passphrase.clone()); }
         t.passphrase = passphrase;
         t
     }
-    /// Honeymaker::Clients::Bitvavo's wire: the secret only signs and is never sent.
+    /// Clients::Bitvavo's wire: the secret only signs and is never sent.
     pub fn bitvavo(client: reqwest::Client, key: String, secret: String) -> Self { Self { wire: Wire::Bitvavo, ..Self::new(client, key, secret) } }
     /// Bybit V5 signs the exact outgoing query or JSON bytes at send time.
     pub fn bybit(client: reqwest::Client, key: String, secret: String) -> Self { Self { wire: Wire::Bybit, ..Self::new(client, key, secret) } }
@@ -235,14 +235,14 @@ impl ReqwestTransport {
         t.passphrase = passphrase;
         t
     }
-    /// Honeymaker::Clients::Gemini's wire: the secret only signs the payload and is never sent.
+    /// Clients::Gemini's wire: the secret only signs the payload and is never sent.
     pub fn gemini(client: reqwest::Client, key: String, secret: String) -> Self { Self { wire: Wire::Gemini, ..Self::new(client, key, secret) } }
-    /// Honeymaker::Clients::Mexc's wire: the key in X-MEXC-APIKEY; the secret only signs (`sign::MEXC_QUERY`).
+    /// Clients::Mexc's wire: the key in X-MEXC-APIKEY; the secret only signs (`sign::MEXC_QUERY`).
     pub fn mexc(client: reqwest::Client, key: String, secret: String) -> Self { Self { wire: Wire::Mexc, ..Self::new(client, key, secret) } }
-    /// Honeymaker::Clients::Coinbase: normalize a pasted PEM before signing each request.
+    /// Clients::Coinbase: normalize a pasted PEM before signing each request.
     pub fn coinbase(client: reqwest::Client, key: String, secret: String) -> Self { Self { wire: Wire::Coinbase, ..Self::new(client, key, secret.replace("\\n", "\n")) } }
 
-    /// Honeymaker::Clients::Hyperliquid's wire: the agent secret only signs /exchange actions.
+    /// Clients::Hyperliquid's wire: the agent secret only signs /exchange actions.
     /// The key is a public wallet address that also appears in valid role and ledger answers.
     pub fn hyperliquid(client: reqwest::Client, key: String, secret: String) -> Self { Self { wire: Wire::Hyperliquid, sensitive: vec![secret.clone()], ..Self::new(client, key, secret) } }
     pub fn with_sensitive_values(mut self,values:Vec<String>)->Self{
@@ -257,7 +257,7 @@ impl ReqwestTransport {
         Self { wire: Wire::Ibkr, sensitive: login.sensitive(), ibkr: Some(login), ..t }
     }
     pub fn bitrue(client: reqwest::Client, key: String, secret: String) -> Self { Self { wire: Wire::Bitrue, ..Self::new(client, key, secret) } }
-    /// Speak Kraken's wire: Honeymaker::Clients::Kraken's headers, form bodies and signature.
+    /// Speak Kraken's wire: Clients::Kraken's headers, form bodies and signature.
     pub fn kraken(mut self)->Self{self.wire=Wire::Kraken;self}
     /// The stderr line for a failed or unreadable answer (the "http-log" sink of script/rust/settings_r2_sinks.json).
     /// The venue's label goes in BEFORE redaction, so the whole printed line is what gets scrubbed (a relabel after the scrub
@@ -339,8 +339,8 @@ impl ReqwestTransport {
     }
 }
 
-/// Honeymaker's #with_rescue over a transport failure, as Exchanges::Binance and Exchanges::Kucoin read it (plan VB §1.4:
-/// the one split their `call`s share; Kraken's and Alpaca's are their own). Honeymaker returns a transport failure as a
+/// 2.x's #with_rescue over a transport failure, as Exchanges::Binance and Exchanges::Kucoin read it (plan VB §1.4:
+/// the one split their `call`s share; Kraken's and Alpaca's are their own). 2.x returns a transport failure as a
 /// Failure, it never raises: on a placement that provably sent nothing it is a definitive refusal, a failed row as 2.x
 /// writes one (Exchange#ambiguous_placement_error?: pre-transmission); one that may have sent is Ambiguous on a placement
 /// and Transient on a read. `redact` scrubs the message of the transport's credentials.

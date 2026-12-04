@@ -1,4 +1,4 @@
-//! The BITRUE trading adapter (venue::bitrue, plan VB slice A6) over recorded bodies: its signer against honeymaker's own requests
+//! The BITRUE trading adapter (venue::bitrue, plan VB slice A6) over recorded bodies: its signer against 2.x's own requests
 //! (the `QueryHmacHex` scheme Binance shares, tests/binance_trade.rs pinning Binance's), its rules against
 //! Exchanges::Bitrue::ERRORS, #parse_order_data (`parse_binance_shaped`) and the sizing wire recorded from 2.x, and its
 //! reads, placement, per-order polls, the recovery by client order id (it can only FIND an order) and cancel. 2.x-free.
@@ -55,10 +55,10 @@ fn raw_order(id: &str, status: &str, kind: &str, executed: &str, cumulative: &st
 }
 fn gone() -> Value { fail(400, -2013, "Order does not exist.") }
 
-/// Honeymaker::Clients::Bitrue's signed requests, byte for byte under a frozen #timestamp_ms: GETs, POSTs and DELETEs with
+/// Clients::Bitrue's signed requests, byte for byte under a frozen #timestamp_ms: GETs, POSTs and DELETEs with
 /// every param in the query (an escaped one included), X-MBX-APIKEY on private requests, and an unkeyed public read.
 #[test]
-fn every_recorded_honeymaker_request_is_reproduced() {
+fn every_recorded_request_is_reproduced() {
     let cases = fixture()["signing"].as_array().unwrap().clone();
     assert_eq!(cases.len(), 24);
     for c in cases {
@@ -73,7 +73,7 @@ fn every_recorded_honeymaker_request_is_reproduced() {
                 else { v.signed(method, c["path"].as_str().unwrap(), params, DateTime::from_timestamp_micros(c["timestamp"].as_i64().unwrap() * 1000 + 500).unwrap()) };
         // The query as ReqwestTransport::bitrue sends it (`sign::request`): Faraday::Utils.build_query, the text signed.
         assert_eq!(deltabadger::venue::binance::build_query(&r.query), c["query"].as_str().unwrap_or(""), "{c}");
-        assert!(r.body.is_none() && c["body"].as_str().is_none_or(str::is_empty), "honeymaker sends every param in the query, a POST too: {c}");
+        assert!(r.body.is_none() && c["body"].as_str().is_none_or(str::is_empty), "2.x sends every param in the query, a POST too: {c}");
         // Faraday's header names are case-insensitive (it keeps "X-mbx-apikey").
         let h: std::collections::BTreeMap<String, Value> = c["headers"].as_object().unwrap().iter().map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
             .filter(|(k, _)| k != "content-length").collect(); // Faraday's adapter, and reqwest, count the empty body themselves

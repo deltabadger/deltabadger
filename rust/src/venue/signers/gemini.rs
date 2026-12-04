@@ -1,4 +1,4 @@
-//! Honeymaker::Clients::Gemini#post_signed: every private call is an empty-body POST whose parameters travel in
+//! Clients::Gemini#post_signed: every private call is an empty-body POST whose parameters travel in
 //! `X-GEMINI-PAYLOAD` = base64(JSON of the compacted params + `request` (the path) + `nonce` (ms, a string)), signed by
 //! `X-GEMINI-SIGNATURE` = hex HMAC-SHA384(secret, that base64 text).
 use base64::Engine;
@@ -32,7 +32,7 @@ pub fn payload(path: &str, params: &[(&str, Value)], nonce: u64) -> String {
     out
 }
 
-/// The headers of one signed POST (its body is empty), in honeymaker's order.
+/// The headers of one signed POST (its body is empty), in 2.x's order.
 pub fn headers(key: &str, secret: &str, path: &str, params: &[(&str, Value)], nonce: u64) -> Vec<(&'static str, String)> {
     let encoded = base64::engine::general_purpose::STANDARD.encode(payload(path, params, nonce));
     let mut mac = Hmac::<Sha384>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key length");

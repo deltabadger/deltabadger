@@ -26,7 +26,7 @@ pub struct MinimumLogic { pub market: AmountLogic, pub limit: AmountLogic }
 /// How an OrderPlan becomes the strings the venue receives.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WireFormat {
-    /// Honeymaker's Kraken client: BigDecimal#to_s('F'); a market buy may be `viqc` (volume in quote).
+    /// 2.x's Kraken client: BigDecimal#to_s('F'); a market buy may be `viqc` (volume in quote).
     Kraken,
     /// Exchanges::Alpaca#set_market_order / #set_limit_order: #wire_decimal, the floored decimal at N places;
     /// a market buy is `notional`, a limit buy `qty` + `limit_price`.
@@ -81,8 +81,8 @@ pub struct VenueRules {
     /// A venue without a server-side deadline (deadline_sent false): absence is concluded only from a lookup that starts
     /// this long after BOTH the intent's `at` and this process's start. Unused where the deadline is sent.
     pub absence_margin_secs: i64,
-    /// 2.x's in-app clients (Clients::Alpaca) raise Client::TransientNetworkError on a transport failure; honeymaker's
-    /// return a Failure. It decides what a failed price or balance read does to a tick.
+    /// 2.x's in-app clients (Clients::Alpaca) raise Client::TransientNetworkError on a transport failure; its venue
+    /// clients return a Failure. It decides what a failed price or balance read does to a tick.
     pub transport_raises: bool,
     /// Bot::FetchAndUpdateOrderJob raises on an unknown status and on a failed fetch. True for
     /// Alpaca (one GET per order, as Exchange#get_order); false keeps Kraken's follow-up exactly as merged.
@@ -281,7 +281,7 @@ const BINANCE_RULES: VenueRules = VenueRules {
     // Exchanges::Binance#minimum_amount_logic: market :base_and_quote (2.x runs the :base_or_quote branch), limit
     // :base_and_quote_in_base.
     minimum_logic: MinimumLogic { market: AmountLogic::BaseOrQuote, limit: AmountLogic::BaseAndQuoteInBase },
-    // Honeymaker::Clients::Binance#new_order sends BigDecimal#to_s('F') strings, as Kraken's client does.
+    // Clients::Binance#new_order sends BigDecimal#to_s('F') strings, as Kraken's client does.
     wire: WireFormat::Kraken,
     // No server-side deadline is sent (recvWindow shortening is a separate, listed change): Alpaca's 20-minute margin.
     deadline_sent: false,
@@ -319,7 +319,7 @@ pub static KUCOIN: VenueRules = VenueRules {
     add_outcome_unknown: &["Internal Server Error", "The system is busy", "500000", "230005"],
     // Exchanges::Kucoin#minimum_amount_logic: market :base_or_quote, limit :base_and_quote_in_base.
     minimum_logic: MinimumLogic { market: AmountLogic::BaseOrQuote, limit: AmountLogic::BaseAndQuoteInBase },
-    // Honeymaker::Clients::Kucoin#place_order sends BigDecimal#to_s('F') strings.
+    // Clients::Kucoin#place_order sends BigDecimal#to_s('F') strings.
     wire: WireFormat::Kraken,
     deadline_sent: false,
     reach_within_secs: 55,
@@ -358,7 +358,7 @@ pub static BITVAVO: VenueRules = VenueRules {
                            "\"errorCode\":419"],
     // Exchanges::Bitvavo#minimum_amount_logic: market :base_or_quote, limit :base_and_quote_in_base.
     minimum_logic: MinimumLogic { market: AmountLogic::BaseOrQuote, limit: AmountLogic::BaseAndQuoteInBase },
-    // Honeymaker::Clients::Bitvavo#place_order sends BigDecimal#to_s('F') strings.
+    // Clients::Bitvavo#place_order sends BigDecimal#to_s('F') strings.
     wire: WireFormat::Kraken,
     deadline_sent: false,
     reach_within_secs: 55,
@@ -385,7 +385,7 @@ const BITGET_TRANSIENT: [&str; 15] = ["Net::ReadTimeout", "Net::OpenTimeout", "F
 pub static BITGET: VenueRules = VenueRules {
     exchange_type: "Exchanges::Bitget",
     name: "Bitget",
-    // Exchanges::Bitget::ERRORS (post-audit G4), matched inside the body or honeymaker's api_error text;
+    // Exchanges::Bitget::ERRORS (post-audit G4), matched inside the body or 2.x's api_error text;
     // pinned by tests/bitget.rs against the recorded list.
     kinds: [("insufficient_funds", &["Insufficient balance", "Insufficient account balance"]),
             ("invalid_key", &["Invalid Api Key", "Invalid ACCESS_KEY", "Invalid signature", "Apikey does not exist", "sign signature error",
@@ -399,7 +399,7 @@ pub static BITGET: VenueRules = VenueRules {
     add_outcome_unknown: &["Request timed out", "System is abnormal"],
     // Exchanges::Bitget#minimum_amount_logic: market :base_or_quote, limit :base_and_quote_in_base (#532).
     minimum_logic: MinimumLogic { market: AmountLogic::BaseOrQuote, limit: AmountLogic::BaseAndQuoteInBase },
-    // Honeymaker::Clients::Bitget#place_order sends BigDecimal#to_s('F') strings, one `size` in the order's unit.
+    // Clients::Bitget#place_order sends BigDecimal#to_s('F') strings, one `size` in the order's unit.
     wire: WireFormat::Bitget,
     deadline_sent: false,
     reach_within_secs: 55,
@@ -439,7 +439,7 @@ pub static MEXC: VenueRules = VenueRules {
     // Exchanges::Mexc#minimum_amount_logic: market :base_and_quote (2.x runs the :base_or_quote branch), limit
     // :base_and_quote_in_base. A zero base minimum (PEPEUSDT's baseSizePrecision) leaves the quote minimum the only floor.
     minimum_logic: MinimumLogic { market: AmountLogic::BaseOrQuote, limit: AmountLogic::BaseAndQuoteInBase },
-    // Honeymaker::Clients::Mexc#new_order sends BigDecimal#to_s('F') strings.
+    // Clients::Mexc#new_order sends BigDecimal#to_s('F') strings.
     wire: WireFormat::Kraken,
     deadline_sent: false,
     reach_within_secs: 55,
@@ -479,7 +479,7 @@ pub static GEMINI: VenueRules = VenueRules {
     add_outcome_unknown: &["\"reason\":\"System\"", "\"reason\":\"Maintenance\""],
     // Exchanges::Gemini#minimum_amount_logic: :base for every order.
     minimum_logic: MinimumLogic { market: AmountLogic::Base, limit: AmountLogic::Base },
-    // Honeymaker::Clients::Gemini#new_order sends BigDecimal#to_s('F') strings.
+    // Clients::Gemini#new_order sends BigDecimal#to_s('F') strings.
     wire: WireFormat::Kraken,
     deadline_sent: false,
     reach_within_secs: 55,

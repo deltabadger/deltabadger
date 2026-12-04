@@ -20,7 +20,7 @@
             <span class="ticker ticker--small" style="background-color: {{ pill.color }}" data-ticker-symbol="{{ pill.symbol }}" data-ticker-asset-id="{{ pill.id }}">{{ pill.symbol }}</span>
 {%- endfor %}
 {%- if row.more > 0 %}
-            <span class="ticker ticker--small ticker--more">+{{ row.more }}</span>
+            <span class="ticker ticker--small ticker--more">…</span>
 {%- endif %}
         </div>
 {%- endif %}
