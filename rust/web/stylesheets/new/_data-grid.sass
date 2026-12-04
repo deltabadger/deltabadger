@@ -1,39 +1,36 @@
-@use "sass:math"
-@use "sass:list"
 @use "../variables" as *
 
-// The grid paints its own column dividers as background layers: one vertical hairline per column
-// boundary. Written by hand that is a gradient per boundary, and a six-across row needs five of
-// them — so they are generated instead, and every column count reads the same way.
-@function column-dividers($count)
-  $layers: ()
-  @for $i from 1 through $count - 1
-    $at: math.percentage(math.div($i, $count))
-    $layers: list.append($layers, linear-gradient(to right, transparent, transparent calc(#{$at} - 0.25rem), var(--widget-shadow-line) calc(#{$at} - 0.25rem), var(--widget-shadow-line) calc(#{$at}), transparent calc(#{$at})), comma)
-  @return $layers
-
-// Everything a column count needs: the tracks, the hairlines between them, and a rule between rows.
-// The ROWS are never counted — an item that starts one draws its own top rule, so a grid of any
-// height is divided correctly and the bottom edge is never underlined. Each step clears the one
-// before it: at six across, the items that began rows while the grid was three across are mid-row.
+// A grid of figure tiles, each its own widget: the grid itself is transparent and the 1px gap
+// between the tiles is the divider. Only the corners on the grid's outside edge are rounded, so
+// each column count names its own four: the first and Nth tiles, the first of the last row, and
+// the last. Every rule carries two pseudo-classes so all weigh the same — a wider step then
+// overrides a narrower one by order alone, and a tile can take more than one corner.
+// ponytail: a short last row leaves the tile above its gap square at the bottom; round it if a grid ever has one.
 =columns($count)
-  grid-template-columns: repeat($count, math.div(100%, $count))
-  background-image: column-dividers($count)
-  // Both halves carry an :nth-child so they weigh the same: a wider step's reset must never
-  // outrank a narrower one's rule, or the item it silenced keeps no divider at all.
-  > .data-grid__item:nth-child(n + #{$count + 1})
-    border-top: 0.25rem solid var(--widget-shadow-line)
-  > .data-grid__item:nth-child(-n + #{$count})
-    border-top: 0
+  grid-template-columns: repeat($count, minmax(0, 1fr))
+  > .data-grid__item:nth-child(n):nth-child(n)
+    border-radius: 0
+  > .data-grid__item:nth-child(1):nth-child(n)
+    border-top-left-radius: 1rem
+  > .data-grid__item:nth-child(#{$count}):nth-child(n)
+    border-top-right-radius: 1rem
+  > .data-grid__item:nth-child(#{$count}n + 1):nth-last-child(-n + #{$count})
+    border-bottom-left-radius: 1rem
+  > .data-grid__item:last-child:nth-child(n)
+    border-bottom-right-radius: 1rem
 
 .data-grid
     text-align: right
     display: grid
-    gap: 0
+    gap: 1px
     +columns(2)
-    &--two-columns
-        grid-template-columns: repeat(2, 50%) !important
-        background-image: column-dividers(2) !important
+    &.widget
+        background: none
+        box-shadow: none
+        border-radius: 0
+    // Two classes: outweighs every container step below, at any width.
+    &.data-grid--two-columns
+        +columns(2)
         .data-grid__item__value
             min-height: auto
     @container (min-width: 576px)
@@ -50,6 +47,8 @@
             +columns(6)
     &__item
         padding: calc(var(--ui-padding)/1.33) var(--ui-padding)
+        background: var(--washed)
+        box-shadow: var(--shadow-widget)
         position: relative
         display: flex
         flex-direction: column

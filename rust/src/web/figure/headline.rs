@@ -6,7 +6,7 @@ fn coordinate(n: f64) -> String {
     let text = format!("{:.2}",float_round(n,2));
     text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
-fn spark(history: &History) -> (String, String, f64, f64, f64, bool) {
+pub(super) fn spark(history: &History) -> (String, String, f64, f64, f64, bool) {
     let scale = history.percent.iter().fold(0.1_f64,|max,n|max.max(n.abs()));
     let points: Vec<(f64,f64)> = history.percent.iter().enumerate().map(|(i,n)|(i as f64*(100.0/(history.percent.len()-1) as f64),(1.0-n/scale)*100.0)).collect();
     let secants:Vec<_> = points.windows(2).map(|p|(p[1].1-p[0].1)/(p[1].0-p[0].0)).collect();

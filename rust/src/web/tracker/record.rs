@@ -208,8 +208,8 @@ fn type_label(symbol: &str, category: Option<&str>) -> &'static str {
     match category { Some("Cryptocurrency") => "Crypto", Some("Stock" | "Common Stock") => "Stock", Some("ETF") => "ETF", Some("Fund") => "Fund", Some("Fiat" | "Currency") => "Cash", _ => "" }
 }
 
-/// A positions row. Its amounts are in `den`, which is dollars when no display rate is held, as 2.x's `Denomination.for`
-/// falls back (the chart does the same; the transactions' Value cells state the rate is unavailable instead).
+/// A positions row. Its amounts are in `den`, which is dollars when no display rate is held (`fx::Prepared::shown`),
+/// as every other region of the page.
 fn position_row(c: &Connection, ctx: &Ctx, r: &Position, den: &Denomination, hidden: bool) -> Result<String, WebError> {
     let zone = &ctx.user().ok_or_else(invalid)?.time_zone;
     let money = |d: &Option<Dec>| -> Result<String, WebError> { match d { Some(d) => super::row::formatted(&num(d * &den.rate)?, den), None => Ok(String::new()) } };
@@ -254,7 +254,7 @@ pub(super) fn switch(ctx: &Ctx) -> Result<String, WebError> {
 /// `holdings` is the Holdings pane the record opens on (3.0, Rust only). `positions`: the Positions pane to place as it is
 /// (one the page showed before, re-shown while the ledger updates). Returns the record and the Positions pane it holds.
 #[allow(clippy::too_many_arguments)] // tracker/_record's locals, the history-gap lines above its newest row, and the holdings pane
-pub fn record(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, warm: Option<(&page::Warm, &Summary)>, den: Option<&Denomination>, shown: &Denomination, gaps: &[crate::tracker::gaps::StoredGap], holdings: &str, stopped: bool, positions: Option<String>) -> Result<(String, String), WebError> {
+pub fn record(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, warm: Option<(&page::Warm, &Summary)>, den: &Denomination, gaps: &[crate::tracker::gaps::StoredGap], holdings: &str, stopped: bool, positions: Option<String>) -> Result<(String, String), WebError> {
     let hidden = ctx.user().ok_or_else(invalid)?.hide_balances;
     let all = super::window::present(ctx, "all").is_some();
     // `filtered_transactions.by_date`: the window narrows this table (and its Type filter) only, before the limit.
@@ -287,13 +287,12 @@ pub fn record(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, warm: Option
         let mut body = String::new();
         // The history-gap lines first: an action about today's holdings, above the newest row.
         for gap in gaps { body.push_str(&format!("              {}\n", super::row::gap_row(ctx, gap, hidden, super::row::Icon::Sprite))); }
-        let labels = match den { Some(_) if !rows.is_empty() => super::row::labels(c, owner)?, _ => None };
-        for row in &rows { body.push_str(&format!("              {}\n", match den { Some(den) => super::row::render(c, ctx, row, den, labels.as_ref(), super::row::Icon::Sprite)?, None => super::row::unavailable(row.id) })); }
+        let labels = if rows.is_empty() { None } else { super::row::labels(c, owner)? };
+        for row in &rows { body.push_str(&format!("              {}\n", super::row::render(c, ctx, row, den, labels.as_ref(), super::row::Icon::Sprite)?)); }
         let amount = if hidden { String::new() } else { format!("<th>{}</th>", column("amount")) };
-        let money = if hidden { String::new() } else { format!("                <th>{} <small>{}</small></th>\n                <th>{}</th>\n", column("quote_amount"), escape(den.map_or("$", |d| match d.currency.as_str() { "USD" => "$", "EUR" => "€", "GBP" => "£", "CHF" => "Fr.", "PLN" => "zł", other => other })), column("fee")) };
+        let money = if hidden { String::new() } else { format!("                <th>{} <small>{}</small></th>\n                <th>{}</th>\n", column("quote_amount"), escape(match den.currency.as_str() { "USD" => "$", "EUR" => "€", "GBP" => "£", "CHF" => "Fr.", "PLN" => "zł", other => other }), column("fee")) };
         // Each venue's mark once, above the table its rows use it in.
-        // A row with no display rate is drawn without its mark (`unavailable`): only the gap lines' venues then.
-        let venues: Vec<String> = gaps.iter().map(|g| crate::tracker::rows::name_id(&g.kind)).chain(rows.iter().filter(|_| den.is_some()).map(|r| super::row::venue(&r.venue))).collect();
+        let venues: Vec<String> = gaps.iter().map(|g| crate::tracker::rows::name_id(&g.kind)).chain(rows.iter().map(|r| super::row::venue(&r.venue))).collect();
         let icons = super::row::sprite(venues.iter().map(String::as_str));
         format!("{icons}        <table class=\"table\">\n          <thead>\n            <tr>\n              <th class=\"text-left\">{}</th>\n              <th class=\"tracker-exchange-icon\"></th>\n              <th class=\"text-left\">{}</th>\n              <th class=\"text-left\">{}</th>\n              {amount}\n              <th>{}</th>\n{money}              <th>{}</th>\n            </tr>\n          </thead>\n          <tbody>\n{body}          </tbody>\n        </table>\n",
             column("date"), column("type"), column("base"), column("price"), column("bot"))
@@ -301,7 +300,7 @@ pub fn record(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, warm: Option
     let positions_table = if warm.is_none() && stopped { format!("        <p class=\"tracker-empty\">{}</p>\n", ctx.t("tracker.positions_paused")) }
     else if warm.is_none() { "        <div class=\"loader--small\" style=\"position: unset; margin: 2rem auto;\"></div>\n".to_string() } else {
         let mut body = String::new();
-        for r in &position_rows { body.push_str(&position_row(c, ctx, r, shown, hidden)?); }
+        for r in &position_rows { body.push_str(&position_row(c, ctx, r, den, hidden)?); }
         let money = if hidden { String::new() } else { format!("                <th>{}</th>\n                <th>{}</th>\n                <th>{}</th>\n                <th></th>\n", column("invested"), column("avg_buy"), column("price")) };
         format!("        <table class=\"table\">\n          <thead>\n            <tr>\n              <th class=\"text-left\">{}</th>\n              <th class=\"text-left\">{}</th>\n              <th class=\"text-left\">{}</th>\n              <th class=\"text-left\">{}</th>\n{money}              <th>{}</th>\n              <th>{}</th>\n            </tr>\n          </thead>\n          <tbody>\n            {body}\n          </tbody>\n        </table>\n",
             column("opened"), column("name"), column("type"), column("status"), ctx.t("data_labels.pnl"), column("hold"))
@@ -313,7 +312,7 @@ pub fn record(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, warm: Option
     let filters_action = FILTERS_ACTION;
     let positions = match positions { Some(pane) => pane, None => format!("  <div class=\"tracker-record__pane tracker-record__pane--off\" data-pane=\"pos\"\n       data-controller=\"order-filter\" data-tracker--record-target=\"pane\">\n    <div class=\"tracker-record__filters filters\" data-action=\"{filters_action}\">\n{}    </div>\n    <div class=\"tracker-record__table widget widget--table tracker-positions\" data-controller=\"table-fit\">\n{positions_table}    </div>\n  </div>\n\n",
         filter(ctx.t("tracker.columns.status"), statuses)?) };
-    let html = format!("<div class=\"tracker-record\" data-controller=\"tracker--record\">\n  <div class=\"tracker-record__switch filters\" data-action=\"segmented:change->tracker--record#mark segmented:change->tracker--record#show segmented:change->tracker--record#hold\">\n    {switch}\n  </div>\n\n{holdings}  <div class=\"tracker-record__pane tracker-record__pane--off\" data-pane=\"tx\"\n       data-controller=\"order-filter\" data-tracker--record-target=\"pane\">\n    <div class=\"tracker-record__filters filters\" data-action=\"{filters_action}\">\n{}    </div>\n    <div class=\"tracker-record__table widget widget--table\" data-controller=\"table-fit\">\n{tx_table}    </div>\n  </div>\n\n{positions}  <div class=\"tracker-record__actions\">\n    <form class=\"tracker-date-range\" data-controller=\"form--submit\" action=\"{}\" accept-charset=\"UTF-8\" method=\"get\">\n{hidden_scope}      <input type=\"date\" name=\"from\" value=\"{}\" class=\"rinput\" data-action=\"change->form--submit#submit\">\n      <input type=\"date\" name=\"to\" value=\"{}\" class=\"rinput\" data-action=\"change->form--submit#submit\">\n</form>  </div>\n</div>\n",
+    let html = format!("<div class=\"widget widget--controls tracker-record\" data-controller=\"tracker--record\">\n  <div class=\"tracker-record__switch filters\" data-action=\"segmented:change->tracker--record#mark segmented:change->tracker--record#show segmented:change->tracker--record#hold\">\n    {switch}\n  </div>\n\n{holdings}  <div class=\"tracker-record__pane tracker-record__pane--off\" data-pane=\"tx\"\n       data-controller=\"order-filter\" data-tracker--record-target=\"pane\">\n    <div class=\"tracker-record__filters filters\" data-action=\"{filters_action}\">\n{}    </div>\n    <div class=\"tracker-record__table widget widget--table\" data-controller=\"table-fit\">\n{tx_table}    </div>\n  </div>\n\n{positions}  <div class=\"tracker-record__actions\">\n    <form class=\"tracker-date-range\" data-controller=\"form--submit\" action=\"{}\" accept-charset=\"UTF-8\" method=\"get\">\n{hidden_scope}      <input type=\"date\" name=\"from\" value=\"{}\" class=\"rinput\" data-action=\"change->form--submit#submit\">\n      <input type=\"date\" name=\"to\" value=\"{}\" class=\"rinput\" data-action=\"change->form--submit#submit\">\n</form>  </div>\n</div>\n",
         filter(ctx.t("tracker.columns.type"), types)?, escape(&ctx.path("/tracker")), escape(&from), escape(&to));
     Ok((html, positions))
 }

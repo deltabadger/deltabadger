@@ -1,5 +1,11 @@
 bg:
     bot:
+        grid_mode: "Изглед с плочки"
+        table:
+            assets: "Активи"
+            bot: "Бот"
+            invested: "Инвестирани"
+            value: "Стойност"
         add_api_keys: "Добавяне на API ключове за %{exchange}"
         bot_name: 'Име на бота'
         new: "Нов бот"

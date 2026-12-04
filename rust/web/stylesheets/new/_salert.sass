@@ -12,6 +12,10 @@
   &--danger
     color: #fff
     background-color: var(--berry)
+  // A toast's way out (flash::with_action), under its sentence.
+  &__action
+    display: flex
+    margin-top: 1rem
 
 // Flash messages (controllers/flash_stack_controller.js): every .salert in the stack is a toast on the menus' surface, a
 // dot in its colour and one ring around it that is the time left, the progress made, or work under way. Newest in front,

@@ -495,7 +495,7 @@ impl Action {
 }
 
 /// The ticker-group class for a stack of `pills`.
-fn stack_class(pills: usize) -> &'static str { match pills { 0 | 1 => "", 2 => "ticker-group--2", _ => "ticker-group--many" } }
+pub(crate) fn stack_class(pills: usize) -> &'static str { match pills { 0 | 1 => "", 2 => "ticker-group--2", _ => "ticker-group--many" } }
 
 /// What the track's one stack shows of a selection: its first five pills, the assets' then each held index's members in pick
 /// order; beyond them "+N" when only assets are held (their count is known), "…" when an index is (its members are more

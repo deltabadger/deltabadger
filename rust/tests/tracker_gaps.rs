@@ -1051,7 +1051,7 @@ async fn a_stopped_import_is_named_instead_of_a_spinner() {
     let app = app(&fx);
     let warm = get(&fx, &app, "/tracker").await.body;
     let cut = |body: &str, from: &str, to: &str| { let at = body.find(from).unwrap(); body[at..at + body[at..].find(to).unwrap()].to_string() };
-    let tiles = |body: &str| cut(body, "data-grid--six", "<div class=\"tracker-record\"");
+    let tiles = |body: &str| cut(body, "data-grid--six", "<div class=\"widget widget--controls tracker-record\"");
     let positions = |body: &str| cut(body, "data-pane=\"pos\"", "tracker-record__actions");
     set(state(true));
     let body = get(&fx, &app, "/tracker").await.body;

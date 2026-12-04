@@ -166,6 +166,23 @@ export default class extends Controller {
     this.dispatch("change", { detail: { value: chosen.dataset.value } });
   }
 
+  // Selects the option whose value is `value` without announcing a change: a choice the server refused is put back
+  // (form--segmented-field), and announcing it would send it again.
+  choose(value) {
+    const chosen = this.optionTargets.find((option) => option.dataset.value === value);
+    if (!chosen) return;
+    this.optionTargets.forEach((option) => {
+      const on = option === chosen;
+      option.classList.toggle("is-on", on);
+      if (option.hasAttribute("role")) {
+        option.setAttribute("aria-checked", String(on));
+        option.tabIndex = on ? 0 : -1;
+      }
+    });
+    this.#layout();
+    this.#remember(value);
+  }
+
   // No option holds any more: the state a consumer draws has left them all (the chart's range, once a zoom or a pan
   // has moved the view off its preset). Expanded, no chip; collapsed, the trigger names the control. Choosing an option
   // ends it.

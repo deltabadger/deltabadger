@@ -105,6 +105,13 @@ fn empty_dashboard_button(body: &str) -> String {
     format!("{}{}", &body[..at], form.replace(&body[at..], r#"<a class="sbutton sbutton--accent" data-turbo-frame="modal" aria-label="$2" href="$1">$3</a>"#))
 }
 
+/// D-CONTROLS-IN-WIDGET (styling only): a bot's order list is one widget, its filters and CSV buttons inside it, where
+/// 2.x's sat above the table's widget in a flex column of their own.
+fn controls_in_widget(body: &str) -> String {
+    let list = regex::Regex::new(r#"(data-order-filter-current-value="[^"]*") style="gap: 1rem; display: flex; flex-direction: column">"#).unwrap();
+    list.replace_all(body, r#"$1 class="widget widget--controls">"#).into_owned()
+}
+
 /// D-FULL-PAGE-DIALOG-BACKDROP-CLOSES: a click on the backdrop of a full-page dialog (the new-bot wizard, the tracker's
 /// connect-an-exchange steps) closes it, as the small modals and settings do; 2.x's full-page dialogs had no such action.
 fn full_page_dialog_backdrop_closes(body: &str) -> String {
@@ -164,7 +171,7 @@ fn v2_answer(recorded: &Value, step: &Value) -> Value {
     let status = recorded["status"].as_u64().unwrap_or_else(|| panic!("recorded response has no status"));
     let body = &without_name_fields(recorded["body"].as_str().unwrap_or_else(|| panic!("recorded response has no body")));
     // The listed 3.0 bot-list frame (tabs_3_0), applied before the page is normalised.
-    let safe_body=full_page_dialog_backdrop_closes(&no_wizard_auto_open(&empty_dashboard_button(&tabs::bots_page(body).unwrap_or_else(|e| panic!("{e}"))), step));
+    let safe_body=controls_in_widget(&full_page_dialog_backdrop_closes(&no_wizard_auto_open(&empty_dashboard_button(&tabs::bots_page(body).unwrap_or_else(|e| panic!("{e}"))), step)));
     // #498 and locale filtering are now the oracle: compare the rendered bytes directly.
     let mut answer = comparable(status, &headers, &safe_body, &extra_headers(step));
     // A tracker index (the listed 3.0 tabs): which shape it takes is the page this crate served, read once both exist.
@@ -3362,7 +3369,7 @@ async fn replay_page_shard(shard: usize) {
                 }
             }
         }
-        if let Err(error)=index_shortfall_difference(&name,&scenario,&v2,&mut rust).and_then(|()|liquidation_request_difference(&name,&scenario,&mut v2,&mut rust)).and_then(|()|redeploy_request_difference(&name,&scenario,&mut v2,&mut rust)).and_then(|()|rebalance_resolution_difference(&name,&mut rust)).and_then(|()|rules_differences(&name,&scenario,&mut v2,&mut rust)).and_then(|()|bot_csv_difference(&name,&mut v2)).and_then(|()|without_history_generation(&name,&mut rust)).and_then(|()|tracker_api_difference(&name,&mut v2)).and_then(|()|tax_api_difference(&name,&mut v2)).and_then(|()|no_user_name_divergences(&name,&scenario,&mut v2,&mut rust)).and_then(|()|account_divergences(&name,&scenario,&mut v2,&mut rust)).and_then(|()|market_data_divergences(&name,&mut v2,&mut rust)).and_then(|()|a18_divergences(&name,&mut v2,&mut rust)).and_then(|()|a20_divergences(&name,&mut v2,&mut rust)).and_then(|()|a20c_divergences(&name,&mut v2,&rust)).and_then(|()|merge_repeat_divergence(&name,&mut v2,&mut rust)).and_then(|()|alpaca_one_key_divergence(&name,&mut v2)) {
+        if let Err(error)=index_shortfall_difference(&name,&scenario,&v2,&mut rust).and_then(|()|liquidation_request_difference(&name,&scenario,&mut v2,&mut rust)).and_then(|()|redeploy_request_difference(&name,&scenario,&mut v2,&mut rust)).and_then(|()|rebalance_resolution_difference(&name,&mut rust)).and_then(|()|rules_differences(&name,&scenario,&mut v2,&mut rust)).and_then(|()|bot_csv_difference(&name,&mut v2)).and_then(|()|without_history_generation(&name,&mut rust)).and_then(|()|tracker_api_difference(&name,&mut v2)).and_then(|()|tax_api_difference(&name,&mut v2)).and_then(|()|no_user_name_divergences(&name,&scenario,&mut v2,&mut rust)).and_then(|()|account_divergences(&name,&scenario,&mut v2,&mut rust)).and_then(|()|market_data_divergences(&name,&mut v2,&mut rust)).and_then(|()|currency_needs_market_data(&name,&mut v2,&mut rust)).and_then(|()|a18_divergences(&name,&mut v2,&mut rust)).and_then(|()|a20_divergences(&name,&mut v2,&mut rust)).and_then(|()|a20c_divergences(&name,&mut v2,&rust)).and_then(|()|merge_repeat_divergence(&name,&mut v2,&mut rust)).and_then(|()|alpaca_one_key_divergence(&name,&mut v2)) {
             failures.push(format!("{name}/{scope}: {error}")); continue;
         }
         match unknown_origin_ring(&name, &v2, &rust).or_else(||desktop_divergence(&name, &scenario, &v2, &rust)).or_else(||action_divergence(&name, &scenario, &v2, &rust)).or_else(||liquidation_gone_divergence(&name, &v2, &rust)).or_else(||listed_divergence(&name, &scenario, &v2, &rust)) {
@@ -3382,6 +3389,48 @@ fn coingecko_check_requests() -> Value {
     let markets = [("locale", "en"), ("order", "market_cap_desc"), ("page", "1"), ("per_page", "250"), ("precision", "full"), ("sparkline", "false"), ("vs_currency", "usd")];
     json!([{"method": "GET", "host": "pro-api.coingecko.com", "path": "/api/v3/ping", "params": []},
            {"method": "GET", "host": "api.coingecko.com", "path": "/api/v3/coins/markets", "params": markets}])
+}
+
+/// D-CURRENCY-NEEDS-MARKET-DATA (3.0): with no market-data provider, a pick of another display currency is not saved (the page
+/// could not convert to it). The write answers 422 with a toast saying so and a Connect button, and every row stays as it
+/// was; 2.x saved the pick (303). Checked on this build's answer, then 2.x's step and rows are taken as this build's and
+/// the page after it compared as 2.x drew it before the pick.
+fn currency_needs_market_data(name: &str, v2: &mut Value, rust: &mut Value) -> Result<(), String> {
+    if !matches!(name, "settings_pref_currency_de" | "settings_pref_currency_lowercase" | "settings_pref_currency_foreign_referer" | "settings_pref_currency_no_referer") { return Ok(()) }
+    let step = v2["responses"].as_array().and_then(|r| r.iter().position(|a| a.get("settings_rows").is_some())).ok_or_else(|| format!("{name}: no write step"))?;
+    let (theirs, ours) = (&v2["responses"][step], &rust["responses"][step]);
+    if theirs["status"] != 303 { return Err(format!("D-CURRENCY-NEEDS-MARKET-DATA: 2.x no longer saves the pick: {theirs}")) }
+    let body: String = match &ours["body"] { Value::Array(parts) => parts.iter().filter_map(Value::as_str).collect(), other => other.as_str().unwrap_or_default().to_string() };
+    if ours["status"] != 422 || !body.contains("target=\"flash\"") || !body.contains("/tracker/connect_market_data") || !body.contains("data-turbo-frame=\"modal\"") {
+        return Err(format!("D-CURRENCY-NEEDS-MARKET-DATA: expected the 422 toast with Connect: {ours}"));
+    }
+    let stored = ours["settings_rows"]["users"][0]["display_currency"].clone();
+    if stored != json!("USD") { return Err(format!("D-CURRENCY-NEEDS-MARKET-DATA: the pick was written: {stored}")) }
+    let mut expected = theirs.clone();
+    expected["settings_rows"]["users"] = ours["settings_rows"]["users"].clone();
+    let mut theirs_rows = theirs["settings_rows"].clone();
+    theirs_rows["users"] = json!(null);
+    let mut ours_rows = ours["settings_rows"].clone();
+    ours_rows["users"] = json!(null);
+    if theirs_rows != ours_rows { return Err(format!("D-CURRENCY-NEEDS-MARKET-DATA: rows past users differ:\n  2.x: {theirs_rows}\n  rust: {ours_rows}")) }
+    v2["responses"][step] = ours.clone();
+    v2["users"] = rust["users"].clone();
+    // The page after it (settings_pref_currency_de's GET): drawn on the stored dollars, without 2.x's "updated" toast.
+    if let (Some(after), Some(ours_after)) = (v2["responses"].get(step + 1).cloned(), rust["responses"].get(step + 1)) {
+        let mut lines: Vec<String> = after["body"].as_array().ok_or("D-CURRENCY-NEEDS-MARKET-DATA: no page after")?.iter().filter_map(|l| l.as_str().map(str::to_string)).collect();
+        let toast = lines.iter().position(|l| l.trim_start().starts_with("<div class=\"flash__message salert salert--primary\"")).ok_or("D-CURRENCY-NEEDS-MARKET-DATA: 2.x's page has no toast")?;
+        lines.drain(toast..toast + 4);
+        let chip = |on: bool, code: &str| format!("aria-checked=\"{on}\" class=\"segmented__option{}\" data-action=\"segmented#select keydown->segmented#keys\" data-segmented-target=\"option\" data-value=\"{code}\" role=\"radio\" tabindex=\"{}\"", if on { " is-on" } else { "" }, if on { 0 } else { -1 });
+        let lines: Vec<Value> = lines.into_iter().map(|l| json!(l.replace(&chip(false, "USD"), &chip(true, "USD")).replace(&chip(true, "EUR"), &chip(false, "EUR"))
+            .replace("name=\"user[display_currency]\" type=\"hidden\" value=\"EUR\"", "name=\"user[display_currency]\" type=\"hidden\" value=\"USD\""))).collect();
+        let mut expected = after.clone();
+        expected["body"] = json!(lines);
+        // 2.x's session changed as its flash was read; nothing was put in this build's.
+        expected["headers"].as_object_mut().map(|h| h.shift_remove("set-cookie"));
+        if &expected != ours_after { return Err("D-CURRENCY-NEEDS-MARKET-DATA: the page after differs past the pick and its toast".into()) }
+        v2["responses"][step + 1] = expected;
+    }
+    Ok(())
 }
 
 /// A17-1's named divergences (PLAN-A17-coingecko-market-data.md), each on the last step it changes, with a witness that 2.x
@@ -4870,7 +4919,7 @@ async fn rebalance_resolution_pages_match_v2_without_a_listener() {
                 assert_eq!(without_split_item(&mut ours),usize::from(bot.transient["rebalance_pending"].is_null()),"{name:?}: Split is offered after the pending swap clears");
                 assert_eq!(without_selling_targets(&mut ours),2,"{name:?}: D-LIQUIDATION-ONE-LINE");
                 let ours=ours.as_array().unwrap().iter().map(|line|line.as_str().unwrap().to_string()).collect::<Vec<_>>();
-                if let Some(diff)=html::first_difference(&html::normalize(v2["body"].as_str().unwrap()),&ours) {panic!("{name:?}: {path}: {diff}")}
+                if let Some(diff)=html::first_difference(&html::normalize(&controls_in_widget(v2["body"].as_str().unwrap())),&ours) {panic!("{name:?}: {path}: {diff}")}
             }
         }
         let c=rusqlite::Connection::open(dir.join("production.sqlite3")).unwrap();

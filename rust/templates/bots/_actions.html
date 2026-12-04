@@ -1,8 +1,14 @@
     <div class="page-head__actions" id="bots_actions">
-{% if select_mode %}
         <div data-controller="dropdown" data-action="click->dropdown#toggle" data-dropdown-target="wrapper" class="sbutton sbutton--link dropdown-wrapper dropdown-wrapper--right">
           {% include "svg/_24x24_dot_menu.html" %}
           <div class="dropdown">
+            <label class="dropdown__item dropdown__item--switch" data-dropdown-keep-open>
+              <span>{{ v.t("bot.grid_mode")|safe }}</span>
+              <div class="toggle toggle--small">
+                <input type="checkbox" data-controller="bots-view" data-action="change->bots-view#toggle"{% if grid %} checked="checked"{% endif %} />
+                <div class="toggle__style"></div>
+              </div>
+            </label>
 {% if can_merge %}
               <button name="button" type="button" class="dropdown__item" data-action="bots-merge#enter">{{ v.t("button.merge")|safe }}</button>
 {% endif %}
@@ -11,7 +17,6 @@
 {% endif %}
           </div>
         </div>
-{% endif %}
       <form class="button_to" method="get" action="{{ v.path("/bots/new") }}"><button class="rbutton rbutton--primary" data-turbo-frame="modal" aria-label="{{ v.t("bot.new")|safe }}" type="submit">
         <span class="d-none d-sm-inline">{{ v.t("bot.new")|safe }}</span>
         {% include "svg/_24x24_plus.html" %}

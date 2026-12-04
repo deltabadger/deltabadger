@@ -84,7 +84,19 @@ struct Chip {
     exchanges: String,
 }
 
+/// One of a row's tickers (3.0, the table): the base assets, heaviest first.
+struct Pill {
+    symbol: String,
+    class: &'static str,
+    color: String,
+}
+
 struct Tile {
+    /// The table's cells (3.0): the tickers and their stack's class, the bot's name, and its exchange.
+    pills: Vec<Pill>,
+    stack_class: &'static str,
+    name: String,
+    venue: String,
     id: String,
     bot_id: i64,
     mergeable: bool,
@@ -117,7 +129,6 @@ struct IndexView<'a> {
     pnl_loading: bool,
     headline: Option<String>,
     filters: Option<String>,
-    select_mode: bool,
     can_merge: bool,
     can_split: bool,
     connected: String,
@@ -126,6 +137,8 @@ struct IndexView<'a> {
     no_shared_exchange: String,
     other_exchange: String,
     tiles: Vec<Tile>,
+    /// The bots as tiles rather than the table (`layout::bots_grid`).
+    grid: bool,
     /// `{"bot_ids":[…]}`: the tiles whose figures the page asks for once it is connected.
     refresh: Option<String>,
     /// A load of the scope frame alone: the head's actions again, as a stream (they stand outside the frame).
@@ -135,7 +148,7 @@ struct IndexView<'a> {
 /// The page head's actions: New, and Merge/Split when the listed bots allow them (`bots_actions`).
 #[derive(Template)]
 #[template(path = "bots/_actions.html")]
-struct Actions<'a> { v: &'a Ctx, select_mode: bool, can_merge: bool, can_split: bool }
+struct Actions<'a> { v: &'a Ctx, can_merge: bool, can_split: bool, grid: bool }
 
 /// `to_json` as ActiveSupport writes it into a page: `<`, `>` and `&` as \u escapes.
 pub fn json(value: &Value) -> String {
@@ -227,7 +240,16 @@ fn tile(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, market_data_configured
         _ => Title::None,
     };
     let status = status::render(c, ctx, csrf, bot, market_data_configured)?;
+    let mut assets: Vec<&bot::Asset> = bot.base_assets.iter().collect();
+    if assets.is_empty() { assets.extend(bot.memberships.iter().filter(|m| m.in_index).map(|m| &m.asset)); }
+    let pills = assets.iter().take(5).map(|asset| Ok(Pill {
+        symbol: asset.symbol().to_string(),
+        class: colors::ticker_class(asset.category.as_deref(), asset.color.as_deref()),
+        color: colors::pill_color(asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", asset.id)))?,
+    })).collect::<Result<Vec<_>, WebError>>()?;
+    let name = if bot.label.trim().is_empty() { match &title { Title::Text(text) | Title::Fit(text, _) => text.clone(), Title::None => String::new() } } else { bot.label.clone() };
     Ok(Tile {
+        stack_class: super::wizard::stack_class(pills.len()), pills, name, venue: bot.exchange.label().plain(),
         id: bot.dom_id("tile"), bot_id: bot.id, mergeable, splittable, exchange_id: bot.exchange.id,
         quote_id: quote_id.map(|id| id.to_string()).unwrap_or_default(), quote_symbol: bot.quote_symbol().unwrap_or("").to_string(),
         open_orders: mergeable && bot.has_waiting_orders, chips, href: ctx.path(&format!("/bots/{}", bot.id)), title,
@@ -258,6 +280,7 @@ impl Refused {
 
     fn tile(&self, ctx: &Ctx) -> Tile {
         Tile {
+            pills: vec![], stack_class: "", name: self.label.clone(), venue: String::new(),
             id: format!("tile_bot_{}", self.id), bot_id: self.id, mergeable: false, splittable: false, exchange_id: self.exchange_id,
             quote_id: String::new(), quote_symbol: String::new(), open_orders: false, chips: vec![], href: ctx.path(&format!("/bots/{}", self.id)),
             title: Title::None, exchange_svg: bot::exchange_svg(&self.exchange), pnl_id: format!("pnl_bot_{}", self.id), pnl: Some(String::new()),
@@ -273,7 +296,8 @@ enum Listing {
 }
 
 /// GET /bots.
-pub async fn index(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> Result<Response, WebError> {
+pub async fn index(State(app): State<App>, Extension(ctx): Extension<Ctx>, headers: axum::http::HeaderMap) -> Result<Response, WebError> {
+    let grid = layout::bots_grid(&headers);
     let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
     // With exactly one bot the list is that bot's page. Decided first: a redirect renders no form, so it gives the session no token.
     let user_id = user.id;
@@ -370,20 +394,19 @@ pub async fn index(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> Re
         // From the tiles as drawn: a plain tile (a refused bot) offers neither.
         let (can_merge, can_split) = (tiles.iter().filter(|tile| tile.mergeable).count() >= 2, tiles.iter().any(|tile| tile.splittable));
         let (preferences, bot_updates) = (format!("user_{}:preferences", user.id), format!("user_{}:bot_updates", user.id));
-        let select_mode = can_merge || can_split;
         let stream = if ctx.turbo_frame.as_deref() == Some(SCOPE_FRAME) {
-            crate::web::turbo::stream("replace", "bots_actions", &Actions { v: ctx, select_mode, can_merge, can_split }.render()?)
+            crate::web::turbo::stream("replace", "bots_actions", &Actions { v: ctx, can_merge, can_split, grid }.render()?)
         } else { String::new() };
         let body = IndexView {
             v: ctx, preferences: &preferences, bot_updates: &bot_updates,
             // User#global_pnl_snapshot with nothing computed: waiting as soon as any bot has an accepted order.
             // And while the account's history waits on a bot's marked chart (@global_pnl_history_loading).
             pnl_pass: pnl_loading || history_loading, pnl_loading,
-            filters, select_mode, can_merge, can_split, stream, connected: json(&serde_json::json!(connected)), names: json(&Value::Object(names)),
+            filters, can_merge, can_split, stream, connected: json(&serde_json::json!(connected)), names: json(&Value::Object(names)),
             no_partner: literal("bot.merge.no_partner", "quote"), no_shared_exchange: literal("bot.merge.no_shared_exchange", "quote"),
             other_exchange: literal("bot.merge.other_exchange", "exchange"),
             refresh: (!cold.is_empty()).then(|| json(&serde_json::json!({ "bot_ids": cold }))),
-            tiles, headline,
+            tiles, headline, grid,
         }.render()?;
         Ok((shell, Listing::Body(body)))
     }).await;

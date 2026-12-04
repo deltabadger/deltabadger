@@ -106,7 +106,7 @@ fn on_bot_page(ctx: &Ctx) -> bool {
 }
 
 /// User::DISPLAY_CURRENCIES with Denomination::UNITS.
-const CURRENCIES: [(&str, &str); 5] = [("USD", "$"), ("EUR", "€"), ("GBP", "£"), ("CHF", "Fr."), ("PLN", "zł")];
+pub(crate) const CURRENCIES: [(&str, &str); 5] = [("USD", "$"), ("EUR", "€"), ("GBP", "£"), ("CHF", "Fr."), ("PLN", "zł")];
 
 #[derive(Template)]
 #[template(path = "navbar/_signed_in.html")]

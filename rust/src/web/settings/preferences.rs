@@ -98,18 +98,22 @@ async fn display_currency(app: App, ctx: Ctx, headers: HeaderMap, user: User) ->
         .form("user[display_currency]")
         .map(|value| if crate::v2::blank(value) { "USD".to_string() } else { value.to_uppercase() });
     let inner = app.clone();
-    // The candidate is written inside the save, so its inclusion is judged where the model judges it.
-    let errors = app
+    // The candidate is written inside the save, so its inclusion is judged where the model judges it. A currency the
+    // picker offers but no market data can convert to (3.0) is not written: the user is still validated, unchanged.
+    let (errors, refused) = app
         .db(move |c| {
-            save(c, user.id, |tx| {
-                if let Some(code) = &code {
+            let offered = code.as_deref().is_some_and(|code| code != "USD" && crate::web::shell::CURRENCIES.iter().any(|(c, _)| *c == code));
+            let refused = offered && !crate::web::bots::market_data(c, &inner)?.1;
+            let errors = save(c, user.id, |tx| {
+                if let Some(code) = code.as_ref().filter(|_| !refused) {
                     tx.execute(
                         "UPDATE users SET display_currency=?1,updated_at=?2 WHERE id=?3 AND display_currency IS NOT ?1",
                         (code, format_time(inner.now()), user.id),
                     )?;
                 }
                 Ok(())
-            })
+            })?;
+            Ok((errors, refused))
         })
         .await?;
     if !errors.is_empty() {
@@ -118,6 +122,14 @@ async fn display_currency(app: App, ctx: Ctx, headers: HeaderMap, user: User) ->
         let text = crate::web::bot::draft::sentence(&messages.iter().map(String::as_str).collect::<Vec<_>>(), ctx.locale);
         let markup = flash::render(&flash::take(&ctx.session, &[(flash::ALERT, text)]))?;
         let mut response = stream(turbo::prepend_flash(markup.trim_end()));
+        *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+        return Ok(response);
+    }
+    if refused {
+        // D-CURRENCY-NEEDS-MARKET-DATA: the picker's chip goes back to the stored currency (form--segmented-field) and the
+        // toast says why, with the way to connect a provider.
+        let toast = flash::with_action("primary", &ctx.t("settings.language_and_timezone.currency_needs_market_data"), &ctx.t("button.connect"), &ctx.path("/tracker/connect_market_data"));
+        let mut response = stream(turbo::prepend_flash(&toast));
         *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
         return Ok(response);
     }

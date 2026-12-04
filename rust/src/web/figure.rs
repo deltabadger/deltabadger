@@ -165,7 +165,7 @@ pub(crate) fn printed(value: &Num) -> String {
     match value { Num::Int(i) => i.to_string(), Num::Dec(d) => d.to_s_f(), Num::Float(f) => crate::figures::num::float_to_s(*f) }
 }
 /// `pnl`: the percentage the tile states, None when it cannot be stated.
-fn tile(id: i64, kind: &str, pnl: Option<&Num>, profit: Option<&Num>, d: &totals::Denomination) -> Result<String, FiguresError> {
+fn tile(id: i64, kind: &str, pnl: Option<&Num>, profit: Option<&Num>, sums: &Sums, spark: Option<String>, d: &totals::Denomination) -> Result<String, FiguresError> {
     let mut body = String::new();
     // Figures that cannot be stated leave the tile without them: no widget, no dash.
     if let Some(pnl) = pnl {
@@ -174,6 +174,11 @@ fn tile(id: i64, kind: &str, pnl: Option<&Num>, profit: Option<&Num>, d: &totals
         if let Some(profit) = profit {
             body.push_str(&format!("<span class=\"pnl-amount\">{}{}</span>\n", if profit.is_positive() { "+" } else { "" }, shown(d, profit, 2)?));
         }
+        // D-BOTS-TABLE (3.0): the dashboard table's Invested and Value, converted as the profit is; the tiles hide them.
+        for (class, sum) in [("pnl-invested", &sums.0), ("pnl-value", &sums.1)] {
+            if let Some(sum) = sum { body.push_str(&format!("<span class=\"{class}\">{}</span>\n", shown(d, sum, 2)?)); }
+        }
+        if let Some(spark) = spark { body.push_str(&spark); }
         body.push_str("</div>\n");
     }
     Ok(format!("<div id=\"pnl_bots_{kind}_{id}\">\n{body}</div>\n"))
@@ -197,6 +202,39 @@ pub(crate) fn missing(s: &Subject, m: &Metrics, market: &dyn MarketData) -> Resu
     Ok(keys)
 }
 
+/// D-BOTS-TABLE (3.0): the table's mini P/L curve: the bot's marked chart, fitted to its own lowest and highest reading so
+/// it always fills the row's height (a flat one runs through the middle), smoothed as the headline's (`headline::spark`);
+/// its percent needs no rate. Coloured by the side it ends on. None for a sell-only bot (its P/L is not the chart's) or a
+/// chart of fewer than two points.
+fn spark(chart: &walk::Chart, plain: bool) -> Result<Option<String>, FiguresError> {
+    if !plain { return Ok(None); }
+    let reading = |serie: &Vec<Num>, i: usize| serie.get(i).map_or(Ok(crate::figures::dec::Dec::zero()), Num::to_d);
+    let track = chart.labels.iter().enumerate().map(|(i, at)| Ok((*at, reading(&chart.value, i)?, reading(&chart.invested, i)?)))
+        .collect::<Result<totals::Track, FiguresError>>()?;
+    let Some(mut history) = totals::merge(&[track])? else { return Ok(None) };
+    // Not the merge's column in front of the first reading (the zero the account made before it): the line starts where the bot did.
+    history.percent.remove(0);
+    if history.percent.len() < 2 { return Ok(None); }
+    let gain = history.percent.last().is_none_or(|n| *n >= 0.0);
+    // Onto -1..1, which `headline::spark` draws edge to edge of its 0..200 box.
+    let (low, high) = history.percent.iter().fold((f64::MAX, f64::MIN), |(l, h), n| (l.min(*n), h.max(*n)));
+    let (mid, half) = ((high + low) / 2.0, (high - low) / 2.0);
+    for n in &mut history.percent { *n = if half > 0.0 { (*n - mid) / half } else { 0.0 }; }
+    let (path, ..) = headline::spark(&history);
+    Ok(Some(format!("<svg class=\"pnl-spark is-{}\" viewBox=\"0 0 100 200\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path d=\"{}\" vector-effect=\"non-scaling-stroke\" /></svg>\n",
+        if gain { "gain" } else { "loss" }, crate::web::i18n::escape(&path))))
+}
+/// A bot's money in (`total_quote_amount_invested`) and its worth now (`total_amount_value_in_quote`), in USD as its profit
+/// is (`totals::quote_in_usd`): none with balances hidden or for a sell-only bot (its basis is not the walk's), and no worth
+/// while its prices are stale or missing.
+type Sums = (Option<Num>, Option<Num>);
+#[allow(clippy::too_many_arguments)] // the walk's figures, and the three reasons a bot shows no sums
+fn sums(c: &Connection, market: &dyn MarketData, rates: &mut totals::Rates, s: &Subject, m: &Metrics, priced: bool, plain: bool, hidden: bool) -> Result<Sums, FiguresError> {
+    if hidden || !plain { return Ok((None, None)); }
+    let invested = tile_usd(totals::quote_in_usd(c, market, rates, s.quote.as_deref(), m.total_quote_amount_invested.to_d()?))?;
+    let value = if priced && !m.prices_stale { tile_usd(totals::quote_in_usd(c, market, rates, s.quote.as_deref(), m.total_amount_value_in_quote.to_d()?))? } else { None };
+    Ok((invested, value))
+}
 /// D-SELL-ONLY-TILE: a sell-only bot's tile states its realised P/L over what the sold coins cost, and the P/L in USD as
 /// `profit_in_usd` converts; no figure when the cost is not known (`basis::of`: a cost of nothing is none). None for a
 /// bot that bought: its tile is the walk's.
@@ -317,7 +355,9 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
                     },
                     None => (plot::NOT_CHARTED.into(), None),
                 };
-                bots.insert(id.to_string(), json!({ "tile": tile(id, kind, pnl.as_ref(), profit.as_ref(), &shown_in)?, "metrics": metrics, "chart": chart, "series": series, "missing": [],
+                let sums = sums(c, market, &mut rates, &live.subject, &live.metrics, true, sell.is_none(), user.hide_balances)?;
+                let spark = match &marked { Some((m, _)) => spark(&m.metrics.chart, sell.is_none())?, None => None };
+                bots.insert(id.to_string(), json!({ "tile": tile(id, kind, pnl.as_ref(), profit.as_ref(), &sums, spark, &shown_in)?, "metrics": metrics, "chart": chart, "series": series, "missing": [],
                     "cached": cached,
                     // The page draws a chart only beside cached figures (@chart_metrics is read only unless @metrics_loading).
                     "chart_cached": cached && chart_cache }));
@@ -355,7 +395,9 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
                 Some((received, known)) => plot::render(c, &subject, &received, &missing, user.hide_balances, locale, &user.time_zone, false, Some(known), prefix, rev)?,
                 None => plot::render(c, &subject, &marked, &missing, user.hide_balances, locale, &user.time_zone, false, None, prefix, rev)?,
             };
-            bots.insert(id.to_string(), json!({ "tile": tile(id, kind, pnl.as_ref(), profit.as_ref(), &shown_in)?, "metrics": metrics, "chart": chart, "series": series, "missing": missing,
+            let sums = sums(c, market, &mut rates, &subject, &marked_live, missing.is_empty(), sell.is_none(), user.hide_balances)?;
+            let spark = spark(&marked.chart, sell.is_none())?;
+            bots.insert(id.to_string(), json!({ "tile": tile(id, kind, pnl.as_ref(), profit.as_ref(), &sums, spark, &shown_in)?, "metrics": metrics, "chart": chart, "series": series, "missing": missing,
                 // What 2.x would find in its cache (Measurable#metrics_with_current_prices): stale figures, or ones with no
                 // chart point yet, are never written, so its bot page reads them as still loading.
                 "cached": !marked_live.prices_stale && !marked_live.chart.labels.is_empty(),

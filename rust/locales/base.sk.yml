@@ -171,6 +171,7 @@ sk:
             updated: "Časové pásmo bolo aktualizované."
             current_time_is: "Toto časové pásmo sa použije v logoch bota. Podľa neho je aktuálny čas"
             currency_updated: "Zobrazovaná mena bola aktualizovaná."
+            currency_needs_market_data: "Pripojte poskytovateľa trhových dát na získanie výmenných kurzov."
             currency_is_used_for: "Zisky a súčty portfólia sa zobrazujú v tejto mene. Boti naďalej obchodujú vo svojom vlastnom kotovacom aktíve."
         two_fa:
             disabled: 'Dvojfaktorové overenie bolo vypnuté.'

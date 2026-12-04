@@ -186,7 +186,6 @@ pub async fn check_grid(script:&str,variable:&str,count:usize,selected:&[&str],m
         if matches!(mode(&name),Mode::Holdings) {
             let reason=match name.as_str(){
                 "holdings_stale"|"holdings_stale_hidden"=>Some("Tracker figures unavailable: stale prices"),
-                "holdings_fx_unavailable"=>Some("Currency conversion unavailable"),
                 "holdings_missing_price"=>Some("Tracker figures unavailable: price timestamp missing"),
                 "holdings_unpriced"|"holdings_zero_value"=>Some("Tracker figures unavailable: unpriced holdings"),
                 "holdings_unsynced"=>Some("Tracker figures unavailable: balances not yet synced with the current key"),_=>None};

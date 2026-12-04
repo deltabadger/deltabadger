@@ -1,5 +1,11 @@
 sk:
     bot:
+        grid_mode: "Mriežka"
+        table:
+            assets: "Aktíva"
+            bot: "Bot"
+            invested: "Investované"
+            value: "Hodnota"
         add_api_keys: "Pridať API kľúče pre %{exchange}"
         bot_name: 'Názov bota'
         new: "Nový bot"

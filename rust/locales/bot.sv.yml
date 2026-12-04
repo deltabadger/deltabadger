@@ -1,5 +1,11 @@
 sv:
     bot:
+        grid_mode: "Rutnätsvy"
+        table:
+            assets: "Tillgångar"
+            bot: "Bot"
+            invested: "Investerat"
+            value: "Värde"
         add_api_keys: "Lägg till API-nycklar för %{exchange}"
         bot_name: 'Botnamn'
         new: "Ny bot"

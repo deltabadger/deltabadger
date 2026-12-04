@@ -133,6 +133,11 @@ async fn ask<T:crate::venue::http::Transport>(feed:&Feed<T>,held:&Answers<'_>,ra
     }
 }
 impl Prepared {
+    /// The currency the tracker draws its money in: the display currency when its rate is held, else the figures' own
+    /// dollars (2.x's `Denomination.for`). One rule for every region of the page, so no part withholds what another shows.
+    pub fn shown(&self,c:&Connection,owner:i64,now:i64)->Result<Denomination,WebError>{
+        Ok(self.denomination(c,owner,now)?.unwrap_or_else(|| Denomination{currency:"USD".into(),rate:Dec::one()}))
+    }
     /// The same source and requested currency must still apply inside the guarded transaction.
     pub fn denomination(&self,c:&Connection,owner:i64,now:i64)->Result<Option<Denomination>,WebError>{
         let current:String=c.query_row("SELECT display_currency FROM users WHERE id=?1",[owner],|r|r.get(0))?;

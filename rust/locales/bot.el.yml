@@ -1,5 +1,11 @@
 el:
     bot:
+        grid_mode: "Προβολή πλέγματος"
+        table:
+            assets: "Περιουσιακά στοιχεία"
+            bot: "Bot"
+            invested: "Επενδυμένα"
+            value: "Αξία"
         add_api_keys: "Πρόσθεσε κλειδιά API για %{exchange}"
         bot_name: 'Όνομα bot'
         new: "Νέο bot"
