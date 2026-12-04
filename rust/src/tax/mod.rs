@@ -189,6 +189,8 @@ pub fn prepare(c: &Connection, user_id: i64, country: &str, year: i32, stablecoi
     reference.record_coins(c, user_id)?;
     reference.learn(c, &scoped)?;
     reference.learn(c, &ahead)?;
+    drop_renames(&mut scoped, &reference);
+    drop_renames(&mut ahead, &reference);
     let fx = crate::tracker::fx::FxTable::load(c)?;
     let nbp = if j.code == "PL" { Some(nbp::Nbp::load(c)?) } else { None };
     let carry = if j.code == "PL" { pl::declared(c, user_id, year)? } else { Default::default() };
@@ -284,6 +286,35 @@ type Walked = (Vec<Entry>, Vec<fifo::Tx>);
 /// An enriched row and what the report reads beside it.
 #[derive(Clone)]
 struct Entry { id: i64, row: walk::Row, tx_id: Option<String> }
+
+/// A ticker rename (Binance's LUNA to LUNC, 2022-05-28): one account's whole group, or every ungrouped row of one instant,
+/// is an unquoted, fee-free swap-out and swap-in of the same amount of one identified coin. Nothing changed hands, so no
+/// report reads them: the holding keeps its cost and date. Read as a swap, it was a disposal where swaps are taxable
+/// and, ungrouped, a swap-in with no cost to carry. Any other shape stays as it is.
+fn drop_renames(rows: &mut Vec<Stored>, reference: &Reference) {
+    let coin = |r: &Stored| {
+        let id = prices::tax_identity_of(reference, &r.base, reference.venue(&r.venue), Some(r.at.utc().date_naive()));
+        let unknown = r.base.keyed() && r.base.class() == crate::tracker::spellings::Class::Unknown;
+        let known = !(unknown || id.starts_with("unknown:") || id.starts_with("symbol:"));
+        known.then_some(id)
+    };
+    // One account's group, or (ungrouped) one account's instant.
+    type Set<'a> = (i64, Option<&'a str>, Option<At>);
+    let mut sets: HashMap<Set, Vec<usize>> = HashMap::new();
+    for (i, r) in rows.iter().enumerate() { sets.entry((r.account, r.group.as_deref(), r.group.is_none().then_some(r.at))).or_default().push(i); }
+    let mut gone = HashSet::new();
+    for set in sets.values() {
+        let &[a, b] = set.as_slice() else { continue };
+        let (x, y) = (&rows[a], &rows[b]);
+        let plain = |r: &Stored| r.quote.is_none() && r.fee_amount.as_ref().is_none_or(|f| f.is_zero());
+        if matches!((x.kind, y.kind), (Kind::SwapOut, Kind::SwapIn) | (Kind::SwapIn, Kind::SwapOut)) && x.at == y.at && plain(x) && plain(y)
+            && x.amount.is_positive() && x.amount == y.amount && coin(x).is_some_and(|c| coin(y).as_ref() == Some(&c)) {
+            gone.extend([x.id, y.id]);
+        }
+    }
+    rows.retain(|r| !gone.contains(&r.id));
+}
+
 
 impl Report {
     fn local(&self, at: At) -> NaiveDate { crate::web::timezone::local(at.utc(), &self.zone).date_naive() }
