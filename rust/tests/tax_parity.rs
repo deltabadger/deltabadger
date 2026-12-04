@@ -453,14 +453,15 @@ fn a_fee_folded_into_a_usdc_buy_keeps_the_buys_cost_in_italy() {
     assert!(csv.contains(",BTC,0.99,14850.0,10000.0,"), "{csv}");
 }
 
-/// Binance's LUNA to LUNC rename (2022-05-28, one coin since the old coin's alias reaches that day): no report reads the
-/// pair as a swap, whether swaps are taxable (US) or not (DE), grouped or not: the later sale carries the buy's cost and
-/// date. Two simultaneous ungrouped swaps of other coins sharing one leg's coin are real swaps and stay.
-fn luna_rename(grouped: bool, extra: bool) -> (Value, Value) {
+/// Binance's LUNA to LUNC rename (2022-05-28, one coin since the old coin's alias reaches that day), grouped as Binance
+/// books it: no report reads the pair as a swap, whether swaps are taxable (US) or not (PT), and the later sale carries
+/// the buy's cost and date. `at` moves the pair; `extra` adds a real BTC to ETH swap at the same instant; `fee_after`
+/// adds a fee row of the rename's group dated after it.
+fn luna_rename(grouped: bool, extra: bool, at: &str, fee_after: Option<&str>) -> (Value, Value) {
     let s = scenario("us_swap_cost_to_disposed");
     let mut tables = s["tables"].clone();
     let template = tables["account_transactions"][0].clone();
-    let row = |id: i64, entry: i64, base: &str, amount: &str, quote: Option<(&str, i64)>, at: &str| {
+    let row = |id: i64, entry: i64, base: &str, amount: &str, quote: Option<(&str, i64)>, when: &str| {
         let mut t = template.clone();
         t["id"] = json!(id);
         t["entry_type"] = json!(entry);
@@ -468,52 +469,64 @@ fn luna_rename(grouped: bool, extra: bool) -> (Value, Value) {
         t["base_amount"] = json!(amount.parse::<f64>().unwrap());
         t["quote_currency"] = json!(quote.map(|q| q.0));
         t["quote_amount"] = json!(quote.map(|q| q.1));
-        t["transacted_at"] = json!(at);
+        t["transacted_at"] = json!(when);
         t["tx_id"] = json!(format!("t{id}"));
-        t["group_id"] = json!(if grouped && matches!(entry, 2 | 3) && id < 5 { Some("swapcsv_1653767857_LUNA_LUNC") } else { None });
+        t["group_id"] = json!(if grouped && (matches!(id, 2 | 3 | 8)) { Some("swapcsv_1653767857_LUNA_LUNC") } else { None });
         t
     };
-    let mut rows = vec![row(1, 0, "LUNA", "100", Some(("USD", 1000)), "2022-05-01 10:00:00"),
-                        row(2, 3, "LUNA", "100", None, "2022-05-28 19:57:37"),
-                        row(3, 2, "LUNC", "100", None, "2022-05-28 19:57:37"),
-                        row(4, 1, "LUNC", "100", Some(("USD", 5)), "2022-06-10 10:00:00")];
-    if extra { rows.extend([row(5, 0, "BTC", "1", Some(("USD", 20000)), "2022-05-01 10:00:00"),
-                            row(6, 3, "BTC", "1", None, "2022-05-28 19:57:37"), row(7, 2, "ETH", "10", None, "2022-05-28 19:57:37")]); }
+    let mut rows = vec![row(1, 0, "LUNA", "100", Some(("USD", 1000)), "2022-05-01 10:00:00"), row(2, 3, "LUNA", "100", None, at),
+                        row(3, 2, "LUNC", "100", None, at), row(4, 1, "LUNC", "100", Some(("USD", 5)), "2023-06-10 10:00:00")];
+    if extra { rows.extend([row(5, 0, "BTC", "1", Some(("USD", 20000)), "2022-05-01 10:00:00"), row(6, 3, "BTC", "1", None, at), row(7, 2, "ETH", "10", None, at)]); }
+    if let Some(when) = fee_after { rows.push(row(8, 10, "LUNC", "1", None, when)); }
     tables["account_transactions"] = Value::Array(rows);
-    // The catalogue's LUNC (the old coin) and a Binance listing of it, the day's prices, and a dollar at one euro.
+    // The catalogue's LUNC (the old coin) and a Binance listing of it, the days' prices, and a dollar at one euro.
     let mut asset = tables["assets"].as_array().unwrap().last().unwrap().clone();
     (asset["id"], asset["external_id"], asset["name"], asset["symbol"]) = (json!(8), json!("terra-luna"), json!("LUNC"), json!("LUNC"));
     tables["assets"].as_array_mut().unwrap().push(asset);
     let mut ticker = tables["tickers"][0].clone();
     (ticker["id"], ticker["exchange_id"], ticker["base"], ticker["base_asset_id"], ticker["ticker"]) = (json!(99), json!(2), json!("LUNC"), json!(8), json!("LUNCUSD"));
     tables["tickers"].as_array_mut().unwrap().push(ticker);
-    let day = |d: &str| ["2022-05-01", "2022-05-28", "2022-06-10"].iter().position(|x| *x == d).unwrap() as i64;
-    for (i, (asset, d, price)) in [("LUNA", "2022-05-28", 2), ("LUNC", "2022-05-28", 2), ("BTC", "2022-05-28", 20000), ("ETH", "2022-05-28", 2000)].into_iter().enumerate() {
-        for cur in ["USD", "EUR"] { tables["historical_prices"].as_array_mut().unwrap().push(json!({"id": 100 + 2 * i as i64 + (cur == "EUR") as i64, "asset": asset, "currency": cur, "date": d, "price": price})); }
+    let days = ["2022-05-01", "2022-05-28", "2022-12-31", "2023-01-01", "2023-06-10"];
+    let mut id = 100;
+    for d in &days[1..4] {
+        for (asset, price) in [("LUNA", 2), ("LUNC", 2), ("BTC", 20000), ("ETH", 2000)] {
+            for cur in ["USD", "EUR"] { id += 1; tables["historical_prices"].as_array_mut().unwrap().push(json!({"id": id, "asset": asset, "currency": cur, "date": d, "price": price})); }
+        }
     }
-    for d in ["2022-05-01", "2022-05-28", "2022-06-10"] { tables["fx_rates"].as_array_mut().unwrap().push(json!({"id": 100 + day(d), "currency": "USD", "date": d, "rate": 1.0})); }
+    for d in days { id += 1; tables["fx_rates"].as_array_mut().unwrap().push(json!({"id": id, "currency": "USD", "date": d, "rate": 1.0})); }
     (s, tables)
 }
 
+const RENAME_AT: &str = "2022-05-28 19:57:37";
+
+fn rename_report(country: &str, year: i32, grouped: bool, extra: bool, at: &str, fee_after: Option<&str>) -> String {
+    let (mut s, tables) = luna_rename(grouped, extra, at, fee_after);
+    s["year"] = json!(year);
+    report(&s, &tables, country)
+}
+fn disposals(csv: &str) -> Vec<&str> { csv.lines().filter(|l| l.starts_with("202")).collect() }
+
 #[test]
 fn a_ticker_rename_is_no_swap_in_any_report() {
-    let run = |country: &str, grouped: bool, extra: bool| {
-        let (mut s, tables) = luna_rename(grouped, extra);
-        s["year"] = json!(2022);
-        report(&s, &tables, country)
-    };
-    for (country, grouped) in [("US", true), ("US", false), ("DE", true), ("DE", false)] {
-        let csv = run(country, grouped, false);
-        let sales: Vec<&str> = csv.lines().filter(|l| l.starts_with("2022-")).collect();
-        assert_eq!(sales.len(), 1, "{country} grouped {grouped}: {csv}");
-        assert!(sales[0].starts_with("2022-06-10T10:00:00Z,2022-05-01T10:00:00Z,LUNC,100.0,5.0,1000.0,-995.0,"), "{country} grouped {grouped}: {csv}");
+    // US (swaps taxable) and PT (not): the only disposal is the sale, with the buy's cost and date, in either year.
+    for country in ["US", "PT"] {
+        assert!(disposals(&rename_report(country, 2022, true, false, RENAME_AT, None)).is_empty(), "{country}");
+        let csv = rename_report(country, 2023, true, false, RENAME_AT, None);
+        let sale = disposals(&csv);
+        assert_eq!(sale.len(), 1, "{country}: {csv}");
+        assert!(sale[0].starts_with("2023-06-10T10:00:00Z,2022-05-01T10:00:00Z,LUNC,100.0,5.0,1000.0,-995.0,"), "{country}: {csv}");
     }
     // Denmark notes the swaps it valued: the rename is none.
-    assert!(!run("DK", true, false).contains("2022-05-28"), "{}", run("DK", true, false));
-    // Grouped, the rename is its own group beside a real BTC to ETH swap at the same instant: the swap still disposes.
-    let csv = run("US", true, true);
-    assert!(csv.contains("2022-05-28T19:57:37Z,2022-05-01T10:00:00Z,BTC,1.0,20000.0,20000.0,0.0,") && !csv.contains(",LUNA,"), "{csv}");
-    // Ungrouped, four rows share the instant: which legs pair is unclear, so nothing is read as a rename.
-    let csv = run("US", false, true);
-    assert!(csv.contains("2022-05-28T19:57:37Z,2022-05-01T10:00:00Z,LUNC,100.0,200.0,1000.0,-800.0,") && csv.contains(",BTC,1.0,"), "{csv}");
+    let csv = rename_report("DK", 2022, true, false, RENAME_AT, None);
+    assert!(!csv.contains("2022-05-28"), "{csv}");
+    // Beside a real BTC to ETH swap at the same instant (ungrouped), the swap alone disposes.
+    let csv = rename_report("US", 2022, true, true, RENAME_AT, None);
+    assert_eq!(disposals(&csv).len(), 1, "{csv}");
+    assert!(disposals(&csv)[0].starts_with("2022-05-28T19:57:37Z,2022-05-01T10:00:00Z,BTC,1.0,20000.0,20000.0,0.0,"), "{csv}");
+    // Ungrouped legs carry no evidence they belong together: the swap stays a disposal where swaps are taxable.
+    let csv = rename_report("US", 2022, false, false, RENAME_AT, None);
+    assert!(csv.contains("2022-05-28T19:57:37Z,2022-05-01T10:00:00Z,LUNC,100.0,200.0,1000.0,-800.0,"), "{csv}");
+    // A third row of the group past the year's end: the group is three rows in every year's report, so no rename.
+    let csv = rename_report("US", 2022, true, false, "2022-12-31 12:00:00", Some("2023-01-01 12:00:00"));
+    assert!(csv.contains("2022-12-31T12:00:00Z,2022-05-01T10:00:00Z,LUNC,100.0,200.0,1000.0,-800.0,"), "{csv}");
 }
