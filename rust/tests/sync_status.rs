@@ -82,9 +82,18 @@ fn the_states_move_without_replacing_a_success() {
 #[test]
 fn a_held_success_releases_its_id_and_keeps_its_own_end() {
     let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/javascript/controllers/flash_stack_controller.js")).unwrap();
-    let held = js.find("pending.add(wait)").expect("each held success is added to the set");
-    let released = js[..held].rfind("t.removeAttribute(\"id\")").expect("its id released");
-    assert!(js[released..held].contains("const wait = () =>"), "released before it waits");
+    // The held branch: right after the early end (no refresh to wait for), its first statement releases the id, before
+    // it waits; then the wait joins the set.
+    let early = "shown >= refreshing) return end()";
+    let held = &js[js.find(early).expect("the early end") + early.len()..];
+    let code: Vec<&str> = held[..held.find("pending.add(wait)").expect("each held success is added to the set")].lines()
+        .map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+    assert_eq!(code.first(), Some(&"t.removeAttribute(\"id\")"), "its id released first: {code:?}");
+    assert!(code.iter().any(|l| l.starts_with("const wait = () =>")), "{code:?}");
+    // The node is the one under the id when the remove renders (an append in the same frame may have replaced it).
+    let render = js.find("e.detail.render = (element) => {").expect("render wrapped");
+    assert!(js[render..].trim_start_matches("e.detail.render = (element) => {").trim_start().lines().find(|l| !l.trim().is_empty() && !l.trim().starts_with("//"))
+                .is_some_and(|l| l.trim() == "const t = document.getElementById(stream.getAttribute(\"target\"))"), "looked up at render time");
     assert!(js.contains("const pending = new Set()") && !js.contains("pending = ()") && !js.contains("pending = null"), "no single shared end");
     assert!(js.contains("pending.delete(wait)") && js.contains("ends.forEach((end) => end())"), "every held success ends");
 }

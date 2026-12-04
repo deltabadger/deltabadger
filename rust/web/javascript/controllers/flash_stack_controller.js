@@ -72,25 +72,28 @@ export default class extends Controller {
     const stream = e.target
     if (stream.getAttribute("action") === "refresh") { refreshing = Date.now(); visited = ""; shown = 0; return }
     if (stream.getAttribute("action") !== "remove") return
-    const t = document.getElementById(stream.getAttribute("target"))
-    if (!t?.matches(".salert") || !this.element.contains(t)) return
-    const end = (done = stream.hasAttribute("data-done")) => {
-      if (!t.isConnected) return
-      // Being sent away right now: it ends once its leaving has (hidden, it still shows how it ended).
-      if (t.dataset.state === "out") return setTimeout(() => end(done), 300)
-      if (done && t.dataset.done) {
-        t.removeAttribute("id")
-        t.classList.replace("salert--syncing", "salert--success")
-        t.classList.remove("hidden")
-        delete t.dataset.dismissed
-        const text = t.querySelector(".toast__text") || t
-        text.textContent = t.dataset.done
-      } else if (t.classList.contains("hidden")) t.remove()
-      else this.dismiss(t, false, true)
-    }
-    e.detail.render = () => {
+    const render = e.detail.render
+    // The toast it removes is the one under its id when it renders (an append in the same frame may have replaced it).
+    e.detail.render = (element) => {
+      const t = document.getElementById(stream.getAttribute("target"))
+      if (!t?.matches(".salert") || !this.element.contains(t)) return render(element)
+      const end = (done = stream.hasAttribute("data-done")) => {
+        if (!t.isConnected) return
+        // Being sent away right now: it ends once its leaving has (hidden, it still shows how it ended).
+        if (t.dataset.state === "out") return setTimeout(() => end(done), 300)
+        if (done && t.dataset.done) {
+          t.removeAttribute("id")
+          t.classList.replace("salert--syncing", "salert--success")
+          t.classList.remove("hidden")
+          delete t.dataset.dismissed
+          const text = t.querySelector(".toast__text") || t
+          text.textContent = t.dataset.done
+        } else if (t.classList.contains("hidden")) t.remove()
+        else this.dismiss(t, false, true)
+      }
       if (!(Date.now() - refreshing < 15000) || !stream.hasAttribute("data-done") || shown >= refreshing) return end()
-      // Its id is released now: a later toast under the same id (the tracker updating) is a new one, never this success.
+      // Held for its refresh: its id is released now, so a later toast under the same id (the tracker updating) is a new
+      // one, never this success.
       t.removeAttribute("id")
       // A refresh that never renders cannot vouch for the numbers: the toast goes, without its success message.
       const timer = setTimeout(() => { if (pending.delete(wait)) end(false) }, 15000)
