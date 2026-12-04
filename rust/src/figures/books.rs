@@ -44,12 +44,15 @@ impl Ledger {
 pub struct Books {
     pub cash: Num, pub contributed: Num, pub realised_cash: Num, pub realised_pnl: Num,
     pub estimated_cash: Num, pub divested: Num,
+    /// A rebalance sale has been booked: from then on 2.x's flight basis was a BigDecimal, and a buy leg with nothing in
+    /// flight added its decimal zero to the bought asset's cost (an Integer zero before).
+    pub swapped: bool,
 }
 
 impl Default for Books {
     fn default() -> Self {
         let zero = || Num::Int(0);
-        Self { cash: zero(), contributed: zero(), realised_cash: zero(), realised_pnl: zero(), estimated_cash: zero(), divested: zero() }
+        Self { cash: zero(), contributed: zero(), realised_cash: zero(), realised_pnl: zero(), estimated_cash: zero(), divested: zero(), swapped: false }
     }
 }
 
@@ -79,19 +82,20 @@ impl Books {
 
     /// Takes the sold fraction's cost off the holding and hands it back. Base the bot never bought carries no cost
     /// of ours: it is valued at what it fetched, and counted as money that came in.
-    /// `truncated`: the cost left behind is cut toward zero at 18 places and the rest released, so a holding swapped
-    /// in and out again and again does not grow digits (the rebalance sale's path only).
+    /// `truncated`: the cost left behind, `invested × (held − amount) / held`, is cut toward zero at 18 places and the
+    /// rest released, so a holding swapped in and out again and again does not grow digits (the rebalance sale's path
+    /// only; a sale of all of it releases all of it, in 2.x's kind).
     fn release_basis(&mut self, ledger: &mut Ledger, key: &str, amount: &Num, quote: &Num, truncated: bool) -> Result<Num, NumError> {
         let entry = ledger.entry(key);
         let held = entry.amount.clone();
         let released = if held.is_positive() {
-            let sold_fraction = Num::min2(amount.div(&held)?, Num::Int(1))?;
-            let mut released = entry.invested.mul(&sold_fraction)?;
-            let mut remaining = entry.invested.sub(&released)?;
-            if truncated {
-                remaining = Num::Dec(remaining.to_d()?.truncate(18)?);
-                released = entry.invested.sub(&remaining)?;
-            }
+            let (released, remaining) = if truncated && amount.lt(&held)? {
+                let remaining = Num::Dec(entry.invested.mul(&held.sub(amount)?)?.div(&held)?.to_d()?.truncate(18)?);
+                (entry.invested.sub(&remaining)?, remaining)
+            } else {
+                let released = entry.invested.mul(&Num::min2(amount.div(&held)?, Num::Int(1))?)?;
+                (released.clone(), entry.invested.sub(&released)?)
+            };
             entry.invested = remaining;
             released
         } else {
@@ -109,11 +113,15 @@ impl Books {
         let held = ledger.entry(key).amount.clone();
         let owned = Num::min2(amount.clone(), held.clone())?;
         let excess_proceeds = quote.mul(&amount.sub(&owned)?)?.div(amount)?;
-        let released = if owned.is_positive() { self.release_basis(ledger, key, &owned, quote, true)? } else { Num::Int(0) };
-        ledger.entry(key).amount = Num::max2(held.sub(amount)?, Num::Int(0))?;
+        // The whole sale goes to the release, as in 2.x: past the holding it releases all of it, in 2.x's kind.
+        let released = if owned.is_positive() { self.release_basis(ledger, key, amount, quote, true)? } else {
+            ledger.entry(key).amount = Num::max2(held.sub(amount)?, Num::Int(0))?;
+            Num::Int(0)
+        };
         if excess_proceeds.is_positive() { self.contributed = self.contributed.add(&excess_proceeds)?; }
         self.realised_pnl = self.realised_pnl.add(&quote.sub(&released)?.sub(&excess_proceeds)?)?;
         self.cash = self.cash.add(quote)?;
+        self.swapped = true;
         Ok(())
     }
 
@@ -142,11 +150,11 @@ impl Books {
         Ok(())
     }
 
-    /// A swap's buy leg costs the cash in flight it consumes; with none in flight it books no cost, as 2.x.
+    /// A swap's buy leg costs the cash in flight it consumes; with none in flight it books no cost, as 2.x (in 2.x's kind).
     pub fn rebalance_buy(&mut self, ledger: &mut Ledger, key: &str, amount: &Num, quote: &Num) -> Result<(), NumError> {
         let entry = ledger.entry(key);
         let cash = Num::Dec(self.cash.to_d()?);
-        let moved = if cash.is_positive() { Num::min2(quote.clone(), cash.clone())? } else { Num::Int(0) };
+        let moved = if cash.is_positive() { Num::min2(quote.clone(), cash.clone())? } else if self.swapped { Num::Dec(super::dec::Dec::zero()) } else { Num::Int(0) };
         entry.invested = entry.invested.add(&moved)?;
         self.cash = Num::max2(cash.sub(quote)?, Num::Int(0))?;
         entry.amount = entry.amount.add(amount)?;
@@ -241,7 +249,10 @@ mod tests {
         assert_eq!((invested(&ledger, "B"), s(&books.cash)), ("1.0".into(), "2.0".into()));
         books.regular_buy(&mut ledger, "C", &n("1"), &n("5")).unwrap();
         assert_eq!((invested(&ledger, "C"), s(&books.cash), s(&books.contributed)), ("5.0".into(), "0.0".into(), "6.0".into()));
-        // An orphan buy leg books no cost, as 2.x.
+        // An orphan buy leg books no cost, as 2.x: after a swap, its decimal zero.
+        books.rebalance_buy(&mut ledger, "D", &n("1"), &n("4")).unwrap();
+        assert!(matches!(&ledger.get("D").unwrap().invested, Num::Dec(d) if d.is_zero()));
+        let (mut ledger, mut books) = (Ledger::default(), Books::default());
         books.rebalance_buy(&mut ledger, "D", &n("1"), &n("4")).unwrap();
         assert_eq!(ledger.get("D").unwrap().invested, Num::Int(0));
     }
@@ -267,6 +278,16 @@ mod tests {
         books.rebalance_buy(&mut ledger, "B", &n("2"), &n("80")).unwrap();
         let estimate = books.unpriced_liquidation(&mut ledger, "B", &Dec::parse("2").unwrap()).unwrap();
         assert_eq!((s(&estimate), s(&books.estimated_cash)), ("80.0".into(), "80.0".into()));
+    }
+
+    #[test]
+    fn a_rebalance_sale_at_cost_realises_exactly_nothing() {
+        // 3 units bought for 3, 2 sold for 2: the third left costs exactly 1 (2/3 is never rounded on the way).
+        let (mut ledger, mut books) = (Ledger::default(), Books::default());
+        books.regular_buy(&mut ledger, "A", &n("3"), &n("3")).unwrap();
+        books.rebalance_sell(&mut ledger, "A", &n("2"), &n("2")).unwrap();
+        assert_eq!(invested(&ledger, "A"), "1.0");
+        assert!(books.realised_pnl.is_zero(), "the tile hides: {:?}", books.realised_pnl);
     }
 
     #[test]

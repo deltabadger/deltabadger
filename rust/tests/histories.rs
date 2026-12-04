@@ -301,10 +301,10 @@ async fn r9e_damaged_cap_tick_and_stop() {
 }
 
 /// D-REBALANCE-REALISES: every rebalance sale releases cost and leaves the rest cut at 18 places, so a holding swapped
-/// out and back a thousand times keeps a short cost, and the engine walk and the figures walk (what rebalance valuation
-/// reads) stay within their arithmetic budget, before and after an unpriced liquidation of all of it.
-#[test]
-fn a_thousand_swaps_keep_the_walks_within_budget() {
+/// out and back a thousand times keeps a short cost, and the engine walk, the figures walk and the rebalance valuation
+/// stay within their arithmetic budget, before and after an unpriced liquidation of all of it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_thousand_swaps_keep_the_walks_within_budget() {
     let (_d, o, s) = common::install_alpaca();
     let c = &o.primary;
     let (b, _) = seed::add_eth_sol(c, &s);
@@ -328,6 +328,16 @@ fn a_thousand_swaps_keep_the_walks_within_budget() {
     }
     let bot = model::load_bot(c, id).unwrap();
     let at = start + Duration::days(1);
+    basket::refresh_composition(c, &bot, at).unwrap().unwrap();
+    // The rebalance valuation at scripted prices: the walk, then each member's value and target.
+    let transport = common::scripted::script(json!({}));
+    let venue = common::scripted::venue(&transport);
+    let valued = || async {
+        let (_, entries) = deltabadger::engine::rebalance::value(c, &venue, &bot, at, &[]).await.unwrap()
+            .unwrap_or_else(|_| panic!("the rebalance valuation failed"));
+        let entries = entries.expect("the composition is valued");
+        entries.iter().map(|e| (e.asset_id, e.amount.to_s_f(), e.value.to_s_f(), e.target.to_s_f())).collect::<Vec<_>>()
+    };
     let figures = || walk::metrics(c, &db::Subject::load(c, id).unwrap(), At::from_utc(at).unwrap()).unwrap();
     let m = figures();
     let (_, a) = m.asset_breakdown.iter().find(|(_, h)| !h.amount.is_zero() && h.amount.to_d().unwrap().to_s_f() == "3.0").unwrap();
@@ -335,8 +345,11 @@ fn a_thousand_swaps_keep_the_walks_within_budget() {
     assert!(cost.split('.').nth(1).unwrap().len() <= 18, "the cost stays short: {cost}");
     assert!(!m.realised_pnl.is_zero());
     assert_eq!(basket::walk(c, &bot, at).unwrap().amounts[&s.btc].to_s_f(), "3.0");
+    let pair = |btc: &str, value: &str| vec![(s.btc, btc.to_string(), value.to_string(), "0.5".to_string()), (b, "0.0".into(), "0.0".into(), "0.5".into())];
+    assert_eq!(valued().await, pair("3.0", "192000.0"), "valued at 64000 a unit, half and half");
     row(s.btc, true, "LIQUIDATION", "3", None);
     let m = figures();
     assert!(m.estimated_proceeds.is_positive());
     assert!(basket::walk(c, &bot, at).unwrap().amounts[&s.btc].is_zero());
+    assert_eq!(valued().await, pair("0.0", "0.0"), "nothing left to value, the targets stand");
 }

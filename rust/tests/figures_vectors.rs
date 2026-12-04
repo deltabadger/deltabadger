@@ -191,9 +191,9 @@ impl Model {
         let at = self.at(key);
         let (_, held, invested) = self.assets[at].clone();
         let released = if held.is_positive() {
-            let fraction = amount.div(&held).unwrap().min(Dec::one());
-            let mut remaining = (&invested - &(&invested * &fraction).unwrap()).unwrap();
-            if cut { remaining = remaining.truncate(18).unwrap(); }
+            let remaining = if cut && *amount < held { (&invested * &(&held - amount).unwrap()).unwrap().div(&held).unwrap().truncate(18).unwrap() } else {
+                (&invested - &(&invested * &amount.div(&held).unwrap().min(Dec::one())).unwrap()).unwrap()
+            };
             self.assets[at].2 = remaining.clone();
             (&invested - &remaining).unwrap()
         } else {
@@ -297,6 +297,10 @@ fn every_kind_of_fill_moves_the_books_as_v2_moves_them() {
             else { assert_eq!(d(&books.contributed), (&v2_contributed + &model.excess).unwrap(), "contributed after step {i}: {step}"); }
             let units: Vec<Value> = ledger.0.iter().map(|(key, entry)| serde_json::json!([key, tagged(&entry.amount)])).collect();
             assert_eq!(Value::Array(units), Value::Array(step[9].as_array().unwrap().iter().map(|e| serde_json::json!([e[0], e[1]])).collect()), "units after step {i}: {step}");
+            // Each cost in 2.x's kind (an Integer zero stays one, a decimal one stays decimal).
+            let kind = |v: &Value| v.as_object().unwrap().keys().next().unwrap().clone();
+            let costs: Vec<String> = ledger.0.iter().map(|(_, entry)| kind(&tagged(&entry.invested))).collect();
+            assert_eq!(costs, step[9].as_array().unwrap().iter().map(|e| kind(&e[2])).collect::<Vec<_>>(), "cost kinds after step {i}: {step}");
             let entries: Vec<Value> = ledger.0.iter().map(|(key, entry)| serde_json::json!([key, tagged(&entry.amount), tagged(&entry.invested)])).collect();
             let same = Value::Array(entries) == step[9] && tagged(&books.contributed) == step[8]["contributed"] && tagged(&books.realised_pnl) == step[8]["realised_pnl"];
             // Without a rebalance sale the history is 2.x's to the tag.
