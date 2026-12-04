@@ -1790,7 +1790,8 @@ mod tests {
     fn binance_luna_rename_pair_as_fifo_reads_it() {
         let mut seen = vec![];
         for (taxable, grouped) in [(true, false), (true, true), (false, false), (false, true)] {
-            let leg = |uid, kind, value: &str| { let mut t = if grouped { swap_leg(uid, kind, "LUNC", "100", value, 1) } else { row(uid, kind, "LUNC", "100", value, 1, "a") }; t.asset = "terra-luna".into(); t };
+            // The same unquoted legs either way: only the group differs.
+            let leg = |uid, kind, value: &str| { let mut t = swap_leg(uid, kind, "LUNC", "100", value, 1); if !grouped { t.row.group = None; } t.asset = "terra-luna".into(); t };
             let mut buy = row(0, Kind::Buy, "LUNC", "100", "1000", 0, "a");
             buy.asset = "terra-luna".into();
             let mut sale = row(3, Kind::Sell, "LUNC", "100", "5", 2, "a");
@@ -1800,10 +1801,12 @@ mod tests {
             f.calculate(&rows).unwrap();
             seen.push((taxable, grouped, f.disposals.iter().map(|x| (x.source, x.cost_basis.to_s_f(), x.gain_loss.to_s_f())).collect::<Vec<_>>()));
         }
-        // Recorded 2026-12-04: the swap-out is a disposal of the bought lot (its whole basis, a loss) and the swap-in a new
-        // lot at the day's value, unless swaps are not taxable and the two legs share a group (then the basis carries).
+        // Recorded 2026-12-04, unquoted legs: with swaps taxable (grouped or not) the swap-out disposes the bought lot (its
+        // whole basis, a loss) and the swap-in is a new lot at the day's value. Swaps not taxable: grouped, the basis carries
+        // to the sale; ungrouped, nothing is disposed at the swap, but the bought basis does not reach the sale either.
         let disposed = vec![(1, "1000.0".to_string(), "-998.0".to_string()), (3, "2.0".to_string(), "3.0".to_string())];
-        assert_eq!(seen, [(true, false, disposed.clone()), (true, true, disposed.clone()), (false, false, disposed),
+        assert_eq!(seen, [(true, false, disposed.clone()), (true, true, disposed),
+                          (false, false, vec![(3, "2.0".to_string(), "3.0".to_string())]),
                           (false, true, vec![(3, "1000.0".to_string(), "-995.0".to_string())])]);
     }
 
