@@ -455,3 +455,27 @@ async fn mcp_reads_ask_the_keys_own_modes_host() {
         assert!(!asked.is_empty() && asked.iter().all(|k|k.starts_with(&format!("GET {host}/"))),"{mode}: {asked:?}");
     }
 }
+
+/// D-REBALANCE-REALISES: a one-asset basket's average buy price (MCP's get_bot_details, REST's bot details) is what its
+/// holding cost: bought in a swap for 80, not the 100 the sold asset had cost (2.x carried that over).
+#[test]
+fn a_one_asset_baskets_average_price_is_what_the_swap_paid() {
+    use common::seed::{self,BotSpec};
+    use deltabadger::web::{bearer::Bearer,mcp::tools::{self,Called}};
+    let (dir,o,s)=common::install_alpaca();
+    let c=&o.primary;
+    let (eth,_)=seed::add_eth_sol(c,&s);
+    let bot=seed::insert_bot(c,&s,&BotSpec::weekly(60.0,"2026-09-01 10:00:00"));
+    for (n,asset,side,kind,amount,quote,price) in [(1,eth,0,"REGULAR","1","100","100"),(2,eth,1,"REBALANCE","1","80","80"),(3,s.btc,0,"REBALANCE","2","80","40")] {
+        let tx=seed::insert_row(c,&s,bot,asset,&json!({"external_status":2,"external_id":format!("O-{n}"),"side":side,"amount":amount,"amount_exec":amount,
+            "quote_amount":quote,"quote_amount_exec":quote,"price":price,"created_at":format!("2026-09-10 12:00:0{n}")}));
+        c.execute("UPDATE transactions SET transaction_type=?1 WHERE id=?2",rusqlite::params![kind,tx]).unwrap();
+    }
+    c.execute("UPDATE users SET time_zone='UTC'",[]).unwrap();
+    c.execute("INSERT INTO oauth_applications(name,uid,personal_access_token,personal_owner_id,created_at,updated_at) VALUES('test','test',1,?1,'2026-09-10','2026-09-10')",[s.user_id]).unwrap();
+    let who=Bearer{user_id:s.user_id,application_id:c.last_insert_rowid(),token_id:1};
+    let app=web::app(dir.path(),web::SECRET,TestClock::at(AT));
+    let Called::Done(result)=tools::call(c,&app,who,"get_bot_details",&json!({"bot_id":bot})).unwrap() else{panic!("local details read")};
+    let text=result["content"][0]["text"].as_str().unwrap();
+    assert!(text.ends_with("Total invested: 100.0 USD\nCurrent value: 80.0 USD\nP/L: -20.0%\nAverage buy price: 40.0 USD\nTotal acquired: 2.0 BTC"),"{text}");
+}

@@ -171,41 +171,142 @@ fn tax_lots_cost_lose_shrink_and_split_as_v2_computes_them() {
     assert!(unknown > 10 && losses > 10, "the three verdicts are all met: {unknown} unknown, {losses} losses");
 }
 
+/// D-REBALANCE-REALISES written out on its own, per asset: a rebalance sale realises what it fetched less the cost it
+/// releases (the cost left behind cut at 18 places), base sold beyond the holding is money that came in, and the buy
+/// leg costs the cash in flight it consumes. Every other branch as 2.x.
+struct Model { assets: Vec<(String, Dec, Dec)>, cash: Dec, contributed: Dec, excess: Dec, realised_cash: Dec, realised_pnl: Dec, estimated_cash: Dec, divested: Dec }
+
+impl Model {
+    fn new() -> Model {
+        let z = Dec::zero;
+        Model { assets: vec![], cash: z(), contributed: z(), excess: z(), realised_cash: z(), realised_pnl: z(), estimated_cash: z(), divested: z() }
+    }
+    fn at(&mut self, key: &str) -> usize {
+        if let Some(at) = self.assets.iter().position(|(k, ..)| k == key) { return at; }
+        self.assets.push((key.into(), Dec::zero(), Dec::zero()));
+        self.assets.len() - 1
+    }
+    /// The cost `amount` takes off the holding (with nothing held: the quote, which came in from outside).
+    fn release(&mut self, key: &str, amount: &Dec, quote: &Dec, cut: bool) -> Dec {
+        let at = self.at(key);
+        let (_, held, invested) = self.assets[at].clone();
+        let released = if held.is_positive() {
+            let fraction = amount.div(&held).unwrap().min(Dec::one());
+            let mut remaining = (&invested - &(&invested * &fraction).unwrap()).unwrap();
+            if cut { remaining = remaining.truncate(18).unwrap(); }
+            self.assets[at].2 = remaining.clone();
+            (&invested - &remaining).unwrap()
+        } else {
+            self.contributed = (&self.contributed + quote).unwrap();
+            quote.clone()
+        };
+        self.assets[at].1 = (&held - amount).unwrap().max(Dec::zero());
+        released
+    }
+    /// A sale split into the units held (`cut`: the rebalance path) and the base sold beyond them.
+    fn sale(&mut self, key: &str, amount: &Dec, quote: &Dec, cut: bool) {
+        let at = self.at(key);
+        let held = self.assets[at].1.clone();
+        let owned = amount.clone().min(held.clone());
+        let excess = (quote * &(amount - &owned).unwrap()).unwrap().div(amount).unwrap();
+        let released = if owned.is_positive() { self.release(key, &owned, quote, cut) } else { Dec::zero() };
+        self.assets[at].1 = (&held - amount).unwrap().max(Dec::zero());
+        self.contributed = (&self.contributed + &excess).unwrap();
+        // 2.x contributed a rebalance sale's whole quote with nothing held, and nothing with some held.
+        if cut && owned.is_positive() { self.excess = (&self.excess + &excess).unwrap(); }
+        self.realised_pnl = (&self.realised_pnl + &(&(quote - &released).unwrap() - &excess).unwrap()).unwrap();
+    }
+    fn buy(&mut self, key: &str, amount: &Dec, cost: &Dec) {
+        let at = self.at(key);
+        self.assets[at].1 = (&self.assets[at].1 + amount).unwrap();
+        self.assets[at].2 = (&self.assets[at].2 + cost).unwrap();
+    }
+    fn step(&mut self, fill: Option<Fill>, key: &str, amount: &Dec, quote: &Dec) {
+        let add = |a: &Dec, b: &Dec| (a + b).unwrap();
+        match fill {
+            None => { self.release(key, amount, quote, false); self.estimated_cash = add(&self.estimated_cash, quote); }
+            Some(Fill::RebalanceSell) => { self.sale(key, amount, quote, true); self.cash = add(&self.cash, quote); }
+            Some(Fill::RegularSell) => { self.sale(key, amount, quote, false); self.divested = add(&self.divested, quote); }
+            Some(Fill::LiquidationSell) => {
+                let released = self.release(key, amount, quote, false);
+                self.realised_cash = add(&self.realised_cash, quote);
+                self.realised_pnl = add(&self.realised_pnl, &(quote - &released).unwrap());
+            }
+            Some(Fill::RebalanceBuy) => {
+                let moved = if self.cash.is_positive() { quote.clone().min(self.cash.clone()) } else { Dec::zero() };
+                self.cash = (&self.cash - quote).unwrap().max(Dec::zero());
+                self.buy(key, amount, &moved);
+            }
+            Some(Fill::RegularBuy) => {
+                let from_flight = if self.cash.is_positive() { quote.clone().min(self.cash.clone()) } else { Dec::zero() };
+                self.cash = (&self.cash - &from_flight).unwrap();
+                self.contributed = add(&self.contributed, &(quote - &from_flight).unwrap());
+                self.buy(key, amount, quote);
+            }
+            Some(Fill::RedeployBuy) => {
+                let from_realised = quote.clone().min(self.realised_cash.clone());
+                self.realised_cash = (&self.realised_cash - &from_realised).unwrap();
+                self.contributed = add(&self.contributed, &(quote - &from_realised).unwrap());
+                self.buy(key, amount, quote);
+            }
+        }
+    }
+}
+
 #[test]
 fn every_kind_of_fill_moves_the_books_as_v2_moves_them() {
     let v = vectors();
     let histories = v["books"].as_array().unwrap();
     assert_eq!(histories.len(), 250);
     let mut branches = std::collections::BTreeMap::new();
+    let mut diverging = 0;
     for steps in histories {
-        let (mut ledger, mut books) = (Ledger::default(), Books::default());
+        let (mut ledger, mut books, mut model) = (Ledger::default(), Books::default(), Model::new());
+        let rebalance_sale = steps.as_array().unwrap().iter().any(|step| step[5] != true && Fill::of(step[0] == "sell", step[1].as_str().unwrap()) == Fill::RebalanceSell);
+        let mut diverged = false;
         for (i, step) in steps.as_array().unwrap().iter().enumerate() {
             let (sell, kind, key) = (step[0] == "sell", step[1].as_str().unwrap(), step[2].as_str().unwrap());
             let (amount, quote) = (Num::Dec(dec(&step[3])), Num::Dec(dec(&step[4])));
-            let branch = if step[5] == true {
+            let (branch, fill) = if step[5] == true {
                 books.unpriced_sell(&mut ledger, key, &amount, &quote).unwrap();
-                "unpriced_sell"
+                ("unpriced_sell", None)
             } else {
                 let fill = Fill::of(sell, kind);
                 books.apply(&mut ledger, fill, key, &amount, &quote).unwrap();
-                match fill {
+                (match fill {
                     Fill::RebalanceSell => "sell", Fill::LiquidationSell => "liquidation_sell", Fill::RegularSell => "regular_sell",
                     Fill::RebalanceBuy => "rebalance_buy", Fill::RedeployBuy => "redeploy_buy", Fill::RegularBuy => "regular_buy",
-                }
+                }, Some(fill))
             };
+            model.step(fill, key, &dec(&step[3]), &dec(&step[4]));
             assert_eq!(branch, step[6].as_str().unwrap(), "step {i} of {steps}");
             *branches.entry(branch).or_insert(0) += 1;
+            // The new rule, as the model has it: every sum and every holding.
+            let d = |n: &Num| n.to_d().unwrap();
+            let sums = [&books.cash, &books.contributed, &books.realised_cash, &books.realised_pnl, &books.estimated_cash, &books.divested].map(d);
+            assert_eq!(sums, [&model.cash, &model.contributed, &model.realised_cash, &model.realised_pnl, &model.estimated_cash, &model.divested].map(Dec::clone), "books after step {i}: {step}");
+            let holdings: Vec<(String, Dec, Dec)> = ledger.0.iter().map(|(k, e)| (k.clone(), d(&e.amount), d(&e.invested))).collect();
+            assert_eq!(holdings, model.assets, "ledger after step {i}: {step}");
+            // What the divergence leaves alone is 2.x's to the tag: the money in flight and waiting, and the units.
             assert_eq!(tagged(&books.uninvested_cash().unwrap()), step[7], "uninvested cash after step {i}: {step}");
-            let got = serde_json::json!({
-                "basis": tagged(&books.basis), "cash": tagged(&books.cash), "contributed": tagged(&books.contributed), "realised_cash": tagged(&books.realised_cash),
-                "realised_pnl": tagged(&books.realised_pnl), "estimated_cash": tagged(&books.estimated_cash), "divested": tagged(&books.divested),
-            });
-            assert_eq!(got, step[8], "books after step {i}: {step}");
+            for (field, n) in [("cash", &books.cash), ("realised_cash", &books.realised_cash), ("estimated_cash", &books.estimated_cash), ("divested", &books.divested)] {
+                assert_eq!(tagged(n), step[8][field], "{field} after step {i}: {step}");
+            }
+            let v2_contributed = num(&step[8]["contributed"]).to_d().unwrap();
+            if model.excess.is_zero() { assert_eq!(tagged(&books.contributed), step[8]["contributed"], "contributed after step {i}: {step}"); }
+            else { assert_eq!(d(&books.contributed), (&v2_contributed + &model.excess).unwrap(), "contributed after step {i}: {step}"); }
+            let units: Vec<Value> = ledger.0.iter().map(|(key, entry)| serde_json::json!([key, tagged(&entry.amount)])).collect();
+            assert_eq!(Value::Array(units), Value::Array(step[9].as_array().unwrap().iter().map(|e| serde_json::json!([e[0], e[1]])).collect()), "units after step {i}: {step}");
             let entries: Vec<Value> = ledger.0.iter().map(|(key, entry)| serde_json::json!([key, tagged(&entry.amount), tagged(&entry.invested)])).collect();
-            assert_eq!(Value::Array(entries), step[9], "ledger after step {i}: {step}");
+            let same = Value::Array(entries) == step[9] && tagged(&books.contributed) == step[8]["contributed"] && tagged(&books.realised_pnl) == step[8]["realised_pnl"];
+            // Without a rebalance sale the history is 2.x's to the tag.
+            assert!(rebalance_sale || same, "a history with no rebalance sale moves as 2.x after step {i}: {step}");
+            diverged |= !same;
         }
+        if diverged { diverging += 1; }
     }
     assert_eq!(branches.len(), 7, "every branch is met: {branches:?}");
+    assert!(diverging > 0, "D-REBALANCE-REALISES moves some recorded history");
 }
 
 // ---- the walk: how a row is read, a split ratio, the profit ratio, and the pin of the 2.x being mirrored ----

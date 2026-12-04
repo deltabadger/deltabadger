@@ -21,6 +21,36 @@ const SCENARIOS: usize = 183;
 /// `a_security_split_never_restates_the_coin`.
 const DIVERGENT: [&str; 4] = ["pair_row_requested_fallback", "pair_row_zero_price", "pair_row_null_price_reported", "crypto_security_split_nameonly"];
 
+/// D-REBALANCE-REALISES: a rebalance sale realises its P/L and the bought asset costs what the sale fetched (2.x
+/// carried the sold asset's cost over and realised nothing). In these scenarios the cells it moves (`moved`) are left
+/// out of the comparisons and asserted in `rebalance_sales_realise_their_pnl`; every other cell stays exact.
+const REALISES: [&str; 24] = ["never_bought", "random_1", "random_10", "random_12", "random_13", "random_14", "random_15", "random_16", "random_17",
+    "random_18", "random_19", "random_2", "random_20", "random_21", "random_22", "random_23", "random_24", "random_3", "random_4", "random_5",
+    "random_7", "random_8", "random_9", "swaps"];
+/// Of those, where what went in or the value moves too: a sale beyond the holding (its excess is money that came in) or a
+/// later unpriced liquidation of the bought asset (estimated at what it was paid).
+const REALISES_TOTALS: [&str; 7] = ["random_10", "random_12", "random_18", "random_19", "random_2", "random_3", "random_9"];
+
+/// A figure with the cells D-REBALANCE-REALISES moves taken out (the figures inside a text read as JSON). `asset`: an
+/// entry of the chart's `assets`, whose `invested` moves.
+fn moved(v: &Value, totals: bool, asset: bool) -> Value {
+    const COST: [&str; 5] = ["realised_pnl", "invested_series", "quote_invested", "avg_price", "pnl_percentage"];
+    const TOTALS: [&str; 11] = ["pnl", "total_quote_amount_invested", "series", "cash_series", "rebalance_cash", "estimated_proceeds",
+        "total_amount_value_in_quote", "profit_in_usd", "global_pnl", "global_pnl_snapshot", "pnl_history"];
+    let text = v.as_str().filter(|s| s.starts_with(['{', '['])).and_then(|s| serde_json::from_str::<Value>(s).ok());
+    match text.as_ref().unwrap_or(v) {
+        Value::Object(o) => Value::Object(o.iter()
+            .filter(|(k, _)| !(COST.contains(&k.as_str()) || totals && TOTALS.contains(&k.as_str()) || asset && *k == "invested"))
+            .map(|(k, x)| (k.clone(), match moved(x, totals, false) {
+                Value::Object(entries) if k == "assets" => Value::Object(entries.iter().map(|(s, e)| (s.clone(), moved(e, totals, true))).collect()),
+                x => x,
+            }))
+            .collect()),
+        Value::Array(a) => Value::Array(a.iter().map(|x| moved(x, totals, false)).collect()),
+        other => other.clone(),
+    }
+}
+
 fn sha(path: &Path) -> String { hex::encode(Sha256::digest(std::fs::read(path).unwrap())) }
 
 /// Every row of every table, in order: what "the database did not change" means, row for row.
@@ -127,7 +157,12 @@ fn compare(what: &str, pick: impl Fn(&Value) -> Value) {
                         expected[field]=control.normalized[field].clone();
                     }
                 }
-                difference(&scenario.name, "", &pick(&expected), &pick(rust), &mut out);
+                if REALISES.contains(&scenario.name.as_str()) {
+                    let totals = REALISES_TOTALS.contains(&scenario.name.as_str());
+                    difference(&scenario.name, "", &moved(&pick(&expected), totals, false), &moved(&pick(rust), totals, false), &mut out);
+                } else {
+                    difference(&scenario.name, "", &pick(&expected), &pick(rust), &mut out);
+                }
             },
             Err(error) => out.push(format!("{}: {error}", scenario.name)),
         }
@@ -671,4 +706,39 @@ async fn coingecko_accounts_convert() {
         let theirs: Vec<&str> = v2["requests"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         for request in asked.iter().filter(|k| !k.contains("/ping")) { assert!(theirs.contains(&request.as_str()), "{name}: 2.x never asked {request}: {theirs:?}"); }
     }
+}
+
+/// D-REBALANCE-REALISES (`REALISES`): in every listed scenario the cells it moves do move, 2.x's evidence and this
+/// library's are pinned for `swaps`, and the totals move only where a sale beyond the holding or an unpriced
+/// liquidation of a bought asset says they must.
+#[test]
+fn rebalance_sales_realise_their_pnl() {
+    let of = |name: &str| grid().scenarios.iter().find(|s| s.name == name).unwrap();
+    let metrics = |v: &Value| serde_json::from_str::<Value>(v["bots"]["1"]["metrics"].as_str().unwrap()).unwrap();
+    let d = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string).parse::<f64>().unwrap();
+    for name in REALISES {
+        let s = of(name);
+        let (v2, rust) = (metrics(&s.normalized), metrics(s.rust.as_ref().unwrap()));
+        let cost = |m: &Value| (m["realised_pnl"].clone(), m["chart"]["invested_series"].clone(),
+            m["asset_breakdown"].as_object().unwrap().iter().map(|(k, e)| (k.clone(), e["quote_invested"].clone())).collect::<Vec<_>>());
+        assert_ne!(cost(&v2), cost(&rust), "{name}: realised P/L or a holding's cost, now or along the way, moves");
+        assert_eq!(v2["asset_breakdown"].as_object().unwrap().keys().collect::<Vec<_>>(), rust["asset_breakdown"].as_object().unwrap().keys().collect::<Vec<_>>(), "{name}");
+        if REALISES_TOTALS.contains(&name) {
+            assert_ne!(v2["pnl"], rust["pnl"], "{name}: the total moves");
+            let (was, now) = (d(&v2["total_quote_amount_invested"]), d(&rust["total_quote_amount_invested"]));
+            let (was_estimate, now_estimate) = (d(&v2["estimated_proceeds"]), d(&rust["estimated_proceeds"]));
+            // The excess of a sale beyond the holding is money that came in; an unpriced liquidation of a bought asset
+            // is estimated at what it was paid, not at the cost carried over.
+            assert!(now > was || now_estimate != was_estimate, "{name}: contributed {was} -> {now}, estimated {was_estimate} -> {now_estimate}");
+        }
+    }
+    let s = of("swaps");
+    let (v2, rust) = (metrics(&s.v2), metrics(s.rust.as_ref().unwrap()));
+    let cost = |m: &Value| ["realised_pnl", "AAA", "BBB"].map(|k| m.get(k).unwrap_or(&m["asset_breakdown"][k]["quote_invested"]).to_string());
+    // 2.x: the swaps realise nothing, and BBB carries AAA's old cost.
+    assert_eq!(cost(&v2), ["0", "\"179.1035623747160009382142960823275291971930482013218122157713364242158246515998959437647358961042542687665188\"",
+        "\"120.6964376163239990617857039176724708028069517986781877842286635757841753484001040562352641038957457312334812\""]);
+    // Rust: the swaps realise their gain and BBB costs what it was bought for; cost less realised is 2.x's 299.8 to the digit.
+    assert_eq!(cost(&rust), ["\"0.706961267662527682\"", "\"179.106961226522527682\"", "\"121.40000003218\""]);
+    assert_eq!(v2["pnl"], rust["pnl"], "swaps: the total stands");
 }

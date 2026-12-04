@@ -119,6 +119,10 @@ fn transport() -> deltabadger::venue::http::ScriptedTransport {
     script(m)
 }
 
+/// D-REBALANCE-REALISES: the histories whose rebalance sales move a holding's cost or the realised P/L.
+const REALISES: [&str; 6] = ["rebalance_completed", "rebalance_dust_then_regular", "rebalance_sell_only_completed", "full_cycle", "rebalance_buying",
+    "rebalance_abandoned"];
+
 /// Units per held asset (engine walk and figures walk), and every figure-page book, against `metrics(force: true)`; the
 /// redeploy banked/spent against Redeployable. Every scenario, in flight or not: the walk itself is what 2.x walks.
 #[test]
@@ -145,14 +149,26 @@ fn walks_and_books_match_v2_for_every_index_history() {
         };
         let holdings: BTreeMap<String, Value> = m.asset_breakdown.iter()
             .map(|(k, h)| (symbol_of(k), json!({ "amount": num(&h.amount), "invested": num(&h.quote_invested) }))).collect();
-        assert_eq!(json!(holdings), v2["holdings"], "{name}: holdings");
         let walked = m.walked.as_ref().unwrap();
-        let got = json!({
+        let mut got = json!({
             "contributed": num(&m.total_quote_amount_invested), "uninvested_cash": num(&m.rebalance_cash), "realised_cash": num(&walked.realised_cash),
             "estimated_proceeds": num(&m.estimated_proceeds), "realised_pnl": num(&m.realised_pnl), "external_sales": walked.external_sales,
+            "holdings": holdings,
         });
         let mut want = v2.clone();
-        want.as_object_mut().unwrap().remove("holdings");
+        if REALISES.contains(&name) {
+            // D-REBALANCE-REALISES: the units are 2.x's; each holding's cost and the realised P/L are this build's, and
+            // they account for every unit of money exactly: cost held plus cash held, less what was realised, is what came in.
+            use deltabadger::figures::dec::Dec;
+            let dec = |v: &Value| Dec::parse(v.as_str().unwrap()).unwrap();
+            let held = got["holdings"].as_object().unwrap().values().fold(Dec::zero(), |sum, h| (&sum + &dec(&h["invested"])).unwrap());
+            assert_eq!((&(&held + &dec(&got["uninvested_cash"])).unwrap() - &dec(&got["realised_pnl"])).unwrap(), dec(&got["contributed"]), "{name}: books balance");
+            assert_ne!(got["realised_pnl"], want["realised_pnl"], "{name}: 2.x realised no rebalance sale");
+            for books in [&mut got, &mut want] {
+                books.as_object_mut().unwrap().remove("realised_pnl");
+                for h in books["holdings"].as_object_mut().unwrap().values_mut() { h.as_object_mut().unwrap().remove("invested"); }
+            }
+        }
         assert_eq!(got, want, "{name}: books");
         let (banked, spent) = accounting::index_redeploy_totals(&db::orders(c, b.id).unwrap()).unwrap();
         // Redeployable#redeploy_spent sums the proceeds the venue reported, so a closed redeploy reporting 0 spends nothing

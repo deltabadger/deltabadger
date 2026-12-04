@@ -12,7 +12,7 @@ Point at a row of the holdings table to draw that asset alone; click the row to 
 
 ## Statistics
 
-**Total Invested** (**Total invested** on portfolio and index bots) and **Portfolio Value** are shown in the bot's quote currency. Portfolio and index bots add **Realised P/L** once something has been sold from the basket: it comes from selling assets removed from the portfolio, and rebalancing is not counted, see [Index changes](13-direct-indexing.md).
+**Total Invested** (**Total invested** on portfolio and index bots) and **Portfolio Value** are shown in the bot's quote currency. Portfolio and index bots add **Realised P/L** once something has been sold from the basket: it is the profit or loss from asset sales, rebalance sales included, see [Index changes](13-direct-indexing.md).
 
 The holdings table lists each asset with **Amount**, **Avg. Price**, **Value** and **P/L**. If the exchange cannot be reached the panel says so: **The exchange API does not respond at the moment. Calculations are based on the last data available.**
 

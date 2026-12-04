@@ -3,7 +3,7 @@
 //! an imported row as any submitted REGULAR row; so must every reader here. Also B1's PAXG basket (Cryptocurrency/tokenized).
 mod common;
 use chrono::{DateTime, Duration, Utc};
-use deltabadger::{engine::{accounting, amount, basket, eligibility, model, tick}, v2::BigDec};
+use deltabadger::{engine::{accounting, amount, basket, eligibility, model, tick}, figures::{at::At, db, walk}, v2::BigDec};
 use rusqlite::{types::Value as Sql, Connection};
 use serde_json::{json, Value};
 
@@ -57,8 +57,9 @@ fn imported_rows_read_as_v2_reads_them() {
         let w = basket::walk(c, &bot, at).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let holdings: Value = assets.iter().map(|(s, id)| (s.clone(), json!(w.amounts.get(id).cloned().unwrap_or_else(BigDec::zero).to_s_f()))).collect();
         assert_eq!(holdings, want["holdings"], "{name} holdings");
-        assert_eq!(w.contributed.to_s_f(), want["contributed"], "{name} contributed");
-        assert_eq!(w.cash.to_s_f(), want["cash"], "{name} cash");
+        let m = walk::metrics(c, &db::Subject::load(c, bot.id).unwrap(), At::from_utc(at).unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(m.total_quote_amount_invested.to_d().unwrap().to_s_f(), want["contributed"], "{name} contributed");
+        assert_eq!(m.rebalance_cash.to_d().unwrap().to_s_f(), want["cash"], "{name} cash");
         let units: Value = assets.iter().map(|(s, id)| (s.clone(), json!(tick::local_units(c, &bot, *id).unwrap().to_s_f()))).collect();
         assert_eq!(units, want["local_units"], "{name} local_units");
         let quote = amount::quote_amount_available(c, &bot).unwrap();

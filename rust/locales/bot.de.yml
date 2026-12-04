@@ -60,7 +60,7 @@ de:
             num_assets: "Assets im Index"
             asset_breakdown: "Asset-Aufschlüsselung"
             realised_pnl: "Realisierter G/V"
-            realised_pnl_note: "Aus dem Verkauf von Werten. Rebalancing zählt nicht."
+            realised_pnl_note: "Aus dem Verkauf von Werten."
             out_of_the_index: "Nicht im Index"
             warning:
                 intro: "Einige Orders (%{skipped_count}) lagen unter der minimalen Bestellgröße von %{exchange_name}. So geht der Bot damit um:"

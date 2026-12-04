@@ -1,6 +1,6 @@
 mod common;
 use common::seed::{self, BotSpec};
-use deltabadger::{engine::{amount, basket, model}, v2::BigDec};
+use deltabadger::{engine::{amount, basket, model}, figures::{at::At, db, walk}, v2::BigDec};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -66,8 +66,9 @@ fn history_decisions_match_the_recorded_oracle() {
         let w=basket::walk(c,&bot,at).unwrap_or_else(|e|panic!("{}: {e:?}",case["name"]));
         let holdings:Value=ids.iter().map(|(name,id)|(name.clone(),json!(w.amounts.get(id).cloned().unwrap_or_else(BigDec::zero).to_s_f()))).collect();
         assert_eq!(holdings,case["normalized"]["holdings"],"{} holdings",case["name"]);
-        assert_eq!(w.contributed.to_s_f(),case["normalized"]["contributed"],"{} contributed",case["name"]);
-        assert_eq!(w.cash.to_s_f(),case["normalized"]["cash"],"{} cash",case["name"]);
+        let m=walk::metrics(c,&db::Subject::load(c,id).unwrap(),At::from_utc(at).unwrap()).unwrap_or_else(|e|panic!("{}: {e:?}",case["name"]));
+        assert_eq!(m.total_quote_amount_invested.to_d().unwrap().to_s_f(),case["normalized"]["contributed"],"{} contributed",case["name"]);
+        assert_eq!(m.rebalance_cash.to_d().unwrap().to_s_f(),case["normalized"]["cash"],"{} cash",case["name"]);
         let available=amount::quote_amount_available(c,&bot).unwrap();
         assert_eq!(available.as_ref().map(|v|json!(v.to_s_f())).unwrap_or(Value::Null),case["normalized"]["available"]);
         let pending=amount::pending_quote_amount(c,&bot,at.timestamp_micros()).unwrap();
@@ -297,4 +298,45 @@ async fn r9e_damaged_cap_tick_and_stop() {
     expected["run_generation"]=json!(1);
     assert_eq!(stopped.transient,expected,"STOP preserves timestamp evidence while advancing generation");
     assert_eq!(eligibility::check_install(&o.primary).unwrap().unreadable,report.unreadable);
+}
+
+/// D-REBALANCE-REALISES: every rebalance sale releases cost and leaves the rest cut at 18 places, so a holding swapped
+/// out and back a thousand times keeps a short cost, and the engine walk and the figures walk (what rebalance valuation
+/// reads) stay within their arithmetic budget, before and after an unpriced liquidation of all of it.
+#[test]
+fn a_thousand_swaps_keep_the_walks_within_budget() {
+    let (_d, o, s) = common::install_alpaca();
+    let c = &o.primary;
+    let (b, _) = seed::add_eth_sol(c, &s);
+    let id = seed::insert_bot(c, &s, &BotSpec::weekly(60.0, "2026-09-01 10:00:00").weights(&[(s.btc, 0.5), (b, 0.5)]));
+    let start: DateTime<Utc> = "2026-09-01T10:00:00Z".parse().unwrap();
+    let mut n = 0;
+    let mut row = |asset: i64, sell: bool, kind: &str, amount: &str, quote: Option<&str>| {
+        n += 1;
+        let at = (start + Duration::seconds(n)).format("%Y-%m-%d %H:%M:%S").to_string();
+        let mut r = json!({ "external_status": 2, "external_id": format!("O-{n}"), "side": i64::from(sell), "price": "1.7", "amount": amount, "amount_exec": amount, "created_at": at });
+        if let Some(q) = quote { r["quote_amount"] = json!(q); r["quote_amount_exec"] = json!(q); }
+        let tx = seed::insert_row(c, &s, id, asset, &r);
+        c.execute("UPDATE transactions SET transaction_type = ?1 WHERE id = ?2", rusqlite::params![kind, tx]).unwrap();
+    };
+    row(s.btc, false, "REGULAR", "3", Some("3"));
+    for _ in 0..1000 {
+        row(s.btc, true, "REBALANCE", "0.7", Some("1.3"));
+        row(b, false, "REBALANCE", "0.7", Some("1.3"));
+        row(b, true, "REBALANCE", "0.7", Some("1.1"));
+        row(s.btc, false, "REBALANCE", "0.7", Some("1.1"));
+    }
+    let bot = model::load_bot(c, id).unwrap();
+    let at = start + Duration::days(1);
+    let figures = || walk::metrics(c, &db::Subject::load(c, id).unwrap(), At::from_utc(at).unwrap()).unwrap();
+    let m = figures();
+    let (_, a) = m.asset_breakdown.iter().find(|(_, h)| !h.amount.is_zero() && h.amount.to_d().unwrap().to_s_f() == "3.0").unwrap();
+    let cost = a.quote_invested.to_d().unwrap().to_s_f();
+    assert!(cost.split('.').nth(1).unwrap().len() <= 18, "the cost stays short: {cost}");
+    assert!(!m.realised_pnl.is_zero());
+    assert_eq!(basket::walk(c, &bot, at).unwrap().amounts[&s.btc].to_s_f(), "3.0");
+    row(s.btc, true, "LIQUIDATION", "3", None);
+    let m = figures();
+    assert!(m.estimated_proceeds.is_positive());
+    assert!(basket::walk(c, &bot, at).unwrap().amounts[&s.btc].is_zero());
 }
