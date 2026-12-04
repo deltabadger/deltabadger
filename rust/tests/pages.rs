@@ -486,6 +486,7 @@ fn before(dir: &Path, what: &str, cipher: &deltabadger::crypto::Cipher) {
                                      [deltabadger::engine::provider::ranking_provider(&c).unwrap().unwrap()]).unwrap(),
         "layer1_kraken_only" => c.execute("UPDATE indices SET available_exchanges = '{\"Exchanges::Kraken\":6}' WHERE external_id = 'layer-1'", []).unwrap(),
         "drop_layer1_row" => c.execute("DELETE FROM indices WHERE external_id = 'layer-1'", []).unwrap(),
+        "drop_nasdaq_row" => c.execute("DELETE FROM indices WHERE external_id = 'nasdaq-100'", []).unwrap(),
         // The data-api provider stays selected, its token gone: no ranking provider for the engine.
         "drop_market_data_token" => c.execute("DELETE FROM app_configs WHERE key = 'market_data_token'", []).unwrap(),
         "many_indices" => {
@@ -5209,8 +5210,8 @@ async fn index_in_wizard_no_list_before_the_providers_catalogue_has_synced() {
         before(get(&index_view, "modal_content"), "unrank_all"),                     // 6 nothing ranked
         before(pick("top", ""), "catalogue_synced"),                                 // 7
         pick("category", "layer-1"),                                                 // 8
-        pick("category", "nasdaq-100"),                                              // 9
-        get(&index_view, "modal_content"),                                           // 10 every index held
+        pick("category", "nasdaq-100"),                                              // 9 not followable beside them
+        before(get(&index_view, "modal_content"), "drop_nasdaq_row"),                // 10 every index held
         before(get(&index_view, "modal_content"), "resync_running"),                 // 11 a resync: syncing
         before(get(&index_view, "modal_content"), "resync_done"),                    // 12 ended: the view again
         before(get(&index_view, "modal_content"), "resync_stale"),                   // 13 nothing live: the list
@@ -5226,7 +5227,8 @@ async fn index_in_wizard_no_list_before_the_providers_catalogue_has_synced() {
     assert!(page(5).select(&select(".index-sync")).next().is_none());
     assert_eq!(index_rows(&answers[5]), rows_of(&["nasdaq-100", "top-coins", "layer-1"]));
     assert_eq!(text(6, "p.index-rows__empty"), [deltabadger::web::i18n::text("en", "bot.setup.index_sync.none", &[])], "synced, nothing ranked");
-    for at in [7, 8, 9] { assert_eq!(went(&answers[at]).0, 302, "{at}: {}", raw(&answers[at])); }
+    for at in [7, 8] { assert_eq!(went(&answers[at]).0, 302, "{at}: {}", raw(&answers[at])); }
+    assert_eq!(answers[9]["status"], 422, "Nasdaq 100's members trade where Top's and Layer 1's do not");
     assert!(index_rows(&answers[10]).is_empty());
     assert_eq!(text(10, "p.index-rows__empty"), [deltabadger::web::i18n::text("en", "bot.setup.index_sync.all_held", &[])], "every index held: says so");
     assert!(page(11).select(&select(".index-sync")).next().is_some(), "a resync of a synced catalogue syncs while its toast shows");
@@ -5279,7 +5281,10 @@ async fn index_in_wizard_a_revisit_lists_the_venues_indices_and_adds_to_the_sele
     ]);
     let (_dir, answers) = walk("wizard_index_kraken_key", steps).await;
     assert_eq!(switch(&answers[12]), switch_of("", true), "the session's index: the Index view");
-    assert_eq!(index_rows(&answers[12]), rows_of(&["nasdaq-100"]), "Kraken's, the held Top left out");
+    // Nasdaq 100 names no venue, but none of its members trades on Kraken: it cannot join Top there.
+    assert!(index_rows(&answers[12]).is_empty(), "the held Top left out, Nasdaq 100 not followable beside it on Kraken");
+    let empty: Vec<String> = scraper::Html::parse_document(&raw(&answers[12])).select(&select("p.index-rows__empty")).map(|e| e.text().collect()).collect();
+    assert_eq!(empty, [deltabadger::web::i18n::t("en", "bot.setup.join.no_index_on", &[("exchange", deltabadger::web::i18n::Arg::Text("Kraken"))])]);
     assert_eq!(track(&answers[12]), ["BTC ETH SOL ADA AVAX …:current plain".to_string(), "Kraken:upcoming GET /bots/dca_indexes/pick_exchange/new".into(), "Currency:upcoming plain".into()]);
     for at in [13, 14, 15] {
         assert_eq!(answers[at]["status"], 422, "an index the list does not offer: {at}");
@@ -5542,18 +5547,83 @@ async fn index_in_wizard_a_stock_and_a_stock_index_take_the_broker_shortcut() {
     assert_eq!(item.select(&select(".ticker-group--many")).count(), 1, "the stack beside AAPL");
 }
 
+/// The Asset view's assets (first page), each with its venue badges.
+fn listed_assets(answer: &Value) -> Vec<(String, Vec<String>)> {
+    let page = scraper::Html::parse_document(&raw(answer));
+    page.select(&select("#asset-picker button[name='bots_dca_single_asset[base_asset_id]']")).map(|b| {
+        (b.value().attr("value").unwrap().to_string(), b.select(&select(".modal--search__cell--exchanges span[title]")).map(|s| s.value().attr("title").unwrap().to_string()).collect())
+    }).collect()
+}
+
+/// Prevent, don't warn: with an index held, each list offers only what Next takes beside it (grouped::Room). Top Coins is
+/// followable on Kraken (EUR) and Binance (USDT); on Alpaca only BTC and ETH of it trade.
+#[tokio::test(flavor = "current_thread")]
+async fn index_in_wizard_beside_top_the_lists_offer_only_what_next_takes() {
+    use joins::*;
+    let mut steps = begin();
+    steps.extend([get(&format!("{ASSETS}?kind=index"), "modal_content"), top(),                         // 3-4
+                  get(&format!("{ASSETS}?kind=asset"), "modal_content"),                                  // 5
+                  asset("6"),                                                                             // 6 AAPL: Alpaca only, forged
+                  get(&format!("{ASSETS}?kind=index"), "modal_content"),                                  // 7
+                  category("nasdaq-100"),                                                                 // 8 forged
+                  asset("16"), next()]);                                                                  // 9-10 BTC: Next takes it
+    let (_dir, answers) = walk("wizard_index_kraken_key", steps).await;
+    let listed = listed_assets(&answers[5]);
+    let ids: Vec<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
+    assert!(!ids.contains(&"6") && !ids.contains(&"4"), "no stock beside Top: {ids:?}");
+    let btc = listed.iter().find(|(id, _)| id == "16").expect("BTC is offered");
+    assert_eq!(btc.1, ["Binance".to_string(), "Kraken".into()], "its badges: the venues Top runs on, not Alpaca");
+    assert_eq!(config(&answers[6]), config(&answers[4]), "a forged pick writes nothing");
+    assert_eq!(index_rows(&answers[7]), rows_of(&["layer-1"]), "Nasdaq 100 trades where Top does not");
+    assert_eq!(answers[8]["status"], 422);
+    assert_eq!(config(&answers[8]), config(&answers[4]));
+    assert_eq!(went(&answers[9]).0, 302);
+    assert_ne!(went(&answers[10]).1, ASSETS, "Next goes on: {}", raw(&answers[10]));
+}
+
+/// A stock picked asset first goes by way of a broker at USD: beside it only Nasdaq 100 is offered; beside both, only what
+/// Alpaca lists. Every index left out of a selection that holds one says how to see more.
+#[tokio::test(flavor = "current_thread")]
+async fn index_in_wizard_beside_a_stock_the_lists_offer_the_brokers_picks() {
+    use joins::*;
+    let mut steps = begin();
+    steps.extend([get(ASSETS, "modal_content"), asset("6"), get(&format!("{ASSETS}?kind=index"), "modal_content"), // 3-5
+                  top(), category("nasdaq-100"), get(&format!("{ASSETS}?kind=asset"), "modal_content")]);            // 6-8
+    let (_dir, answers) = walk("wizard_index_kraken_key", steps).await;
+    assert_eq!(index_rows(&answers[5]), rows_of(&["nasdaq-100"]), "only an index a broker can follow beside AAPL");
+    assert_eq!(answers[6]["status"], 422, "Top beside AAPL");
+    assert_eq!(went(&answers[7]).0, 302);
+    let listed = listed_assets(&answers[8]);
+    assert!(listed.iter().all(|(_, venues)| venues == &["Alpaca".to_string()]), "{listed:?}");
+    assert!(listed.iter().any(|(id, _)| id == "16") && !listed.iter().any(|(id, _)| id == "20"), "BTC on Alpaca, SOL not: {listed:?}");
+}
+
+/// Nothing left that fits: the Index view says how to see more.
+#[tokio::test(flavor = "current_thread")]
+async fn index_in_wizard_no_index_fits_says_how_to_see_more() {
+    use joins::*;
+    let mut steps = begin();
+    steps.extend([get(ASSETS, "modal_content"), asset("20"), top(), category("layer-1"), get(&format!("{ASSETS}?kind=index"), "modal_content")]); // 3-7
+    let (_dir, answers) = walk("wizard_index_kraken_key", steps).await;
+    for at in [5, 6] { assert_eq!(went(&answers[at]).0, 302, "{at}: {}", raw(&answers[at])); }
+    assert!(index_rows(&answers[7]).is_empty());
+    let page = scraper::Html::parse_document(&raw(&answers[7]));
+    let line: Vec<String> = page.select(&select("p.index-rows__empty")).map(|e| e.text().collect()).collect();
+    assert_eq!(line, [deltabadger::web::i18n::text("en", "bot.setup.join.no_index", &[])]);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn index_in_wizard_an_index_heavy_selection_fits_the_cookie() {
     use joins::*;
-    // 33 crypto assets and 67 indices: the hundred ingredients; the 68th index refused on its own POST.
+    // 33 crypto assets and 67 indices (each followable beside them): the hundred ingredients; the 68th index refused on its own POST.
     let crypto: Vec<String> = [16, 17].into_iter().chain(20..=50).map(|id| id.to_string()).collect();
-    let indices: Vec<String> = ["nasdaq-100".to_string(), "layer-1".into()].into_iter().chain((0..64).map(|n| format!("a-rather-long-category-identifier-number-{n:03}"))).collect();
+    let indices: Vec<String> = ["layer-1".to_string()].into_iter().chain((0..65).map(|n| format!("a-rather-long-category-identifier-number-{n:03}"))).collect();
     let mut steps = begin();
     steps.push(with(get(ASSETS, "modal_content"), "many_indices"));
     steps.extend(crypto.iter().map(|id| asset(id)));
     steps.push(top());
     steps.extend(indices.iter().map(|id| category(id)));
-    steps.push(category("a-rather-long-category-identifier-number-064"));
+    steps.push(category("a-rather-long-category-identifier-number-065"));
     steps.push(get(ASSETS, "modal_content"));
     let (_dir, answers) = walk("wizard_index_kraken_key", steps).await;
     let picks = &answers[4..answers.len() - 2];

@@ -17,6 +17,11 @@ da:
                 all_held_on: "Du har tilføjet alle indeks, der er tilgængelige på %{exchange}."
                 none: "Intet indeks er tilgængeligt."
                 none_on: "Intet indeks er tilgængeligt på %{exchange}."
+            join:
+                no_index: "Der kan ikke tilføjes noget indeks til dette valg. Fjern noget fra det for at se flere."
+                no_index_on: "Der kan ikke tilføjes noget indeks fra %{exchange} til dette valg. Fjern noget fra det for at se flere."
+                no_asset: "Der kan ikke tilføjes noget aktiv til dette valg. Fjern noget fra det for at se flere."
+                no_asset_on: "Der kan ikke tilføjes noget aktiv fra %{exchange} til dette valg. Fjern noget fra det for at se flere."
             stocks_ask_admin: "Bed din administrator om at aktivere aktiehandel."
             stocks_activate_cta: "Aktivér aktiehandel i indstillingerne"
             add_more_assets: "Tilføj flere aktiver"

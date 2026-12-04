@@ -15,6 +15,7 @@ use crate::web::layout::Ctx;
 use crate::web::{App, WebError};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 
 /// A mixed selection's index rows, in pick order, without blanks and repeats.
 pub fn mixed_rows(config: Option<&Value>) -> Vec<i64> {
@@ -139,51 +140,74 @@ const MINIMUM_MEMBERS: usize = 3;
 /// non-stablecoin members trading, counted on the ranking the engine derives from (`ranked_row`; the picked row's own list
 /// while none is ranked).
 pub fn eligible(c: &Connection, app: &App, exchange: i64, quote: Option<i64>, assets: &[i64], rows: &[i64]) -> Result<bool, WebError> {
+    Ok(!admitting(c, app, Some(exchange), quote, assets, rows, false)?.is_empty())
+}
+
+/// A (venue, quote) at which every asset of a selection trades, on a venue the grouped gates pass, with the non-stablecoin
+/// members (external ids) an index would count there.
+pub struct Market { pub exchange: i64, pub quote: i64, class: String, traded: HashSet<String> }
+
+/// An `indices` row as `eligible` judges it: Top (internal), the venue types it names, its ranking's members.
+pub struct IndexRow { internal: bool, named: Vec<String>, members: Vec<String> }
+
+/// The row `row`, unless it is gone or retired.
+pub fn index_row(c: &Connection, row: i64) -> Result<Option<IndexRow>, WebError> {
     use crate::engine::index as engine;
-    let venue: Option<(Option<String>, bool)> = c.query_row("SELECT type, available FROM exchanges WHERE id = ?1", [exchange], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    let Some((Some(class), true)) = venue else { return Ok(false) };
-    // The engine composes the groups: a ranking provider it can read (a selected provider without its credentials is none).
-    if crate::web::bot::retired_type(&class) || index::refusal(c, app, &class)?.is_some() || !crate::engine::eligibility::index_data(c)? { return Ok(false) }
-    let mut rankings: Vec<String> = vec![];
-    for row in rows {
-        let found: Option<Texts4> = c.query_row(
-            "SELECT external_id, source, top_coins, available_exchanges FROM indices WHERE id = ?1", [row], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
-        let Some((Some(external_id), source, top_coins, venues)) = found else { return Ok(false) };
-        if engine::retired(c, &external_id)? { return Ok(false) }
-        let named: Vec<String> = venues.and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|v| v.as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default();
-        if source.as_deref() != Some("internal") && !named.is_empty() && !named.contains(&class) { return Ok(false) }
-        rankings.push(engine::ranked_row(c, &external_id)?.map_or(top_coins, |ranked| ranked.top_coins).unwrap_or_else(|| "[]".into()));
-    }
+    let found: Option<Texts4> = c.query_row(
+        "SELECT external_id, source, top_coins, available_exchanges FROM indices WHERE id = ?1", [row], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+    let Some((Some(external_id), source, top_coins, venues)) = found else { return Ok(None) };
+    if engine::retired(c, &external_id)? { return Ok(None) }
+    let named = venues.and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|v| v.as_object().map(|o| o.keys().cloned().collect())).unwrap_or_default();
+    let ranking = engine::ranked_row(c, &external_id)?.map_or(top_coins, |ranked| ranked.top_coins).unwrap_or_else(|| "[]".into());
+    let members = serde_json::from_str::<Vec<Value>>(&ranking).unwrap_or_default().into_iter().filter_map(|id| id.as_str().map(str::to_string)).collect();
+    Ok(Some(IndexRow { internal: source.as_deref() == Some("internal"), named, members }))
+}
+
+/// Whether `row` can be followed at `market`: it names the venue's type (or none, or is Top), and at least three distinct
+/// members trade there.
+pub fn fits(row: &IndexRow, market: &Market) -> bool {
+    if !row.internal && !row.named.is_empty() && !row.named.contains(&market.class) { return false }
+    let traded: HashSet<&String> = row.members.iter().filter(|id| market.traded.contains(*id)).collect();
+    traded.len() >= MINIMUM_MEMBERS
+}
+
+/// The markets at which `assets` and the index `rows` make one grouped bot (`venue`, `quote` narrowing them). `brokers_only`:
+/// a stock selection picked asset first goes by way of a stock broker, at USD (assets::advance).
+pub fn admitting(c: &Connection, app: &App, venue: Option<i64>, quote: Option<i64>, assets: &[i64], rows: &[i64], brokers_only: bool) -> Result<Vec<Market>, WebError> {
+    let mut held = vec![];
+    for row in rows { match index_row(c, *row)? { Some(found) => held.push(found), None => return Ok(vec![]) } }
+    Ok(markets(c, app, venue, quote, assets, brokers_only)?.into_iter().filter(|market| held.iter().all(|row| fits(row, market))).collect())
+}
+
+/// The markets of `assets` (`eligible_pairs`) on venues this engine runs grouped bots on with a ranking provider it can read
+/// (`index::refusal`; a selected provider without its credentials is none). Alpaca only at USD.
+fn markets(c: &Connection, app: &App, venue: Option<i64>, quote: Option<i64>, assets: &[i64], brokers_only: bool) -> Result<Vec<Market>, WebError> {
+    if !crate::engine::eligibility::index_data(c)? { return Ok(vec![]) }
     let usd = super::usd_asset(c)?;
-    let quotes: Vec<i64> = match quote {
-        Some(quote) => vec![quote],
-        None => {
-            let mut s = c.prepare("SELECT DISTINCT quote_asset_id FROM tickers WHERE exchange_id = ?1 AND available = 1 AND trading_enabled = 1 AND quote_asset_id IS NOT NULL ORDER BY 1")?;
-            let quotes = s.query_map([exchange], |r| r.get(0))?.collect::<Result<_, _>>()?;
-            quotes
-        }
-    };
-    let mut unique: Vec<i64> = vec![];
-    for id in assets { if !unique.contains(id) { unique.push(*id); } }
-    // ponytail: one count per (quote, ingredient); a venue listing hundreds of quotes would want one grouped query.
-    'quote: for quote in quotes {
-        if class == "Exchanges::Alpaca" && Some(quote) != usd { continue }
-        let traded: i64 = c.query_row("SELECT COUNT(DISTINCT base_asset_id) FROM tickers WHERE exchange_id = ?1 AND quote_asset_id = ?2 AND available = 1 AND trading_enabled = 1 \
-                                       AND base_asset_id IN (SELECT value FROM json_each(?3))", rusqlite::params![exchange, quote, json!(unique).to_string()], |r| r.get(0))?;
-        if traded != unique.len() as i64 { continue }
-        for ranking in &rankings {
-            let mut s = c.prepare_cached("SELECT DISTINCT a.external_id, a.category FROM assets a JOIN tickers t ON t.base_asset_id = a.id \
-                                          WHERE a.external_id IN (SELECT value FROM json_each(?1)) AND t.exchange_id = ?2 AND t.quote_asset_id = ?3 AND t.available = 1 AND t.trading_enabled = 1")?;
-            let mut members: Vec<String> = vec![];
-            for row in s.query_map(rusqlite::params![ranking, exchange, quote], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))? {
-                let (id, category) = row?;
-                if !engine::stablecoin(category.as_deref(), &id) && !members.contains(&id) { members.push(id); }
+    let pairs = crate::web::bot::search::eligible_pairs(c, &crate::web::bot::search::Basket { exchange_id: venue, quote_asset_id: quote, base_asset_ids: assets.to_vec() })?;
+    let mut classes: Vec<(i64, Option<String>)> = vec![];
+    let mut traded = c.prepare_cached("SELECT DISTINCT a.external_id, a.category FROM assets a JOIN tickers t ON t.base_asset_id = a.id \
+                                       WHERE a.external_id IS NOT NULL AND t.exchange_id = ?1 AND t.quote_asset_id = ?2 AND t.available = 1 AND t.trading_enabled = 1")?;
+    let mut found = vec![];
+    for (exchange, quote) in pairs {
+        let class = match classes.iter().find(|(id, _)| *id == exchange) {
+            Some((_, class)) => class.clone(),
+            None => {
+                let class: Option<String> = c.query_row("SELECT type FROM exchanges WHERE id = ?1 AND available = 1", [exchange], |r| r.get(0)).optional()?.flatten();
+                let class = match class { Some(class) if !crate::web::bot::retired_type(&class) && index::refusal(c, app, &class)?.is_none() => Some(class), _ => None };
+                classes.push((exchange, class.clone()));
+                class
             }
-            if members.len() < MINIMUM_MEMBERS { continue 'quote }
-        }
-        return Ok(true);
+        };
+        let Some(class) = class else { continue };
+        if class == "Exchanges::Alpaca" && Some(quote) != usd { continue }
+        if brokers_only && !(super::assets::broker(&class) && Some(quote) == usd) { continue }
+        let traded = traded.query_map(rusqlite::params![exchange, quote], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?
+            .filter_map(|row| row.map(|(id, category)| (!crate::engine::index::stablecoin(category.as_deref(), &id)).then_some(id)).transpose())
+            .collect::<Result<_, _>>()?;
+        found.push(Market { exchange, quote, class, traded });
     }
-    Ok(false)
+    Ok(found)
 }
 
 /// `eligible` for the session's selection.
@@ -193,6 +217,44 @@ pub fn session_eligible(c: &Connection, app: &App, config: Option<&Value>, excha
 
 /// Whether the session holds a mixed selection.
 pub fn mixed(config: Option<&Value>) -> bool { !mixed_rows(config).is_empty() }
+
+/// What the Assets step may still add to the session's selection: the markets where it runs as one grouped bot
+/// (`admitting`, the check Next makes), or None while the selection holds nothing to narrow by. A stock selection picked
+/// asset first only counts stock brokers at USD (Next's broker routing), and so does a stock added to it.
+pub struct Room { pub markets: Vec<Market>, asset_first: bool, usd: Option<i64> }
+
+pub fn room(c: &Connection, app: &App, config: Option<&Value>) -> Result<Option<Room>, WebError> {
+    let (ids, rows) = (super::chosen_ids(config), held_rows(c, app, config)?);
+    if ids.is_empty() && rows.is_empty() { return Ok(None) }
+    let asset_first = super::current_variant(config) == super::Variant::AssetFirst;
+    let stocks = asset_first && super::assets::stock_basket(c, &ids)?;
+    let venue = super::assets::venue_in_force(c, config)?;
+    Ok(Some(Room { markets: admitting(c, app, venue, None, &ids, &rows, stocks)?, asset_first, usd: super::usd_asset(c)? }))
+}
+
+impl Room {
+    /// Whether the index row `row` can join.
+    pub fn takes_index(&self, c: &Connection, row: i64) -> Result<bool, WebError> {
+        Ok(index_row(c, row)?.is_some_and(|row| self.markets.iter().any(|market| fits(&row, market))))
+    }
+
+    /// The assets that can join, each with the venues it would run on (in id order), `chosen` left out.
+    pub fn assets(&self, c: &Connection, chosen: &[i64]) -> Result<std::collections::BTreeMap<i64, Vec<i64>>, WebError> {
+        let mut found: std::collections::BTreeMap<i64, Vec<i64>> = Default::default();
+        let mut s = c.prepare_cached("SELECT DISTINCT t.base_asset_id, a.category FROM tickers t JOIN assets a ON a.id = t.base_asset_id \
+                                      WHERE t.exchange_id = ?1 AND t.quote_asset_id = ?2 AND t.available = 1 AND t.trading_enabled = 1")?;
+        for market in &self.markets {
+            let broker = super::assets::broker(&market.class) && Some(market.quote) == self.usd;
+            for row in s.query_map(rusqlite::params![market.exchange, market.quote], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))? {
+                let (id, category) = row?;
+                if chosen.contains(&id) || (self.asset_first && category.as_deref() == Some("Stock") && !broker) { continue }
+                let venues = found.entry(id).or_default();
+                if !venues.contains(&market.exchange) { venues.push(market.exchange); }
+            }
+        }
+        Ok(found)
+    }
+}
 
 #[cfg(test)]
 mod tests {

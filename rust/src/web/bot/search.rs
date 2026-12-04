@@ -80,6 +80,16 @@ fn offered_params(basket: &Basket, side: Side) -> (Option<i64>, Option<i64>, Str
      serde_json::json!(excluded).to_string())
 }
 
+/// `ELIGIBLE_PAIRS` for `basket`: the (venue, quote) pairs listing every member (members read once each).
+pub fn eligible_pairs(c: &Connection, basket: &Basket) -> Result<Vec<(i64, i64)>, WebError> {
+    let mut members: Vec<i64> = vec![];
+    for id in &basket.base_asset_ids { if !members.contains(id) { members.push(*id); } }
+    let mut s = c.prepare_cached(&format!("SELECT DISTINCT exchange_id, quote_asset_id FROM ({ELIGIBLE_PAIRS}) WHERE quote_asset_id IS NOT NULL ORDER BY 1, 2"))?;
+    let pairs = s.query_map(params![basket.exchange_id, basket.quote_asset_id, serde_json::json!(members).to_string(), members.len() as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(pairs)
+}
+
 /// `String#downcase`: full Unicode mapping, character by character (no final sigma).
 pub fn downcase(text: &str) -> String { text.chars().flat_map(char::to_lowercase).collect() }
 
@@ -285,6 +295,23 @@ pub fn attach_exchanges(c: &Connection, basket: &Basket, side: Side, page: &mut 
     let mut statement = c.prepare(&sql)?;
     let offered: Vec<(i64, String, Option<String>)> = statement.query_map(params![venue, quote, members, count, excluded, ids], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
+    label(c, &offered, page)
+}
+
+/// `attach_exchanges` for rows whose venues are already known: `listed` maps an asset to the venue ids it is offered on.
+pub fn attach_listed(c: &Connection, listed: &std::collections::BTreeMap<i64, Vec<i64>>, page: &mut [Row]) -> Result<(), WebError> {
+    let mut s = c.prepare_cached("SELECT type, name FROM exchanges WHERE id = ?1 AND available = 1")?;
+    let mut offered: Vec<(i64, String, Option<String>)> = vec![];
+    for row in page.iter() {
+        for venue in listed.get(&row.id).into_iter().flatten() {
+            if let Some((class, name)) = s.query_row([venue], |r| Ok((r.get::<_, Option<String>>(0)?, r.get(1)?))).optional()? { offered.push((row.id, class.unwrap_or_default(), name)); }
+        }
+    }
+    label(c, &offered, page)
+}
+
+/// Each page row's venues from `offered` (asset, type, name), as Bots::Searchable#parse_exchanges shows them.
+fn label(c: &Connection, offered: &[(i64, String, Option<String>)], page: &mut [Row]) -> Result<(), WebError> {
     let binance: Option<String> = c.query_row(
         "SELECT name FROM exchanges e WHERE e.available = 1 AND e.type = 'Exchanges::Binance' \
          AND EXISTS(SELECT 1 FROM tickers t WHERE t.exchange_id = e.id AND t.available = 1 AND t.trading_enabled = 1) ORDER BY id LIMIT 1",

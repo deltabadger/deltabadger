@@ -24,6 +24,8 @@
 
 {%- if let Some(reached) = max_reached %}
         <p class="text-inactive text-center">{{ reached|safe }}</p>
+{%- else if let Some(narrowed) = narrowed %}
+        <p class="text-inactive text-center">{{ narrowed|safe }}</p>
 {%- else %}
         <turbo-frame data-action="keydown@window-&gt;arrow-keys-navigation#navigate" data-controller="arrow-keys-navigation" class="modal--search__assets selectable-options" id="asset-picker">
 {%- if let Some(syncing) = syncing %}
