@@ -202,3 +202,32 @@ async fn forgetting_is_per_install() {
     cold(&get(&one, &app(&one), "/tracker").await.body);
     snapshot_shown(&warm[1], &get(&two, &app(&two), "/tracker").await.body);
 }
+
+/// Plan chart-wait §1b: live Binance rows landing keep the chart's stored days drawn (no loader) while the sweep they
+/// make owed (`wanted`) runs; a rewrite (a Binance CSV import, a Merge) still empties them.
+#[tokio::test(flavor = "current_thread")]
+async fn live_rows_keep_the_stored_chart_days() {
+    use deltabadger::tracker::backfill;
+    let fx = alpaca_synced("0.02").await;
+    assert_eq!(run(&fx).await, Outcome::Done);
+    let app = app(&fx);
+    let cipher = app.cipher.clone();
+    for d in ["2026-09-01", "2026-09-15", "2026-09-30"] {
+        fx.c().execute("INSERT INTO portfolio_snapshots(user_id,date,value_usd,invested_usd,held_value_usd,held_cost_usd,partial,created_at,updated_at) VALUES (?1,?2,1000,1000,600,600,0,?2,?2)", rusqlite::params![fx.owner(), d]).unwrap();
+    }
+    deltabadger::app_config::set(&fx.c(), &cipher, &backfill::history_key(fx.owner()), &backfill::history_version(&fx.c(), fx.owner()).unwrap(), at()).unwrap();
+    backfill::mark_calculated(&fx.c(), &cipher, fx.owner(), at()).unwrap();
+    let drawn = |body: &str| body.contains("data-bot--chart-labels-value") && !between(body, "widget--chart", "</div>\n</div>").contains("class=\"loader\"");
+    assert!(drawn(&get(&fx, &app, "/tracker").await.body), "the stored days are drawn");
+
+    insert_row(&fx.c(), fx.owner(), fx.s.exchange_id, 0, "BTC", "0.001", Some(("USD", "70")), "2026-09-20 00:00:00");
+    deltabadger::tracker::invalidate_derived(&fx.c(), fx.owner()).unwrap();
+    let body = get(&fx, &app, "/tracker").await.body;
+    assert!(drawn(&body), "live rows keep the stored days: {body}");
+    assert!(backfill::wanted(&fx.c(), &cipher, fx.owner(), at().date_naive()).unwrap(), "the new rows are swept");
+    assert!(deltabadger::app_config::get(&fx.c(), &cipher, &backfill::history_key(fx.owner())).unwrap().is_some(), "the history version stays");
+
+    deltabadger::tracker::invalidate_user(&fx.c(), fx.owner()).unwrap();
+    assert_eq!(fx.c().query_row("SELECT count(*) FROM portfolio_snapshots WHERE user_id=?1", [fx.owner()], |r| r.get::<_, i64>(0)).unwrap(), 0, "a rewrite empties them");
+    assert!(deltabadger::app_config::get(&fx.c(), &cipher, &backfill::history_key(fx.owner())).unwrap().is_none());
+}

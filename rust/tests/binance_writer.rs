@@ -143,8 +143,10 @@ fn invalidation_and_marker_roll_back_with_failed_insert_and_zero_insert_retry_is
     // Live rows keep the published walk (its fingerprint moved: strict readers read it Cold; the page shows it updating).
     assert_eq!(write(c,&key,&rows).unwrap().imported,2);assert_eq!(app_config::get_plain(c,&deltabadger::tracker::cache::key(key.user_id)).unwrap().as_deref(),Some("stale"));
     assert!(app_config::get_plain(c,&deltabadger::tracker::cache::sales_key(key.user_id)).unwrap().is_none(),"the bot sales go");
-    assert!(app_config::get_plain(c,&deltabadger::tracker::backfill::history_key(key.user_id)).unwrap().is_none(),"the chart's history goes");
-    for table in ["portfolio_snapshots","exchange_account_snapshots"] {assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),0);}
+    assert!(app_config::get_plain(c,&deltabadger::tracker::backfill::price_key(key.user_id)).unwrap().is_none(),"the prices' generation goes");
+    // Plan chart-wait §1b: the chart's stored days and their history version stay (the moved rows make a sweep owed).
+    assert_eq!(app_config::get_plain(c,&deltabadger::tracker::backfill::history_key(key.user_id)).unwrap().as_deref(),Some("stale"),"the chart's history version stays");
+    for table in ["portfolio_snapshots","exchange_account_snapshots"] {assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),1);}
     let after=state(c);assert_eq!(write(c,&key,&rows).unwrap().imported,0);assert_eq!(state(c),after);
 }
 
@@ -453,7 +455,8 @@ async fn live_history_csv_and_seeded_rollback_match_exact_recorded_accounting() 
         if file_only {import(c,&key,"binance",&csv).unwrap();}
         accounting(c,key.user_id,&fixture["accounting"][0]);
         sync::parity::run(dir.path(),std::sync::Arc::new(common::seed::cipher())).await.unwrap();
-        assert_eq!(c.query_row("SELECT count(*) FROM portfolio_snapshots",[],|r|r.get::<_,i64>(0)).unwrap(),0,"future-dated stale snapshot was deleted atomically");
+        // Plan chart-wait §1b: live rows keep the stored days; a CSV rewrite empties them.
+        assert_eq!(c.query_row("SELECT count(*) FROM portfolio_snapshots",[],|r|r.get::<_,i64>(0)).unwrap(),if file_only {0} else {1},"stored days kept by live rows, emptied by a rewrite");
         rebuild_from_cold(c,dir.path(),key.user_id).await;
         // Venue CSV records net BNB, while the API retained the gross and fee.
         import(c,&key,"binance",&csv).unwrap();accounting(c,key.user_id,&fixture["accounting"][0]);
@@ -732,8 +735,8 @@ fn repair_crash_commits_whole_buckets_with_journal_and_cache_invalidation() {
         c.execute("INSERT INTO portfolio_snapshots(user_id,date,created_at,updated_at) VALUES (?1,'2099-01-01','2099-01-01','2099-01-01')",[key.user_id]).unwrap();
         let m=plan(c,&key,&fetched);assert_eq!(m.batches.len(),2);
         repair::apply_batch(c,&common::seed::cipher(),&key,&m,&m.digest(),&fetched,0).unwrap();
-        // The live writer keeps the published walk and drops what is derived from the rows (the chart's history).
-        let history=deltabadger::tracker::backfill::history_key(key.user_id);
+        // The live writer keeps the published walk and the chart's stored history (plan chart-wait §1b); it drops the bot sales.
+        let history=deltabadger::tracker::cache::sales_key(key.user_id);
         app_config::set_plain(c,&cache,"stale",now()).unwrap();app_config::set_plain(c,&history,"stale",now()).unwrap();let before=state(c);
         c.execute_batch(trigger).unwrap();assert!(repair::apply_batch(c,&common::seed::cipher(),&key,&m,&m.digest(),&fetched,1).is_err());assert_eq!(state(c),before);
         c.execute_batch("DROP TRIGGER crash").unwrap();let reopened=Connection::open(dir.path().join("production.sqlite3")).unwrap();
