@@ -1,4 +1,4 @@
-//! hyperliquid-rb 0.1.1's L1 signing, as honeymaker 0.12.5's wrapper drives it (`build_exchange`): one order
+//! hyperliquid-rb 0.1.1's L1 signing, as 2.x's wrapper drives it (`build_exchange`): one order
 //! (`Exchange#order` → `bulk_orders`, grouping "na") or one cancel (`Exchange#cancel` → `bulk_cancel`), mainnet, no vault and
 //! no `expires_after`, the nonce from one process-wide monotonic source shared by both (`NONCE`).
 //! - `Signer#action_hash` = keccak256(MessagePack.pack(action) ‖ nonce u64 BE ‖ 0x00);
@@ -10,7 +10,7 @@ use k256::ecdsa::SigningKey;
 use serde_json::{json, Value};
 use sha3::{Digest, Keccak256};
 
-/// Honeymaker::Clients::Hyperliquid.next_nonce: one per process, for orders and cancels alike.
+/// Clients::Hyperliquid.next_nonce: one per process, for orders and cancels alike.
 pub static NONCE: super::Nonce = super::Nonce::new();
 
 /// `Utils.order_request_to_order_wire` for a limit order: `p`/`s` already through `float_to_wire`; `c` only with a cloid.

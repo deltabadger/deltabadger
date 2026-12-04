@@ -126,8 +126,8 @@ async fn every_recorded_candle_read_is_answered_as_v2_answers_it() {
                 (Err(VenueError::Ambiguous(_)), _, _, _) if listed(UNREADABLE) => { unreadable += 1; true }
                 (Err(VenueError::Rejected(_)), Some(v2), _, _) if listed(ENVELOPE) => { envelope += 1; v2 == &Value::Array(vec![]) }
                 (Ok(candles), Some(v2), _, _) => Value::from(candles.iter().map(row).collect::<Vec<_>>()) == *v2,
-                // honeymaker returns a transport failure as a Failure; the engine reads it as a transient read failure.
-                // honeymaker returns it; Clients::Alpaca raises Client::TransientNetworkError.
+                // 2.x returns a transport failure as a Failure; the engine reads it as a transient read failure.
+                // 2.x returns it; Clients::Alpaca raises Client::TransientNetworkError.
                 (Err(VenueError::Transient(_)), _, Some(_), _) => network,
                 (Err(VenueError::Transient(_)), _, _, Some(raised)) => network && raised == "Client::TransientNetworkError",
                 (Err(VenueError::Rejected(e)), _, Some(_), _) if THROTTLED.iter().any(|(v, n, _)| (*v, *n) == (venue, name)) => {

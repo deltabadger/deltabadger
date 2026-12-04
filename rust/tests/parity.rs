@@ -29,7 +29,7 @@ fn rust_kept_the_intent(dir: &Path, rust_out: &serde_json::Value) -> Result<(), 
 /// "garbage", in a price, in the placement's answer (Kraken: the placed order's first poll) and in a fill poll. Rust
 /// refuses every one as an unreadable answer (v2::json_to_d): a price fails the tick with no order (retried); the Alpaca
 /// placement answer keeps the intent for recovery; a poll changes no row and records no fill. What 2.x did, recorded
-/// from the grid (Kraken parses with honeymaker's strict BigDecimal(), Alpaca with String#to_d):
+/// from the grid (Kraken parses with 2.x's strict BigDecimal(), Alpaca with String#to_d):
 /// - price, garbage: both venues read 0 and raise their own "Wrong ask/last price … 0.0": retried, no order (only the
 ///   message differs from Rust's).
 /// - price, NaN or Infinity: both venues accept the non-finite price and sizing raises "comparison of BigDecimal with 0
@@ -203,7 +203,7 @@ fn throttle_waits(v2_out: &serde_json::Value, rust_out: &serde_json::Value) -> R
     Ok(())
 }
 
-/// The harness scripts a refused connection as Client.network_failure names it ("Faraday::ConnectionFailed: …"); honeymaker's
+/// The harness scripts a refused connection as Client.network_failure names it ("Faraday::ConnectionFailed: …"); 2.x's
 /// #with_rescue reports the exception's own message. Both sides send once and write one failed row; only that wording differs.
 fn refused_like_v2(v2_out: &serde_json::Value, rust_out: &serde_json::Value) -> Result<(), String> {
     let normalised = rust_out.to_string().replace("Faraday::ConnectionFailed: ", "");
@@ -602,7 +602,7 @@ async fn v2_and_rust_decide_identically_across_the_hyperliquid_grid() {
     let outputs = run_venue_grid("grid-hyperliquid", 180 + 1, &[
         Validator { names: &ending(&["invalid_private_key"]), check: &|_, d, r, u| hyperliquid_invalid_private_key(d, r, u) },
         Validator { names: &ending(&HYPERLIQUID_DIVERGENCES), check: &|_, d, r, u| { assert_eq!(r["sent"], u["sent"]); intent_kept(d, r, u) } },
-        // hyperliquid-rb wraps every transport failure in its own error, which honeymaker labels with its class.
+        // hyperliquid-rb wraps every transport failure in its own error, which 2.x labels with its class.
         Validator { names: &ending(&["add_network_pre_send"]), check: &|_, _, r, u| wrapped_like_v2("Faraday::ConnectionFailed: Connection refused",
                                                                                                          "Hyperliquid::Error: Network error: Connection refused", r, u) },
         Validator { names: &ending(&["landed_found"]), check: &|_, _, r, u| { assert_eq!(r["sent"], u["sent"]); hyperliquid_landed_found(r, u) } },
@@ -657,7 +657,7 @@ fn wrapped_like_v2(rust_wrapper: &str, sentence: &str, v2_out: &serde_json::Valu
     Ok(())
 }
 
-/// A 200 without an orderId: 2.x stores the row as "BTC-EUR-" (honeymaker's "<market>-<orderId>"); Rust keeps the intent.
+/// A 200 without an orderId: 2.x stores the row as "BTC-EUR-" (2.x's "<market>-<orderId>"); Rust keeps the intent.
 fn unacknowledged_bitvavo_kept(dir: &Path, v2_out: &serde_json::Value, rust_out: &serde_json::Value) -> Result<(), String> {
     if !v2_out["changes"]["transactions"].as_array().unwrap().iter().any(|t| t["after"]["external_id"] == "BTC-EUR-") {
         return Err(format!("2.x no longer stores \"BTC-EUR-\": drop the listed divergence\n  2.x: {v2_out}"));
@@ -706,7 +706,7 @@ async fn v2_and_rust_decide_identically_across_the_bitvavo_grid() {
 /// 40015 "System is abnormal") keeps the intent, which a clientOid lookup may find, where 2.x writes a failed row.
 const BITGET_DIVERGENCES: [&str; 5] = ["add_server_error", "add_timeout_after_send", "add_unreadable", "add_timed_out_40010", "add_abnormal_40015"];
 
-/// A 00000 answer without an orderId: 2.x stores the row as "BTCUSDT-" (honeymaker's "<symbol>-<orderId>"); Rust keeps
+/// A 00000 answer without an orderId: 2.x stores the row as "BTCUSDT-" (2.x's "<symbol>-<orderId>"); Rust keeps
 /// the intent.
 fn unacknowledged_bitget_kept(dir: &Path, v2_out: &serde_json::Value, rust_out: &serde_json::Value) -> Result<(), String> {
     if !v2_out["changes"]["transactions"].as_array().unwrap().iter().any(|t| t["after"]["external_id"] == "BTCUSDT-") {
@@ -2497,7 +2497,7 @@ const SIGNAL_GRID_SIZE: usize = 420 + 79 + 927 + 203;
 /// double placement). The marker's `id` is the one value the two sides draw differently: 2.x a fresh uuid, the engine its
 /// intent's cl_ord_id. Listed, each asserted on its own terms:
 /// - transport wording (Kraken, Binance, KuCoin): the harness scripts a transport failure as Client.network_failure names
-///   it ("Faraday::ConnectionFailed: …", "Faraday::TimeoutError: …"); honeymaker's #with_rescue reports the exception's own
+///   it ("Faraday::ConnectionFailed: …", "Faraday::TimeoutError: …"); 2.x's #with_rescue reports the exception's own
 ///   message. Same rows, lines and mails otherwise (as `refused_like_v2`).
 /// - ambiguous wording (`unreadable`, `no_order_id`): both sides send once, write no row, raise the marker and log one
 ///   placement_ambiguous; only the error text in the two differs (the adapters name what they could not read).
@@ -2507,7 +2507,7 @@ const SIGNAL_GRID_SIZE: usize = 420 + 79 + 927 + 203;
 /// Plan A5 adds Binance.US, Bitvavo, Gemini, Bitget, MEXC, Bybit, Bitrue, Coinbase and BingX (their kits hold free ≠ total,
 /// Bybit a spot borrow too, plus `quote_constrained`, `reserved`, the venue's `min_rejected`, `app_ambiguous` codes and
 /// Gemini's crossing cases):
-/// - transport wording on all nine, as for Kraken, Binance and KuCoin above (honeymaker's #with_rescue).
+/// - transport wording on all nine, as for Kraken, Binance and KuCoin above (2.x's #with_rescue).
 /// - D-BYBIT-AMBIG (`app_ambiguous`, `app_ambiguous_10016`): Bybit's 10000 "Server Timeout" and 10016 "Server error" cannot
 ///   prove the order was refused. 2.x's client reads them as a rejection (a failed row and the error mail, no marker); the
 ///   engine keeps them ambiguous as its Bybit DCA path does (grid-bybit): the marker, one placement_ambiguous line, no row,
@@ -2544,7 +2544,7 @@ async fn v2_and_rust_decide_identically_across_the_signal_grid() {
             comparison = hyperliquid_market_ioc_comparison(name, v2_out, rust_out);
             &comparison
         } else { rust_out };
-        let honeymaker = ["kraken", "binance", "kucoin", "binance_us", "bitvavo", "gemini", "bitget", "mexc", "bybit", "bitrue", "coinbase", "bingx"]
+        let rescued = ["kraken", "binance", "kucoin", "binance_us", "bitvavo", "gemini", "bitget", "mexc", "bybit", "bitrue", "coinbase", "bingx"]
             .iter().any(|v| name.starts_with(&format!("signal-{v}-")));
         let alpaca = name.starts_with("signal-alpaca");
         let hyperliquid = name.starts_with("signal-hyperliquid-");
@@ -2563,7 +2563,7 @@ async fn v2_and_rust_decide_identically_across_the_signal_grid() {
             !(one_sent && v2_ambiguous && rust_failed)
         } else if variant("unreadable") || variant("no_order_id") || (hyperliquid && (variant("server_error") || variant("timeout"))) {
             marker(v2_out).is_none() || normalised(v2_out, true) != normalised(rust_out, true)
-        } else if (honeymaker || hyperliquid) && (variant("pre_send") || variant("price_failed") || variant("timeout")) {
+        } else if (rescued || hyperliquid) && (variant("pre_send") || variant("price_failed") || variant("timeout")) {
             let rust = rust_out.to_string().replace("Faraday::ConnectionFailed: ", "").replace("Faraday::TimeoutError: ", "");
             normalised(v2_out, false) != normalised(&serde_json::from_str(&rust).unwrap(), false)
         } else {

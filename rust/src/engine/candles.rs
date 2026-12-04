@@ -53,7 +53,7 @@ pub fn to_i(v: &serde_json::Value) -> Option<i64> {
 /// `Time.at(ms / 1000)`: whole seconds (Integer#/ floors).
 pub fn at_ms(ms: i64) -> Option<DateTime<Utc>> { DateTime::from_timestamp(ms.div_euclid(1000), 0) }
 
-/// A 2xx candle answer as honeymaker's json middleware reads it: one that is not JSON is its Failure (the text, as
+/// A 2xx candle answer as 2.x's json middleware reads it: one that is not JSON is its Failure (the text, as
 /// `redact` scrubs it), never a raise; a number past the venue caps is unreadable.
 pub fn decode(text: &str, redact: impl Fn(&str) -> String, unreadable: fn() -> crate::venue::VenueError) -> Result<serde_json::Value, crate::venue::VenueError> {
     match crate::venue::http::decode_json(text) {
@@ -62,7 +62,7 @@ pub fn decode(text: &str, redact: impl Fn(&str) -> String, unreadable: fn() -> c
     }
 }
 
-/// One candle read as honeymaker's #with_rescue answers it, the reader every venue from KuCoin on shares: a transport
+/// One candle read as 2.x's #with_rescue answers it, the reader every venue from KuCoin on shares: a transport
 /// failure is the shared read split (Transient); a non-2xx is `message(body)` (the venue's #parse_error_message, else the
 /// body), Faraday's text when the body is empty, a 401 `Unauthorized` and, where the venue's adapter names one, a 429 its
 /// throttle (spec E §2.10); a 2xx is `decode`d.

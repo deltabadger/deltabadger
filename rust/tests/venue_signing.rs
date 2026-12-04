@@ -1,4 +1,4 @@
-//! Slice S (PLAN-VB §1.2): the Gemini, Coinbase and Hyperliquid signers against the requests honeymaker 0.12.5 and
+//! Slice S (PLAN-VB §1.2): the Gemini, Coinbase and Hyperliquid signers against the requests 2.x and
 //! hyperliquid-rb 0.1.1 sent under frozen clocks, nonces and throwaway keys; and IBKR's
 //! OAuth 1.0a + live session token (slice I0) against Clients::Ibkr::Oauth/Session and 2.x's OAuth test's Python vectors.
 use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
@@ -97,7 +97,7 @@ fn every_recorded_coinbase_jwt_is_reproduced() {
         let got = coinbase::jwt_at(key_name, secret, c["method"].as_str().unwrap(), c["path"].as_str().unwrap(), c["now"].as_i64().unwrap(),
                                    nonce.as_deref().unwrap_or("00"));
         let Some(want) = c["jwt"].as_str() else {
-            assert_eq!(got, None, "{label}: honeymaker sent no Authorization");
+            assert_eq!(got, None, "{label}: 2.x sent no Authorization");
             assert!(c["headers"].get("Authorization").is_none());
             none += 1;
             continue;
@@ -189,7 +189,7 @@ fn every_recorded_hyperliquid_action_is_packed_hashed_and_signed_byte_for_byte()
         assert_eq!(hyperliquid::exchange_body(&action, nonce, &sig), c["body"].as_str().unwrap(), "{call}: the /exchange body");
         assert_eq!(c["path"], "/exchange");
     }
-    // The same-ms pair: honeymaker's process-wide counter gave the cancel the order's nonce + 1.
+    // The same-ms pair: 2.x's process-wide counter gave the cancel the order's nonce + 1.
     let pair: Vec<u64> = cases.iter().filter(|c| c["call"].as_str().unwrap().starts_with("same ms")).map(|c| c["nonce"].as_u64().unwrap()).collect();
     assert_eq!(pair[1], pair[0] + 1);
     let n = Nonce::new();

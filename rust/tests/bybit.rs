@@ -53,10 +53,10 @@ fn fixture() -> Value { serde_json::from_str(include_str!("fixtures/bybit_signin
 fn vectors() -> Value { serde_json::from_str(include_str!("fixtures/bybit_vectors.json")).unwrap() }
 fn lower(h: &[(String, String)]) -> Vec<(String, String)> { let mut h: Vec<_> = h.iter().map(|(k,v)| (k.to_ascii_lowercase(),v.clone())).collect(); h.sort(); h }
 
-/// Honeymaker::Clients::Bybit#signed_headers, byte for byte under a frozen #timestamp_ms: GETs with and without a query, an
+/// Clients::Bybit#signed_headers, byte for byte under a frozen #timestamp_ms: GETs with and without a query, an
 /// escaped one, POSTs (the JSON body as sent, nils compacted), and the public reads (no signature).
 #[test]
-fn every_recorded_honeymaker_request_is_reproduced() {
+fn every_recorded_request_is_reproduced() {
     let cases = fixture()["signing"].as_array().unwrap().clone();
     assert_eq!(cases.len(), 28);
     for c in cases {
@@ -67,7 +67,7 @@ fn every_recorded_honeymaker_request_is_reproduced() {
         let body = c["body"].as_str().filter(|b| !b.is_empty()).map(|b| serde_json::from_str::<Value>(b).unwrap());
         let r = HttpRequest { method, base: URL.into(), path: c["path"].as_str().unwrap().into(), query, body, not_after: None };
         assert_eq!(deltabadger::venue::binance::build_query(&r.query), c["query"].as_str().unwrap_or(""), "Faraday::Utils.build_query: {c}");
-        assert_eq!(r.body.as_ref().map(Value::to_string).as_deref(), c["body"].as_str().filter(|b| !b.is_empty()), "the body honeymaker sends: {c}");
+        assert_eq!(r.body.as_ref().map(Value::to_string).as_deref(), c["body"].as_str().filter(|b| !b.is_empty()), "the body 2.x sends: {c}");
         let h = bybit::headers(&r, c["api_key"].as_str().unwrap(), c["api_secret"].as_str().unwrap(), c["timestamp"].as_i64().unwrap());
         let want = lower(&c["headers"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect::<Vec<_>>());
         assert_eq!(lower(&h), want, "{c}");
@@ -113,7 +113,7 @@ fn shaped(v: &Value, index: &Value) -> Ticker {
              minimum_base_size: bd(shape["minimum_base_size"].as_str().unwrap()), minimum_quote_size: bd(shape["minimum_quote_size"].as_str().unwrap()), ..btc_usdt() }
 }
 
-/// What 2.x handed honeymaker's #create_order, as the adapter's POST body names it (no orderLinkId).
+/// What 2.x handed #create_order, as the adapter's POST body names it (no orderLinkId).
 fn want_body(w: &Value) -> Value {
     let mut want = json!({"category":w["category"],"symbol":w["symbol"],"side":w["side"],"orderType":w["order_type"],"qty":w["qty"]});
     for (wire, key) in [("price","price"),("timeInForce","time_in_force"),("marketUnit","market_unit")] { if let Some(v) = w.get(key) { want[wire] = v.clone(); } }

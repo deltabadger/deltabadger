@@ -151,7 +151,7 @@ impl<'a, T: Transport> Walk<'a, T> {
     async fn pause(&self) { if !self.pause.is_zero() { tokio::time::sleep(self.pause).await; } }
 
     /// One signed GET, its pause after it (as #read_transfers and #read_trades sleep before they look at the answer), and its
-    /// body read as 2.x's honeymaker returns it: a failure's text, or the parsed page.
+    /// body read as 2.x returns it: a failure's text, or the parsed page.
     async fn read(&self, path: &str, query: Vec<(&'static str, String)>, what: &str) -> Result<super::wire::Node, Fail> {
         let text = self.venue.read_text(path, query, MAX_PAGE_BYTES).await;
         self.pause().await;

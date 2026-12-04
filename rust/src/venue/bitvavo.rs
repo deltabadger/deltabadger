@@ -1,9 +1,9 @@
-//! Honeymaker::Clients::Bitvavo and Exchanges::Bitvavo for the engine's spot orders (plan VB slice A3): prices, balances,
+//! Clients::Bitvavo and Exchanges::Bitvavo for the engine's spot orders (plan VB slice A3): prices, balances,
 //! placement, polls, cancel, the gone-order recovery from the trades and the recovery by client order id. 2.x is the
 //! oracle (post-audit, AUDIT-bitvavo V1-V7); each method names the 2.x method it ports. `venue::live` builds it for every
 //! Bitvavo bot.
 //!
-//! Signing (Honeymaker::Clients::Bitvavo#signed_headers): BITVAVO-ACCESS-SIGNATURE = hex(HMAC-SHA256(secret, timestamp +
+//! Signing (Clients::Bitvavo#signed_headers): BITVAVO-ACCESS-SIGNATURE = hex(HMAC-SHA256(secret, timestamp +
 //! METHOD + path + `?query` (a GET or a DELETE with params) | the JSON body (a POST))), `sign::BITVAVO`. The transport
 //! (`http::ReqwestTransport::bitvavo`) signs at send time over exactly the query and body bytes it sends.
 //!
@@ -27,7 +27,7 @@ pub const BITVAVO: &str = "Exchanges::Bitvavo";
 pub const UNREADABLE: &str = "Bitvavo: unreadable response";
 /// Exchanges::Bitvavo::KEY_CHECK_ORDER_NOT_FOUND: errorCode 240, Bitvavo's order-gone signal (#bitvavo_not_found?).
 pub const ORDER_NOT_FOUND: i64 = 240;
-/// Honeymaker::Clients::Bitvavo::DEFAULT_OPERATOR_ID: mandatory on every order create and cancel (errorCode 203).
+/// Clients::Bitvavo::DEFAULT_OPERATOR_ID: mandatory on every order create and cancel (errorCode 203).
 pub const OPERATOR_ID: i64 = 1;
 /// Exchanges::Bitvavo::TRADES_PAGE_LIMIT: /v2/trades answers at most 1000 a call.
 pub const TRADES_PAGE: usize = 1000;
@@ -55,12 +55,12 @@ const HISTORY_REFUSED: [&str; 8] = ["301", "305", "306", "307", "308", "309", "3
 /// The trades walk's ceiling: 100,000 pages of 1000 (ponytail: 2.x has none; a misbehaving cursor fails, never loops).
 const MAX_TRADE_PAGES: usize = 100_000;
 
-/// Honeymaker's #get_public paths: sent with its unauthenticated headers.
+/// 2.x's #get_public paths: sent with its unauthenticated headers.
 pub fn is_public(path: &str) -> bool {
     [MARKETS_PATH, "/v2/ticker/", "/v2/assets"].iter().any(|p| path.starts_with(p)) || path.ends_with("/candles")
 }
 
-/// The headers honeymaker sends with `r` at `timestamp_ms`: #signed_headers (`sign::BITVAVO`), or #unauthenticated_headers on a
+/// The headers 2.x sends with `r` at `timestamp_ms`: #signed_headers (`sign::BITVAVO`), or #unauthenticated_headers on a
 /// public read.
 pub fn headers(r: &HttpRequest, key: &str, secret: &str, timestamp_ms: i64) -> Vec<(String, String)> {
     if is_public(&r.path) { return super::sign::json_headers(); }
@@ -210,7 +210,7 @@ impl<T: Transport> BitvavoVenue<T> {
         HttpRequest { method, base: self.base.clone(), path: path.into(), query, body, not_after: None }
     }
 
-    /// One send as honeymaker's #with_rescue reads it: the 2xx body's text, or the failure. A transport failure that sent
+    /// One send: the 2xx body's text, or the failure. A transport failure that sent
     /// nothing is Transient (Rejected on a placement: definitive); one that may have sent is Transient on a read and
     /// Ambiguous on a placement. A non-2xx answer is its body (Faraday's message when empty); on a placement only a 4xx, or
     /// a placement-safe one (errorCode 304) whatever its status, is definitive; a 401 on a read carries its status.
@@ -235,7 +235,7 @@ impl<T: Transport> BitvavoVenue<T> {
 
     async fn get(&self, path: &str, query: Vec<(&'static str, String)>) -> Result<Value, VenueError> { self.call(&self.request("GET", path, query, None), false).await }
 
-    /// One signed GET as honeymaker's #with_rescue returns it to Exchanges::Bitvavo's ledger and balance reads: the 2xx body of
+    /// One signed GET as 2.x's #with_rescue returns it to Exchanges::Bitvavo's ledger and balance reads: the 2xx body of
     /// at most `limit` bytes, unparsed (`Ok`), else the failure's text: the answer's body, or Faraday's (or the transport's) message.
     pub async fn read_text(&self, path: &str, query: Vec<(&'static str, String)>, limit: usize) -> Result<String, String> {
         let r = self.request("GET", path, query, None);
@@ -502,7 +502,7 @@ impl<T: Transport> super::Venue for BitvavoVenue<T> {
     where F: FnOnce() -> Result<crate::sync::balances::Catalog, VenueError> { self.available(|code| code == ticker.quote_code).await }
 
     /// Exchanges::Bitvavo#get_tickers_prices: GET /v2/ticker/price for every market (`ticker_prices`). A 2xx body that is not
-    /// JSON is honeymaker's Failure (its text). 2.x caches the answer for a minute; this reads fresh.
+    /// JSON is 2.x's Failure (its text). 2.x caches the answer for a minute; this reads fresh.
     async fn tickers_prices(&self, _symbols: &[String]) -> Result<Vec<(String, Value)>, VenueError> {
         let text = self.answer(&self.request("GET", TICKER_PRICE, vec![], None), false).await?;
         let body = match http::decode_json(&text) {

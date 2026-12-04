@@ -1,4 +1,4 @@
-//! Honeymaker::Clients::Mexc and Exchanges::Mexc for the engine's spot orders (plan VB slice A5): prices, balances,
+//! Clients::Mexc and Exchanges::Mexc for the engine's spot orders (plan VB slice A5): prices, balances,
 //! placement, per-order polls, cancel and the recovery by client order id. 2.x is the oracle (post-audit, AUDIT-mexc
 //! X1-X12); each method names the 2.x method it ports. `venue::live` builds it for every MEXC bot.
 //!
@@ -25,7 +25,7 @@ use serde_json::Value;
 pub const URL: &str = "https://api.mexc.com";
 pub const MEXC: &str = "Exchanges::Mexc";
 pub const UNREADABLE: &str = "MEXC: unreadable response";
-/// Honeymaker::Clients::Mexc's default recvWindow, which every Exchanges::Mexc call keeps.
+/// Clients::Mexc's default recvWindow, which every Exchanges::Mexc call keeps.
 pub const RECV_WINDOW: &str = "5000";
 /// Exchanges::Mexc::ORDER_GONE_CODES: -2013 "Order does not exist.", -2011 "Unknown order sent".
 pub const ORDER_GONE_CODES: [i64; 2] = [-2013, -2011];
@@ -74,7 +74,7 @@ pub fn parse_order(order_id: &str, o: &Value, pairs: &Pairs) -> Result<OrderStat
     super::binance::parse_binance_shaped(RULES.name, order_id, o, pairs, &SHAPE).map(|o| o.state)
 }
 
-/// `order_id.split('-')` into the symbol and MEXC's own id ("BTCUSDT-" has none: honeymaker then sends no orderId).
+/// `order_id.split('-')` into the symbol and MEXC's own id ("BTCUSDT-" has none: 2.x then sends no orderId).
 fn split(order_id: &str) -> (String, Option<String>) {
     let mut parts = order_id.split('-');
     (parts.next().unwrap_or_default().to_string(), parts.next().filter(|s| !s.is_empty()).map(str::to_string))
@@ -90,12 +90,12 @@ impl<T: Transport> MexcVenue<T> {
     /// The exchange's tickers (`Pairs::load`), which the trading methods read.
     pub fn with_pairs(mut self, pairs: Pairs) -> Self { self.pairs = pairs; self }
 
-    /// One signed request as honeymaker builds it (`sign::MEXC_QUERY`), every pair in the query, sorted by key.
+    /// One signed request as 2.x builds it (`sign::MEXC_QUERY`), every pair in the query, sorted by key.
     pub fn signed(&self, method: &'static str, path: &str, params: Vec<(&'static str, String)>, now: DateTime<Utc>) -> HttpRequest {
         self.request(method, path, super::sign::MEXC_QUERY.sign(&self.secret, params, now))
     }
 
-    /// An unsigned request (honeymaker's #get_public): the params sorted, no signature.
+    /// An unsigned request (2.x's #get_public): the params sorted, no signature.
     pub fn request(&self, method: &'static str, path: &str, mut params: Vec<(&'static str, String)>) -> HttpRequest {
         params.sort_by(|a, b| a.0.cmp(b.0));
         HttpRequest { method, base: self.base.clone(), path: path.into(), query: params, body: None, not_after: None }
@@ -106,7 +106,7 @@ impl<T: Transport> MexcVenue<T> {
         self.signed(method, path, params, self.transport.now())
     }
 
-    /// One send as honeymaker's #with_rescue reads it: the 2xx body of at most `limit` bytes (`Ok`), else the failure's
+    /// One send: the 2xx body of at most `limit` bytes (`Ok`), else the failure's
     /// text: the answer's body, or Faraday's (or the transport's) message. The ledger's and the balance sync's reads.
     pub async fn read_text(&self, r: &HttpRequest, limit: usize) -> Result<String, String> {
         match self.transport.send_limited(r, limit).await {
@@ -368,7 +368,7 @@ impl<T: Transport> super::Venue for MexcVenue<T> {
     where F: FnOnce() -> Result<crate::sync::balances::Catalog, VenueError> { self.free(|code| code == ticker.quote_code).await }
 
     /// Exchanges::Mexc#get_tickers_prices: /api/v3/ticker/price for every symbol, each `dig_or_raise`d `symbol` and `price`
-    /// (a zero kept, a later row for a symbol replacing an earlier one). A 2xx body that is not JSON is honeymaker's Failure
+    /// (a zero kept, a later row for a symbol replacing an earlier one). A 2xx body that is not JSON is 2.x's Failure
     /// (its text). DIVERGES on purpose as Binance's does: a price that is no decimal is left out. 2.x caches the answer for
     /// a minute; this reads fresh.
     async fn tickers_prices(&self, _symbols: &[String]) -> Result<Vec<(String, Value)>, VenueError> {

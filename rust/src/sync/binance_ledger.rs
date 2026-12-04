@@ -181,7 +181,7 @@ pub(super) type Fail = (String, bool);
 pub(super) fn page_of(text: &str, what: &str, nodes: usize) -> Result<Node, Fail> {
     match wire::read(text, &mut Budget(nodes), None) {
         Ok(node) => Ok(node),
-        // Not JSON: honeymaker's failure is the body itself.
+        // Not JSON: 2.x's failure is the body itself.
         Err(wire::Refused::NotJson | wire::Refused::TooDeep) => Err((text.to_string(), false)),
         Err(refused) => Err((refused.text(what), true)),
     }

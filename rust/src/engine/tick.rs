@@ -737,7 +737,7 @@ async fn fundable<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model:
         Err(VenueError::Transient(m)) if venue.rules().transport_raises => {
             return Ok(Err(if committed { Fail::TransientAfterAction } else { Fail::Transient(m) }));
         }
-        // honeymaker's with_rescue turns a network failure into a Failure result: "not low", the tick succeeds.
+        // 2.x's with_rescue turns a network failure into a Failure result: "not low", the tick succeeds.
         Err(VenueError::Rejected(_) | VenueError::Unauthorized(_) | VenueError::Coded { errors: _, .. } | VenueError::Transient(_)) => {}
         // An unreadable body raises a plain StandardError in 2.x: execution_failed, no retry.
         Err(VenueError::Ambiguous(m)) => return Ok(Err(Fail::General { errors: vec![m.clone()], message: m, failed_row: false })),

@@ -91,7 +91,7 @@ impl Venue for LiveVenue {
 pub type Egress = Result<(reqwest::Client, Option<String>), String>;
 
 /// `venue`'s egress from this install's settings now (`name` lowercase, as ExchangeProxy is called: "kraken"), as 2.x
-/// builds each Honeymaker client with ExchangeProxy.for: through the proxy when one is configured, else `direct`.
+/// builds each 2.x client with ExchangeProxy.for: through the proxy when one is configured, else `direct`.
 pub fn egress(c: &Connection, cipher: &Cipher, env: &dyn Fn(&str) -> Option<String>, name: &str, direct: &reqwest::Client) -> Egress {
     let stored = crate::app_config::get(c, cipher, &format!("proxy_{name}")).map_err(|_| format!("the {name} proxy setting is unreadable"))?;
     match http::proxy_for(name, stored, env) {

@@ -81,7 +81,7 @@ pub fn diff(before: &Value, after: &Value) -> Value {
 }
 
 /// The Kraken script as the real adapter's transport is answered: each recorded body (the recording harness serves it beneath
-/// Honeymaker::Clients::Kraken#get_public / #post_private) as an HTTP 200 for "GET /0/public/…" or "POST /0/private/…".
+/// Clients::Kraken#get_public / #post_private) as an HTTP 200 for "GET /0/public/…" or "POST /0/private/…".
 pub fn kraken_script(script: &Value) -> Value {
     let mut out = Map::new();
     for (path, bodies) in script["http"].as_object().into_iter().flatten() {
@@ -295,7 +295,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
     }
     if let Some(row) = scenario["venue"].as_str().filter(|v| ["binance", "binance_us"].contains(v)).and_then(|v| crate::venue::registry::ROWS.iter().find(|r| r.name_id == v)) {
         // Rust's real Binance adapter (Binance.US: configured with its host and rules) over the bodies the recording harness serves
-        // beneath Honeymaker::Clients::Binance (::BinanceUs), with the scenario's own tickers.
+        // beneath Clients::Binance (::BinanceUs), with the scenario's own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"][row.name_id]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = ?1", [row.exchange_type], |r| r.get(0))?;
         let pairs = crate::venue::binance::Pairs::load(&o.primary, exchange_id).map_err(EngineError::Data)?;
@@ -311,7 +311,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "kucoin" {
-        // Rust's KuCoin adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Kucoin, with the
+        // Rust's KuCoin adapter over the bodies the recording harness serves beneath Clients::Kucoin, with the
         // scenario's own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"]["kucoin"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = 'Exchanges::Kucoin'", [], |r| r.get(0))?;
@@ -347,7 +347,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "bitget" {
-        // Rust's Bitget adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Bitget, with the
+        // Rust's Bitget adapter over the bodies the recording harness serves beneath Clients::Bitget, with the
         // scenario's own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"]["bitget"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = ?1", [crate::venue::bitget::BITGET], |r| r.get(0))?;
@@ -364,7 +364,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "bybit" {
-        // Rust's Bybit adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Bybit, with the
+        // Rust's Bybit adapter over the bodies the recording harness serves beneath Clients::Bybit, with the
         // scenario's own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"]["bybit"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = ?1", [crate::venue::bybit::BYBIT], |r| r.get(0))?;
@@ -382,7 +382,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "coinbase" {
-        // Rust's Coinbase adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Coinbase, with the
+        // Rust's Coinbase adapter over the bodies the recording harness serves beneath Clients::Coinbase, with the
         // scenario's own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"]["coinbase"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = ?1", [crate::venue::coinbase::COINBASE], |r| r.get(0))?;
@@ -399,7 +399,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "gemini" {
-        // Rust's Gemini adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Gemini, with the
+        // Rust's Gemini adapter over the bodies the recording harness serves beneath Clients::Gemini, with the
         // scenario's own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"]["gemini"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = 'Exchanges::Gemini'", [], |r| r.get(0))?;
@@ -416,7 +416,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "hyperliquid" {
-        // Rust's Hyperliquid adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Hyperliquid and
+        // Rust's Hyperliquid adapter over the bodies the recording harness serves beneath Clients::Hyperliquid and
         // hyperliquid-rb, with the scenario's own tickers. Every read names its `type`; the address is the harness key's.
         let transport = ScriptedTransport::from_script(&scenario["script"]["hyperliquid"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = ?1", [crate::venue::hyperliquid::HYPERLIQUID], |r| r.get(0))?;
@@ -439,7 +439,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "bitvavo" {
-        // Rust's Bitvavo adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Bitvavo, with the
+        // Rust's Bitvavo adapter over the bodies the recording harness serves beneath Clients::Bitvavo, with the
         // scenario's own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"]["bitvavo"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = ?1", [crate::venue::bitvavo::BITVAVO], |r| r.get(0))?;
@@ -455,7 +455,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "mexc" {
-        // Rust's MEXC adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Mexc, with the scenario's
+        // Rust's MEXC adapter over the bodies the recording harness serves beneath Clients::Mexc, with the scenario's
         // own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"]["mexc"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = ?1", [crate::venue::mexc::MEXC], |r| r.get(0))?;
@@ -471,7 +471,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "bitrue" {
-        // Rust's Bitrue adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Bitrue, with the scenario's
+        // Rust's Bitrue adapter over the bodies the recording harness serves beneath Clients::Bitrue, with the scenario's
         // own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"]["bitrue"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = ?1", [crate::venue::bitrue::BITRUE], |r| r.get(0))?;
@@ -488,7 +488,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         return Ok(out);
     }
     if scenario["venue"] == "bingx" {
-        // Rust's Bingx adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Bingx, with the scenario's
+        // Rust's Bingx adapter over the bodies the recording harness serves beneath Clients::Bingx, with the scenario's
         // own tickers.
         let transport = ScriptedTransport::from_script(&scenario["script"]["bingx"]);
         let exchange_id: i64 = o.primary.query_row("SELECT id FROM exchanges WHERE type = ?1", [crate::venue::bingx::BINGX], |r| r.get(0))?;
@@ -504,7 +504,7 @@ async fn decide_context(dir: &Path, kucoin_prepared: Option<bool>) -> Result<Val
         if let Some(n) = recover_sent { out["recover_sent"] = json!(n); }
         return Ok(out);
     }
-    // Rust's real Kraken adapter over the bodies the recording harness serves beneath Honeymaker::Clients::Kraken, or at the
+    // Rust's real Kraken adapter over the bodies the recording harness serves beneath Clients::Kraken, or at the
     // Faraday adapter beneath it (`kraken_http`: the HTTP status and the transport failures too).
     let script = if scenario["script"]["kraken_http"].is_object() { scenario["script"]["kraken_http"].clone() } else { kraken_script(&scenario["script"]) };
     let transport = ScriptedTransport::from_script(&script);

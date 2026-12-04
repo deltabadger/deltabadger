@@ -78,7 +78,7 @@ async fn trades_history_recovers_fills_per_order() {
     let fills = v.fills_from_trades(&["OTX-5".into()], at()).await.unwrap();
     assert_eq!((fills[0].status, fills[0].amount_exec.to_s_f(), fills[0].quote_amount_exec.as_ref().unwrap().to_s_f()), (OrderStatus::Closed, "0.0012".into(), "60.012".into()));
     assert_eq!(fills[0].price, BigDec::parse("60.012").unwrap().div(&bd("0.0012")));
-    // The aggregate names its first trade's pair (honeymaker's aggregate_trades); 2.x looks it up as a ticker, so a pair
+    // The aggregate names its first trade's pair (2.x's aggregate_trades); 2.x looks it up as a ticker, so a pair
     // spelled like the ticker (SOLEUR) resolves and Kraken's own spelling (XXBTZEUR) does not.
     assert_eq!(fills[0].pair.as_deref(), Some("XXBTZEUR"));
 }

@@ -1,5 +1,5 @@
 //! PLAN-withdrawal-rules V1: the venues' withdrawal address books, the §4 destination contract, the fee reads and quotes,
-//! the §6 sizing and the fee stamp. 2.x's recorded reads (withdrawal_vectors.json `reads`, honeymaker 0.12.5) are the
+//! the §6 sizing and the fee stamp. 2.x's recorded reads (withdrawal_vectors.json `reads`) are the
 //! oracle where 2.x is right; each divergence is asserted narrowly, by name.
 use deltabadger::crypto::Credentials;
 use deltabadger::v2::BigDec;

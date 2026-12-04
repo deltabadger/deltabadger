@@ -1,11 +1,11 @@
-//! Honeymaker::Clients::Coinbase#auth_headers: a fresh JWT per request, `Authorization: Bearer <jwt>`.
+//! Clients::Coinbase#auth_headers: a fresh JWT per request, `Authorization: Bearer <jwt>`.
 //! - header `{"kid": key name, "nonce": 16 random bytes in hex, "alg": "ES256" | "EdDSA"}` (the jwt gem merges `alg` last);
 //! - claims `{"sub": key name, "iss": "coinbase-cloud", "nbf": now, "exp": now + 120, "uri": "METHOD api.coinbase.com<path>"}`,
-//!   the path without its query (honeymaker signs before it sets the params);
+//!   the path without its query (2.x signs before it sets the params);
 //! - ES256 when the secret starts with `-----BEGIN EC PRIVATE KEY-----` (a SEC1 P-256 PEM; r‖s, 64 bytes), else EdDSA over
 //!   the first 32 bytes of the base64-decoded secret (Base64.decode64: characters outside the alphabet are skipped).
 //!
-//! A secret neither reads as (an unreadable PEM, fewer than 32 decoded bytes) signs nothing: honeymaker then sends the
+//! A secret neither reads as (an unreadable PEM, fewer than 32 decoded bytes) signs nothing: 2.x then sends the
 //! request with no Authorization header at all, which `jwt` answers as None.
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{EcdsaKeyPair, Ed25519KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
@@ -34,7 +34,7 @@ fn key(secret: &str) -> Option<Key> {
     Ed25519KeyPair::from_seed_unchecked(bytes.get(..32)?).ok().map(Key::EdDsa)
 }
 
-/// The JWT for one request at `now` (unix seconds) with `nonce` (the header's hex nonce), or None where honeymaker signs
+/// The JWT for one request at `now` (unix seconds) with `nonce` (the header's hex nonce), or None where 2.x signs
 /// nothing. ES256 signatures are randomized (as OpenSSL's are); EdDSA ones are deterministic.
 pub fn jwt_at(key_name: &str, secret: &str, method: &str, path: &str, now: i64, nonce: &str) -> Option<String> {
     let key = key(secret)?;

@@ -267,7 +267,7 @@ fn top_coins(c: &Connection, ids: &[String], weights: &Map<String, Value>, own_c
 /// Ticker#priced?(side) through 2.x's 5 s price cache (Exchange#get_*_price fills it), so Step 1's read of a newcomer reuses
 /// the probe's answer, in 2.x's order: a price is priced when positive; a rejected key (HTTP 401, or the venue's own
 /// invalid-key text) raises Exchange#raise_on_invalid_key!'s error; a transport failure raises only where the client raises
-/// it (Clients::Alpaca, `transport_raises`: retry_on), and honeymaker's Failure reads as unpriced; anything else is unpriced.
+/// it (Clients::Alpaca, `transport_raises`: retry_on), and 2.x's Failure reads as unpriced; anything else is unpriced.
 async fn priced<V: Venue + Attributed>(venue: &V, bot: &Bot, t: &Ticker, side: PriceSide, clock: &dyn Clock, prices: &PriceCache, version: &Option<model::CredentialVersion>) -> Result<bool, Refusal> {
     let key = (bot.exchange_id, t.id, side);
     // A grouped bot's second group asks the cache for a pair the first one probed: only a positive answer is priced.
