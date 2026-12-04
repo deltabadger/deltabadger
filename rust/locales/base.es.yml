@@ -526,8 +526,8 @@ es:
             instructions_body: 'Crea una clave API con permiso de retiro en %{exchange} y pega las credenciales aquí.'
     tracker:
         price_source:
-            ours: "Nuestro propio precio de ese día. Escribe un precio para sustituirlo."
-            stated: "Tu propio precio. Vacía el campo para volver al nuestro."
+            ours: "Nuestro propio precio de ese día."
+            stated: "Tu propio precio. No tenemos ninguno para ese día."
             none: "No pudimos valorar esta fila. Escribe cuánto valía una unidad."
         welcome:
             connect_and_track: "Sigue tu portafolio."

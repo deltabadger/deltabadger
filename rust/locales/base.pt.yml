@@ -525,8 +525,8 @@ pt:
             instructions_body: 'Crie uma chave API com permissão de levantamento em %{exchange} e cole as credenciais aqui.'
     tracker:
         price_source:
-            ours: "O nosso preço para esse dia. Escreve um preço para o substituir."
-            stated: "O teu preço. Limpa o campo para voltar ao nosso."
+            ours: "O nosso preço para esse dia."
+            stated: "O teu preço. Não temos nenhum para esse dia."
             none: "Não conseguimos avaliar esta linha. Escreve quanto valia uma unidade."
         welcome:
             connect_and_track: "Acompanha a tua carteira."

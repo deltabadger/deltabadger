@@ -156,6 +156,10 @@ async fn tax_report_requests_and_downloads_match_v2() {
 /// Poland before 2019) answers the refused flash and writes, queues and moves nothing. 2.x accepts both. The broker scope is
 /// served since A12-7 (`tax_broker` is queued as 2.x queues it; its run fails as 2.x's does, for a country other than DE).
 const TAX_GATED: [&str; 2] = ["tax_pl_2018", "tax_fr"];
+/// D-KNOWN-PRICE-READ-ONLY: a price typed on a row the app already prices (row 4, with a stored close for its day) is
+/// refused (422, nothing written, nothing woken); 2.x stored it. Clearing stays a write.
+const KNOWN_PRICE: [&str; 9] = ["price_12.5", "price_0", "price_accept_0", "price_accept_1", "price_accept_2", "price_hidden", "price_small", "price_negative_adjustment", "price_locale_"];
+fn known_price(name: &str) -> bool { KNOWN_PRICE.iter().any(|k| if k.ends_with('_') { name.starts_with(k) } else { name == *k }) }
 /// D-TAX-RECONCILE under a running report: 2.x's `Generating.accepted?` reads Solid Queue's discarded job as accepted
 /// (Active Job sets `successfully_enqueued` after the adapter returns; the destroyed row leaves no provider_job_id), so
 /// it deletes the user's refusal and shows progress for a run that never happens. Rust keeps the refusal and answers its
@@ -390,6 +394,13 @@ async fn compare_one(root: &str, name: &str, identity_key: bool) {
             assert_eq!(tax_files(&dir.path().join("tmp")), tax_files(&source.join("tmp_before")), "{name}: no file moved");
             continue;
         }
+        if known_price(name) {
+            assert_eq!(expected["status"], 200, "{name}: 2.x stored the price");
+            assert_eq!((answer.status, answer.body.as_str()), (422, ""), "{name}: D-KNOWN-PRICE-READ-ONLY");
+            same_rows(snapshot(&c), before, &format!("{name}: a refused price writes nothing"));
+            assert!(wakes.is_empty(), "{name}: nothing woken: {wakes:?}");
+            continue;
+        }
         // D-SYNC-STATUS-STREAM (Jan, 11-29): the sync button answers 204, and the import toast comes on the owner's
         // `sync_status` stream (web::sync_status) to every page of theirs, this one included; 2.x appended it here.
         let moved = name == "sync_alpaca" || name == "sync_read_only";
@@ -418,7 +429,7 @@ async fn compare_one(root: &str, name: &str, identity_key: bool) {
             let v2_body = if v2_body.contains("data-stablecoin-ambiguous=") { stablecoin_question(&v2_body) } else { v2_body };
             let v2_body = if v2_body.contains("tracker-export#changeType") { tax_report_only(&v2_body) } else { v2_body };
             let v2_body = if name.starts_with("import") { as_detected(&v2_body) } else { v2_body };
-            let v2_body = common::html::flash_toasts_as_rust(&v2_body);
+            let v2_body = common::html::known_price_as_rust(&common::html::flash_toasts_as_rust(&v2_body), &c, app.now().date_naive());
             assert_eq!(mask_csrf(&body),mask_csrf(&v2_body),"{name}: body bytes");
         } }
         else {

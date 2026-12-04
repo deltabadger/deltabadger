@@ -528,8 +528,8 @@ pl:
             instructions_body: 'Utwórz klucz API z uprawnieniami do wypłat na %{exchange} i wklej tutaj dane uwierzytelniające.'
     tracker:
         price_source:
-            ours: "Nasza cena z tego dnia. Wpisz cenę, aby ją zastąpić."
-            stated: "Twoja własna cena. Wyczyść pole, aby wrócić do naszej."
+            ours: "Nasza cena z tego dnia."
+            stated: "Twoja własna cena. Na ten dzień nie mamy własnej."
             none: "Nie udało nam się wycenić tej pozycji. Wpisz, ile była warta jedna jednostka."
         welcome:
             connect_and_track: "Śledź swoje portfolio."

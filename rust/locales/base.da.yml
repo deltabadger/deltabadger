@@ -528,8 +528,8 @@ da:
             instructions_body: 'Opret en udbetalingsaktiveret API-nøgle på %{exchange} og indsæt legitimationsoplysningerne her.'
     tracker:
         price_source:
-            ours: "Vores egen pris for den dag. Skriv en pris for at erstatte den."
-            stated: "Din egen pris. Ryd feltet for at bruge vores igen."
+            ours: "Vores egen pris for den dag."
+            stated: "Din egen pris. Vi har ingen for den dag."
             none: "Vi kunne ikke prissætte denne. Skriv, hvad én enhed var værd."
         welcome:
             connect_and_track: "Følg din portefølje."

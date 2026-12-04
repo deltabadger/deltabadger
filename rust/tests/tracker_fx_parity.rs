@@ -60,6 +60,10 @@ async fn current_fx_matches_v2_rows_and_response_bytes() {
     compare(&["fx_EUR","fx_GBP","fx_CHF","fx_PLN"]).await;
 }
 
+/// D-KNOWN-PRICE-READ-ONLY: the writes that type a price on row 4, which has a stored close for its day (with every
+/// `fx_locale_*`): refused, nothing written or woken; 2.x stored them.
+const KNOWN_PRICE: [&str; 10] = ["fx_EUR", "fx_GBP", "fx_CHF", "fx_PLN", "fx_integer", "fx_string", "fx_price_small", "fx_price_hidden", "fx_review_reverse", "fx_review_precision"];
+
 fn mask_csrf(body: &str) -> String {
     let prefix = "name=\"authenticity_token\" value=\"";
     let mut rest=body;
@@ -145,6 +149,7 @@ async fn compare(cases: &[&str]) {
         let app = web::app(dir.path(),secret,TestClock::at(scenario["at"].as_str().unwrap())).with_figure_source(deltabadger::web::figure::loading::Source::Script(json!({
             "GET 127.0.0.1:1/api/v1/exchange_rates":{"body":{"data":rates}}
         }))).unwrap();
+        app.attach_jobs(Default::default()).unwrap();
         same_rows(snapshot(&c),before,&format!("{name} before"));
         let (owner,hash): (i64,String) = c.query_row("SELECT id,encrypted_password FROM users ORDER BY id LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         let token = csrf::new_token();
@@ -164,11 +169,27 @@ async fn compare(cases: &[&str]) {
             same_rows(snapshot(&c),combined(expected,"before"),&format!("{name}: refused unchanged"));
             continue;
         }
-        if name=="fx_review_clear" {assert!(answer.body.contains("placeholder=\"0.8610107820763747\""));}
-        if name=="fx_review_precision" {
+        let wakes = app.job_wakers().unwrap().pending();
+        if KNOWN_PRICE.contains(&name.as_str()) || name.starts_with("fx_locale_") {
+            assert_eq!(expected["status"], 200, "{name}: 2.x stored the price");
+            assert_eq!((answer.status, answer.body.as_str()), (422, ""), "{name}: D-KNOWN-PRICE-READ-ONLY");
+            same_rows(snapshot(&c), combined(expected,"before"), &format!("{name}: a refused price writes nothing"));
+            assert!(wakes.is_empty(), "{name}: nothing woken: {wakes:?}");
+            if name != "fx_review_precision" { continue; }
+            // The same write on the row with no price of ours for its day (2.x's close for it taken away): stored, at full
+            // precision, exactly as 2.x stored it; the row keeps its box.
+            c.execute_batch("DELETE FROM historical_prices WHERE date='2024-04-01'; DELETE FROM asset_prices WHERE date='2024-04-01'").unwrap();
+            let answer = browser.send(&app,step["method"].as_str().unwrap(),step["path"].as_str().unwrap(),Some(&form),Csrf::Header,&headers).await;
+            assert_eq!(answer.status, 200, "{name}: {}", answer.body);
             let stored:String=c.query_row("SELECT manual_values FROM account_transactions WHERE id=4",[],|r|r.get(0)).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(),json!({"price":"100000000000000.02"}));
+            assert_eq!(snapshot(&c)["account_transactions"], combined(expected,"after")["account_transactions"], "{name}: the unpriced row's write");
+            assert!(answer.body.contains("tracker-row__price--stated") && answer.body.contains(" value=\"100000000000000.02\""), "{}", answer.body);
+            assert_eq!(app.job_wakers().unwrap().pending().len(), 1, "{name}: the ledger is woken");
+            continue;
         }
+        // D-KNOWN-PRICE-READ-ONLY: the cleared row shows our price read-only, every digit, with no box to type over.
+        if name=="fx_review_clear" {assert!(answer.body.contains("<span class=\"tracker-row__price__known\" title=\"Our own price for that day.\"><small>€</small>0.8610107820763747</span>") && !answer.body.contains("name=\"price\" id=\"price\""),"{}",answer.body);}
         assert_eq!(u64::from(answer.status),expected["status"].as_u64().unwrap(),"{name}");
         if expected.get("exception").is_none() { {
             for path in common::html::masked_values(&answer.body).assets {
@@ -177,7 +198,7 @@ async fn compare(cases: &[&str]) {
             for rendered in common::html::masked_values(&answer.body).tokens {
                 assert!(csrf::valid(&token,&rendered),"invalid rendered CSRF");
             }
-            assert_eq!(mask_csrf(&answer.body),mask_csrf(&common::html::flash_toasts_as_rust(expected["body"].as_str().unwrap())),"{name}: body bytes");
+            assert_eq!(mask_csrf(&answer.body),mask_csrf(&common::html::known_price_as_rust(&common::html::flash_toasts_as_rust(expected["body"].as_str().unwrap()), &c, app.now().date_naive())),"{name}: body bytes");
         } }
         else {
             // Existing web-foundation exception contract: public error file and below-controller

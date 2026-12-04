@@ -20,7 +20,7 @@ Each sync links the obvious cases: same asset, a deposit within 72 hours of the 
 
 ## Value
 
-For a trade, **Value** is what the exchange reported. For a row it did not price — a reward, an airdrop, a deposit — it is the app's own price for that day, shown as a placeholder in a box. Type a figure in your display currency to replace it; clear the box to go back. Hover the box to see whose figure it is.
+For a trade, **Value** is what the exchange reported. For a row it did not price — a reward, an airdrop, a deposit — it is the app's own price for that day, which you cannot change: a price the app has is the best one available. A price can be typed, in your display currency, only where the tracker has none; clear the box to remove it. A price typed earlier over one the app now has still counts, with a **Clear** button beside it. Hover the price to see whose figure it is.
 
 ## Findings and Fix
 

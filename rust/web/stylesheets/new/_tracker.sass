@@ -329,6 +329,15 @@
         &--stated .tracker-row__price__input
             color: var(--ink)
             font-weight: 600
+        // A price the app has is not offered for typing over: shown as the box showed it, without the box. A price typed
+        // over it before stays the user's, in ink, beside the button that clears it.
+        &__known
+            padding: 0 1rem
+        &--stated .tracker-row__price__known
+            color: var(--ink)
+            font-weight: 600
+        form.tracker-row__price__clear
+            display: inline-flex
     &__cash
         color: var(--stone)
         font-weight: 450

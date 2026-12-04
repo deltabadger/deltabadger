@@ -526,8 +526,8 @@ nl:
             instructions_body: 'Maak een API-sleutel met opnamerechten aan op %{exchange} en plak de gegevens hier.'
     tracker:
         price_source:
-            ours: "Onze eigen koers voor die dag. Vul een koers in om hem te vervangen."
-            stated: "Je eigen koers. Maak het veld leeg om weer de onze te gebruiken."
+            ours: "Onze eigen koers voor die dag."
+            stated: "Je eigen koers. Voor die dag hebben we er geen."
             none: "We konden deze regel niet waarderen. Vul in wat één eenheid waard was."
         welcome:
             connect_and_track: "Volg je portfolio."

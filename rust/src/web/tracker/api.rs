@@ -249,9 +249,14 @@ fn price(c: &Connection, app: &App, user: i64, id: i64, value: &Value) -> Result
     Ok(written(guarded(c, app, user, |c, owner, now| {
         let Some(row) = Row::load(c, owner, id)? else { return Ok(Step::Abort(not_found())) };
         let labels = super::row::labels(c, owner)?;
-        if given.is_some() && row.counterpart(c, labels.as_ref())?.is_some() { return Ok(Step::Abort(failure(Domain::Conflict, "venue_valued", "The venue priced this row; it cannot be restated."))); }
-        if given.is_some() && matches!(super::row::source(c, &row, app.now().date_naive(), labels.as_ref())?, super::row::Source::Waiting) {
-            return Ok(Step::Abort(failure(Domain::Conflict, "price_pending", "This row is priced when its day (UTC) is over; set a price after that.")));
+        use super::row::Refusal;
+        let refusal = if given.is_some() { super::row::typed_price_refusal(c, &row, app.now().date_naive(), labels.as_ref())? } else { None };
+        match refusal {
+            Some(Refusal::VenueValued) => return Ok(Step::Abort(failure(Domain::Conflict, "venue_valued", "The venue priced this row; it cannot be restated."))),
+            Some(Refusal::PricePending) => return Ok(Step::Abort(failure(Domain::Conflict, "price_pending", "This row is priced when its day (UTC) is over; set a price after that."))),
+            // D-KNOWN-PRICE-READ-ONLY.
+            Some(Refusal::PriceKnown) => return Ok(Step::Abort(failure(Domain::Conflict, "price_known", "This row already has a price; only a missing price can be typed."))),
+            None => {}
         }
         let stored = match &given {
             None => None,

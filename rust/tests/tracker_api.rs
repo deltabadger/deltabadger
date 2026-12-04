@@ -292,13 +292,16 @@ async fn a_row_waits_for_its_days_price_until_the_utc_day_is_over() {
     }
     let stated = row(&c, owner, 10, "ETH", "0.01", "2026-09-10 10:00:00");
     c.execute("UPDATE account_transactions SET manual_values='{\"price\":\"7\"}' WHERE id=?1", [stated]).unwrap();
-    assert_eq!(rest(&app, "PATCH", &format!("/api/v1/transactions/account/{stated}/price"), Some(json!({"price_usd":"0"}))).await.0, 200, "a stated price is restated");
+    // D-KNOWN-PRICE-READ-ONLY: a price typed over a waiting row (before this build) waits too: it shows, can be cleared, and
+    // is not restated.
+    let (status, body) = rest(&app, "PATCH", &format!("/api/v1/transactions/account/{stated}/price"), Some(json!({"price_usd":"0"}))).await;
+    assert_eq!((status, body["error"]["code"].clone()), (409, json!("price_pending")), "{body}");
 
     // A price we have for today is shown, never hidden behind waiting.
     let priced = row(&c, owner, 10, "ETH", "0.01", "2026-09-10 11:00:00");
     price(&c, &eth, "USD", "2026-09-10", "2600");
     let answer = patch(&app, &mut b, priced, "").await;
-    assert!(answer.body.contains("tracker-row__price--ours") && answer.body.contains("placeholder=\"2600"), "{}", answer.body);
+    assert!(answer.body.contains("tracker-row__price--ours") && answer.body.contains("<small>$</small>2600") && !answer.body.contains("name=\"price\" id=\"price\""), "{}", answer.body);
     c.execute_batch("DELETE FROM historical_prices WHERE date='2026-09-10'; DELETE FROM asset_prices WHERE date='2026-09-10'").unwrap();
 
     // The UTC midnight decides, not the owner's zone (Warsaw is already on the 11th at 22:00Z).
@@ -427,7 +430,7 @@ async fn a_timed_cfee_is_worth_alpacas_price_on_both_sides() {
     assert_eq!(w.rows.iter().find(|r| r.uid == uid).unwrap().fiat_value.to_s_f(), "61.0");
     let answer = patch(&app, &mut b, fee, "").await;
     assert_eq!(answer.status, 200, "{}", answer.body);
-    assert!(answer.body.contains("tracker-row__price--fills") && answer.body.contains("placeholder=\"61000.0\""), "{}", answer.body);
+    assert!(answer.body.contains("tracker-row__price--fills") && answer.body.contains("<small>$</small>61000.0</span>") && !answer.body.contains("name=\"price\" id=\"price\""), "{}", answer.body);
     assert!(answer.body.contains("<td class=\"tracker-row__value\">61.00</td>"), "{}", answer.body);
     let coin = timed_cfee(&c, owner, "ETH", "ETHBTC", "0.01", "0.03", "2026-09-10T08:00:00Z");
     assert_eq!(rows::load_all(&c, owner).unwrap().iter().find(|r| r.id == coin).unwrap().cfee.raw_price, None);
@@ -476,15 +479,96 @@ async fn a_cfee_row_shows_its_fills_price() {
     let fee = cfee(&c, owner, "BTC", "0.001", "2026-09-10 00:00:00");
     let answer = patch(&app, &mut b, fee, "").await;
     assert_eq!(answer.status, 200, "{}", answer.body);
-    assert!(answer.body.contains("tracker-row__price--fills") && answer.body.contains("placeholder=\"60000.0\"")
-            && answer.body.contains("The price of the trades this fee was charged on."), "{}", answer.body);
+    assert!(answer.body.contains("tracker-row__price--fills") && answer.body.contains("<span class=\"tracker-row__price__known\" title=\"The price of the trades this fee was charged on.\"><small>$</small>60000.0</span>"), "{}", answer.body);
     assert!(answer.body.contains("<td class=\"tracker-row__value\">60.00</td>"), "{}", answer.body);
-    let answer = patch(&app, &mut b, fee, "55000").await;
-    assert!(answer.body.contains("tracker-row__price--stated") && answer.body.contains("value=\"55000"), "{}", answer.body);
+    // D-KNOWN-PRICE-READ-ONLY: its fills' price is not typed over.
+    assert_eq!(patch(&app, &mut b, fee, "55000").await.status, 422);
     // No fills the day before: today's own behaviour.
     let alone = cfee(&c, owner, "ETH", "0.01", "2026-09-10 00:00:00");
     let answer = patch(&app, &mut b, alone, "").await;
     assert!(!answer.body.contains("--fills"), "{}", answer.body);
+}
+
+/// D-KNOWN-PRICE-READ-ONLY: a price the app has (cash, a fee's fills, our daily close) is read-only. The row shows it, every
+/// digit, with no box; the web refuses a typed one (422), REST answers 409 `price_known`, MCP an error with the same text;
+/// nothing changes and nothing wakes. Clearing stays a write. A row with no price of ours (none, or a zero amount) takes a
+/// typed price as before; a venue-priced one, even at a zero amount, is still `venue_valued`. A price typed over a known
+/// or awaited one before this build still counts: it shows read-only with a Clear button that brings back the app's.
+#[tokio::test(flavor = "current_thread")]
+async fn a_known_price_is_read_only_on_every_surface() {
+    let (_dir, c, owner, app, mut b, _clock) = install_clocked();
+    c.execute("UPDATE users SET display_currency='USD'", []).unwrap();
+    c.execute("INSERT INTO assets(category,external_id,symbol,name,created_at,updated_at) VALUES ('Cryptocurrency','ethereum','ETH','Ethereum','2026-01-01','2026-01-01')", []).unwrap();
+    c.execute_batch(include_str!("fixtures/coin_prices_mirror.sql")).unwrap();
+    let venue: String = c.query_row("SELECT type FROM exchanges WHERE id=?1", [exchange(&c)], |r| r.get(0)).unwrap();
+    let eth = deltabadger::tracker::prices::row_price_key(&c, owner, exchange(&c), &venue, "ETH", None, chrono::NaiveDate::from_ymd_opt(2026, 9, 2).unwrap()).unwrap().unwrap();
+    for (date, value) in [("2026-09-02", "0.004"), ("2026-09-03", "2500"), ("2026-09-01", "2400")] {
+        c.execute("INSERT INTO historical_prices(asset,currency,date,price) VALUES (?1,'USD',?2,?3)", (&eth, date, value)).unwrap();
+    }
+    let ours = row(&c, owner, 8, "ETH", "2", "2026-09-02 10:00:00");
+    fill(&c, owner, 0, "BTC", "0.5", ("USD", "30000"), "2026-09-09 10:00:00");
+    let fills = cfee(&c, owner, "BTC", "0.001", "2026-09-10 00:00:00");
+    let cash = row(&c, owner, 4, "USD", "100", "2026-09-02 10:00:00");
+    let refusal = "This row already has a price; only a missing price can be typed.";
+
+    // Shown read-only at full precision (a cash formatter would write $0.00), with its source's tooltip.
+    let answer = patch(&app, &mut b, ours, "").await;
+    assert!(answer.body.contains("<span class=\"tracker-row__price__known\" title=\"Our own price for that day.\"><small>$</small>0.004</span>"), "{}", answer.body);
+    assert!(!answer.body.contains("name=\"price\" id=\"price\""), "{}", answer.body);
+    for id in [ours, fills, cash] {
+        let before = (stored(&c, id), wakes(&app));
+        assert_eq!(patch(&app, &mut b, id, "5").await.status, 422, "{id}");
+        let (status, body) = rest(&app, "PATCH", &format!("/api/v1/transactions/account/{id}/price"), Some(json!({"price_usd":"5"}))).await;
+        assert_eq!((status, body["error"]["code"].clone(), body["error"]["message"].clone()), (409, json!("price_known"), json!(refusal)), "{body}");
+        assert_eq!(text(&mcp(&app, "set_transaction_price", json!({"transaction_id":id,"price_usd":"5"})).await), (refusal, true));
+        assert_eq!((stored(&c, id), wakes(&app)), before, "{id}: nothing changes");
+        // Clearing (there is nothing to clear) is a write on every surface.
+        assert_eq!(patch(&app, &mut b, id, "").await.status, 200, "{id}");
+        assert_eq!(rest(&app, "PATCH", &format!("/api/v1/transactions/account/{id}/price"), Some(json!({"price_usd":""}))).await.0, 200, "{id}");
+        assert!(!text(&mcp(&app, "set_transaction_price", json!({"transaction_id":id,"price_usd":""})).await).1, "{id}");
+    }
+
+    // Open as before: no price of ours, or a zero amount with no venue price.
+    let unknown = row(&c, owner, 8, "ZZQX", "1", "2026-09-02 10:00:00");
+    let zero = row(&c, owner, 8, "ETH", "0", "2026-09-02 10:00:00");
+    for id in [unknown, zero] {
+        assert_eq!(rest(&app, "PATCH", &format!("/api/v1/transactions/account/{id}/price"), Some(json!({"price_usd":"3"}))).await.0, 200, "{id}");
+        assert!(!text(&mcp(&app, "set_transaction_price", json!({"transaction_id":id,"price_usd":"4"})).await).1, "{id}");
+        let answer = patch(&app, &mut b, id, "5").await;
+        assert_eq!(answer.status, 200, "{id}: {}", answer.body);
+        assert_eq!(stored(&c, id)["manual_values"], json!("{\"price\":\"5.0\"}"));
+    }
+    assert!(patch(&app, &mut b, unknown, "").await.body.contains(" placeholder=\"—\" title=\"We could not price this one."));
+    let answer = patch(&app, &mut b, unknown, "6").await;
+    assert!(answer.body.contains("tracker-row__price--stated") && answer.body.contains(" value=\"6.0\"") && answer.body.contains("Your own price. We have none for that day."), "{}", answer.body);
+    // A venue-priced row, even at a zero amount, is the venue's: its typed price stays ignored and none is taken.
+    let quoted = fill(&c, owner, 0, "ETH", "0", ("USD", "12"), "2026-09-03 10:00:00");
+    c.execute("UPDATE account_transactions SET manual_values='{\"price\":\"17\"}' WHERE id=?1", [quoted]).unwrap();
+    let (status, body) = rest(&app, "PATCH", &format!("/api/v1/transactions/account/{quoted}/price"), Some(json!({"price_usd":"5"}))).await;
+    assert_eq!((status, body["error"]["code"].clone()), (409, json!("venue_valued")), "{body}");
+    let held = fill(&c, owner, 0, "ETH", "1", ("USD", "12"), "2026-09-03 10:00:00");
+    c.execute("UPDATE account_transactions SET manual_values='{\"price\":\"17\"}' WHERE id=?1", [held]).unwrap();
+    let answer = patch(&app, &mut b, held, "").await;
+    assert!(answer.body.contains("tracker-row__price--exchange") && !answer.body.contains("tracker-row__price__known") && !answer.body.contains(">17<"), "{}", answer.body);
+
+    // A price typed before this build over a fills, ours or waiting row: shown, not replaced, cleared by its button.
+    let waiting = row(&c, owner, 10, "ETH", "0.01", "2026-09-10 10:00:00");
+    let form = regex::Regex::new(r#"<form class="tracker-row__price__clear" action="([^"]+)" [^>]*>.*?<input type="hidden" name="price" value="" /><button type="submit" class="rbutton rbutton--small">Clear</button></form>"#).unwrap();
+    for (id, back) in [(ours, "ours"), (fills, "fills"), (waiting, "waiting")] {
+        c.execute("UPDATE account_transactions SET manual_values='{\"price\":\"7\"}' WHERE id=?1", [id]).unwrap();
+        let (status, body) = rest(&app, "PATCH", &format!("/api/v1/transactions/account/{id}/price"), Some(json!({"price_usd":"8"}))).await;
+        assert_eq!((status, body["error"]["code"].clone()), (409, json!(if back == "waiting" { "price_pending" } else { "price_known" })), "{back}: {body}");
+        assert_eq!(patch(&app, &mut b, id, "8").await.status, 422, "{back}");
+        let page = b.send(&app, "GET", "/tracker?tab=transactions", None, Csrf::None, &[]).await.body;
+        let cell = page.split(&format!("id=\"account_transaction_{id}\"")).nth(1).unwrap().split("</tr>").next().unwrap().to_string();
+        assert!(cell.contains("tracker-row__price--stated") && cell.contains("<span class=\"tracker-row__price__known\" title=\"You typed this price. Clear it to use ours.\"><small>$</small>7.0</span>"), "{back}: {cell}");
+        assert!(!cell.contains("name=\"price\" id=\"price\""), "{back}: {cell}");
+        let action = form.captures(&cell).unwrap_or_else(|| panic!("{back}: no Clear form: {cell}"))[1].to_string();
+        let answer = b.send(&app, "PATCH", &action, Some(&[("price", "")]), Csrf::Header, HEADERS).await;
+        assert_eq!(answer.status, 200, "{back}");
+        assert!(answer.body.contains(&format!("tracker-row__price--{back}")) && !answer.body.contains("tracker-row__price__clear"), "{back}: {}", answer.body);
+        assert_eq!(stored(&c, id)["manual_values"], json!("{}"), "{back}");
+    }
 }
 
 /// A ledger sync that runs until released.
