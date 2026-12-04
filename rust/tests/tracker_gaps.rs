@@ -771,7 +771,7 @@ async fn the_polish_flow_from_line_to_import() {
 fn every_locale_has_every_key() {
     let all = deltabadger::web::i18n::all();
     let keys: Vec<&str> = all.iter().filter_map(|(k, _)| k.strip_prefix("en.tracker.history_gap.")).collect();
-    assert_eq!(keys.len(), 28);
+    assert_eq!(keys.len(), 29);
     for locale in deltabadger::web::locale::LOCALES {
         for key in &keys {
             let full = format!("{locale}.tracker.history_gap.{key}");
@@ -955,6 +955,9 @@ async fn with_notes(notes: &[(&str, &str, &str)]) -> Fx {
     let fx = alpaca_synced("0.02").await;
     assert_eq!(run(&fx).await, Outcome::Done);
     let mut row = fx.row().unwrap();
+    // The total arrived is the arrived notes' (as the producer sums it).
+    let arrived: f64 = notes.iter().filter(|(kind, ..)| *kind == "arrived").map(|(_, _, amount)| amount.parse::<f64>().unwrap()).sum();
+    row["gaps"][0]["arrived_usd"] = json!(format!("{arrived:.1}"));
     row["gaps"][0]["notes"] = json!(notes.iter().map(|(kind, symbol, amount)| json!({"kind": kind, "symbol": symbol, "exchange": "Alpaca", "history": "1.0", "held": if *kind == "opened" { Value::Null } else { json!("2.0") }, "amount": amount})).collect::<Vec<_>>());
     deltabadger::app_config::set_plain(&fx.c(), &gaps::key(fx.owner()), &row.to_string(), at()).unwrap();
     fx
@@ -969,6 +972,32 @@ async fn the_row_names_each_coin_once_largest_first() {
     let fx = with_notes(&[("arrived", "A", "40.0"), ("arrived", "B", "30.0"), ("arrived", "C", "20.0"), ("opened", "D", "10.0")]).await;
     let shown = line(&get(&fx, &app(&fx), "/tracker").await.body, fx.s.exchange_id).unwrap();
     assert!(shown.contains(">No history for part of your A, B, C and others</td>"), "{shown}");
+}
+
+/// Plan chart-wait §3: the wording is the whole gap's. Openings alone (each valued at its first recorded day's price)
+/// say their cost was estimated; any arrival, shown or past the three named, says history is missing. " and others"
+/// sits inside the coin list, so the sentence reads as one.
+#[tokio::test(flavor = "current_thread")]
+async fn openings_alone_say_their_cost_was_estimated() {
+    let row = |notes: &'static [(&'static str, &'static str, &'static str)]| async move {
+        let fx = with_notes(notes).await;
+        line(&get(&fx, &app(&fx), "/tracker").await.body, fx.s.exchange_id).unwrap()
+    };
+    let shown = row(&[("opened", "LUNA (Terra)", "66.54"), ("opened", "ETH", "53.23")]).await;
+    assert!(shown.contains(">We estimated what you paid for part of your LUNA (Terra), ETH, using the price at the start of its recorded history.</td>"), "{shown}");
+    let shown = row(&[("arrived", "BTC", "40.0"), ("opened", "ETH", "30.0")]).await;
+    assert!(shown.contains(">No history for part of your BTC, ETH</td>"), "{shown}");
+    let shown = row(&[("opened", "A", "40.0"), ("opened", "B", "30.0"), ("opened", "C", "20.0"), ("arrived", "D", "10.0")]).await;
+    assert!(shown.contains(">No history for part of your A, B, C and others</td>"), "an arrival past the three named: {shown}");
+    let shown = row(&[("opened", "A", "40.0"), ("opened", "B", "30.0"), ("opened", "C", "20.0"), ("opened", "D&E", "10.0")]).await;
+    assert!(shown.contains(">We estimated what you paid for part of your A, B, C and others, using the price at the start of its recorded history.</td>"), "{shown}");
+    // Openings beside unread periods: history is known to be missing, not only a cost.
+    let fx = with_notes(&[("opened", "ETH", "53.23")]).await;
+    kucoin_row(&fx, fx.s.exchange_id, json!({"key": fx.s.api_key_id, "spans": 1, "uncovered": spans(1), "missing_spans": 1, "missing": spans(1)}));
+    let shown = line(&get(&fx, &app(&fx), "/tracker").await.body, fx.s.exchange_id).unwrap();
+    assert!(shown.contains(">No history for part of your ETH</td>"), "openings and unread periods: {shown}");
+    let shown = row(&[("opened", "A&B", "40.0")]).await;
+    assert!(shown.contains(">We estimated what you paid for part of your A&amp;B, using"), "escaped once: {shown}");
 }
 
 /// Periods alone: the row says the history is incomplete; the modal dates the first five in the user's zone (a span
@@ -1040,4 +1069,28 @@ async fn a_stopped_import_is_named_instead_of_a_spinner() {
     let mut retry: serde_json::Value = serde_json::from_str(&state(true)).unwrap();retry["last_run_at"] = serde_json::json!("2026-09-02T10:00:00Z");
     set(retry.to_string());
     assert!(!get(&fx, &app, "/tracker").await.body.contains("hasn't imported since"), "a retry making progress waits");
+}
+
+/// Plan chart-wait §2: Binance books Terra's rename as LUNA out and LUNC in at one instant on 2022-05-28; LUNA 2.0
+/// reached Binance only on 05-31. The pair is the old coin on both legs: the holding keeps its quantity and cost, no
+/// LUNA is opened from nothing, and a later LUNA 2.0 buy is its own position.
+#[tokio::test(flavor = "current_thread")]
+async fn binance_s_luna_rename_day_is_the_old_coin() {
+    let fx = alpaca_synced("0.02").await;
+    let (binance, _) = add_venue(&fx, "Exchanges::Binance", "Binance", 0);
+    fx.exec("INSERT INTO assets (external_id, symbol, name, category, created_at, updated_at) VALUES ('terra-luna', 'LUNC', 'Terra Luna Classic', 'Cryptocurrency', '2026-01-01', '2026-01-01'),
+             ('terra-luna-2', 'LUNA', 'Terra', 'Cryptocurrency', '2026-01-01', '2026-01-01')");
+    insert_row(&fx.c(), fx.owner(), binance, 4, "USDT", "2000", None, "2022-04-30 00:00:00");
+    insert_row(&fx.c(), fx.owner(), binance, 0, "LUNA", "12.920406", Some(("USDT", "1000")), "2022-05-01 00:00:00");
+    insert_row(&fx.c(), fx.owner(), binance, 3, "LUNA", "12.920406", None, "2022-05-28 19:57:37");
+    insert_row(&fx.c(), fx.owner(), binance, 2, "LUNC", "12.920406", None, "2022-05-28 19:57:37");
+    insert_row(&fx.c(), fx.owner(), binance, 0, "LUNA", "10", Some(("USDT", "50")), "2022-06-01 00:00:00");
+    // The import pairs one instant's legs both ways as a swap (`swapcsv_…`).
+    fx.exec("UPDATE account_transactions SET group_id='swapcsv_1653767857_LUNA_LUNC' WHERE transacted_at='2022-05-28 19:57:37'");
+    assert_eq!(run(&fx).await, Outcome::Done);
+    let cache::State::Warm(s) = cache::read(&fx.c(), fx.owner(), None, at()).unwrap() else { panic!("warm") };
+    let position = |symbol: &str| s.positions.iter().find(|p| p.symbol == symbol).map(|p| (p.quantity.to_s_f(), p.cost.round(2).unwrap().to_s_f()));
+    assert_eq!(position("LUNA (Terra Luna Classic)"), Some(("12.920406".to_string(), "1000.0".to_string())), "{:?}", s.positions);
+    assert_eq!(position("LUNA (Terra)"), Some(("10.0".to_string(), "50.0".to_string())), "{:?}", s.positions);
+    assert!(!s.openings.iter().any(|(symbol, _)| symbol.starts_with("LUNA")), "no LUNA opened from nothing: {:?}", s.openings);
 }

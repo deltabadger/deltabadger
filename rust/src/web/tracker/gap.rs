@@ -35,7 +35,8 @@ struct KeyFix { href: String, label: String }
 struct Modal<'a> { v: &'a Ctx, title: String, why: Vec<String>, evidence: Vec<String>, steps: Vec<String>, examples: Vec<Example>, header: &'static str, eligible: bool, cannot: String, fixes: Vec<KeyFix>, import: String }
 
 /// The line's words, escaped: the coins found (up to three, largest first, a coin both arrived and opened once), or
-/// that the venue's history has periods no read covered.
+/// that the venue's history has periods no read covered. The wording is the whole gap's: any arrival or unread period
+/// says history is missing; openings alone say their cost was estimated (each is valued at its first recorded day's price).
 pub fn gap_summary(ctx: &Ctx, gap: &gaps::StoredGap) -> String {
     let mut coins: Vec<(&str, Dec)> = vec![];
     for n in gap.notes.iter().filter(|n| matches!(n.kind, "arrived" | "opened")) {
@@ -45,11 +46,13 @@ pub fn gap_summary(ctx: &Ctx, gap: &gaps::StoredGap) -> String {
         }
     }
     if coins.is_empty() { return i18n::t(ctx.locale, "tracker.history_gap.row_unread", &[("exchange", Arg::Text(&gap.name))]); }
+    // Unread periods are history known to be missing too: only openings alone are a matter of cost.
+    let missing = gap.arrived.is_positive() || gap.notes.iter().any(|n| n.kind == "arrived") || !gap.unread.is_empty() || gap.more_unread;
     coins.sort_by(|a, b| b.1.cmp(&a.1));
-    let symbols = coins.iter().take(3).map(|(s, _)| *s).collect::<Vec<_>>().join(", ");
-    let mut out = i18n::t(ctx.locale, "tracker.history_gap.row_coins", &[("symbols", Arg::Text(&symbols))]);
-    if coins.len() > 3 { out.push_str(&i18n::t(ctx.locale, "tracker.history_gap.row_more", &[])); }
-    out
+    let mut symbols = coins.iter().take(3).map(|(s, _)| *s).collect::<Vec<_>>().join(", ");
+    if coins.len() > 3 { symbols.push_str(&i18n::text(ctx.locale, "tracker.history_gap.row_more", &[])); }
+    let key = if missing { "tracker.history_gap.row_coins" } else { "tracker.history_gap.row_costs" };
+    i18n::t(ctx.locale, key, &[("symbols", Arg::Text(&symbols))])
 }
 
 /// The modal lists this many unread periods; the rest are said to follow.

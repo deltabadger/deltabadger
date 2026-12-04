@@ -3,15 +3,21 @@
 //! state and what the runner holds), sent on `user_<owner>:sync_status`, which every signed-in page subscribes to (the
 //! layout). It is the only writer of `#sync-progress`. A page that subscribes is sent the state then; every change the
 //! runner reports (`Wakers::on_change`) sends the new state to all of the owner's pages when it differs from the last
-//! one sent. One lock orders both, so the last message a page gets is the latest state.
+//! one sent. One lock orders both, so the last message a page gets is the latest state. With no import under way, the
+//! tracker's own jobs (a ledger walk, a history sweep) show the same toast as "Updating your portfolio…" (plan
+//! chart-wait §4): one element, one state per owner.
 use super::{i18n, App};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 
 pub fn stream(owner: i64) -> String { format!("user_{owner}:sync_status") }
 
-/// The labels last sent to each owner's pages (none: no toast). Held across computing and sending.
-static SENT: tokio::sync::Mutex<BTreeMap<i64, Vec<String>>> = tokio::sync::Mutex::const_new(BTreeMap::new());
+/// What the toast says: nothing, the accounts importing (their labels, each once), or the tracker updating.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Toast { #[default] Idle, Import(Vec<String>), Updating }
+
+/// The state last sent to each owner's pages (none: Idle). Held across computing and sending.
+static SENT: tokio::sync::Mutex<BTreeMap<i64, Toast>> = tokio::sync::Mutex::const_new(BTreeMap::new());
 
 /// Whether the runner holds, has woken or is asked for `job` in `scope`.
 fn busy(app: &App) -> impl Fn(&str, &str) -> bool + Send + 'static {
@@ -20,10 +26,10 @@ fn busy(app: &App) -> impl Fn(&str, &str) -> bool + Send + 'static {
         || pending.iter().any(|(j, s)| j == job && s.as_deref() == Some(scope))
 }
 
-/// The owner's locale and the labels of the accounts importing, each once.
-/// The owner's locale, the labels of the accounts importing (each once), and whether an account's import stopped (then
-/// an end is no success).
-fn read(c: &Connection, owner: i64, busy: &dyn Fn(&str, &str) -> bool) -> Result<(&'static str, Vec<String>, bool), String> {
+/// The owner's locale, the toast's state (an import wins over the tracker updating), and whether an account's import
+/// stopped (then an end is no success).
+#[doc(hidden)]
+pub fn read(c: &Connection, owner: i64, busy: &dyn Fn(&str, &str) -> bool) -> Result<(&'static str, Toast, bool), String> {
     let stored: Option<String> = c.query_row("SELECT locale FROM users WHERE id = ?1", [owner], |r| r.get(0)).optional().map_err(|e| e.to_string())?.flatten();
     let locale = crate::mail::render::user_locale(stored.as_deref());
     let mut labels: Vec<String> = vec![];
@@ -33,49 +39,70 @@ fn read(c: &Connection, owner: i64, busy: &dyn Fn(&str, &str) -> bool) -> Result
         if !labels.contains(&label) { labels.push(label); }
     }
     let stopped = !crate::sync::cache::stopped(c, owner).map_err(|e| format!("{e:?}"))?.is_empty();
-    Ok((locale, labels, stopped))
+    let scope = owner.to_string();
+    let toast = if !labels.is_empty() { Toast::Import(labels) }
+        else if busy(crate::tracker::jobs::TRACKER_LEDGER, &scope) || busy(crate::tracker::jobs::PORTFOLIO_BACKFILL, &scope) { Toast::Updating }
+        else { Toast::Idle };
+    Ok((locale, toast, stopped))
 }
 
-/// The message for `labels`: the toast (Turbo's append replaces a child of `#flash` with its id), or its end: with the
-/// success text when the tracker walk that ends it published new numbers (flash_stack_controller.js waits for the
-/// refresh sent before it), else a plain remove.
-pub fn message(locale: &str, labels: &[String], success: bool) -> String {
-    if labels.is_empty() {
-        let done = if success { " data-done" } else { "" };
-        return format!("<turbo-stream action=\"remove\" target=\"sync-progress\"{done}></turbo-stream>");
-    }
-    let exchange = [("exchange", i18n::Arg::Text(&labels.join(", ")))];
-    let text = i18n::t(locale, "tracker.importing_from", &exchange);
-    let done = i18n::t(locale, "tracker.imported_from", &exchange);
-    super::turbo::stream("append", "flash", &format!("<div id=\"sync-progress\" class=\"flash__message salert salert--syncing\" data-done=\"{done}\">\n    {text}\n  </div>"))
+/// The message for `toast`: the toast (Turbo's append replaces a child of `#flash` with its id), or its end: with the
+/// success text when the tracker walk that ends an import published new numbers (flash_stack_controller.js waits for
+/// the refresh sent before it), else a plain remove.
+pub fn message(locale: &str, toast: &Toast, success: bool) -> String {
+    let (text, done) = match toast {
+        Toast::Idle => {
+            let done = if success { " data-done" } else { "" };
+            return format!("<turbo-stream action=\"remove\" target=\"sync-progress\"{done}></turbo-stream>");
+        }
+        Toast::Import(labels) => {
+            let exchange = [("exchange", i18n::Arg::Text(&labels.join(", ")))];
+            (i18n::t(locale, "tracker.importing_from", &exchange), format!(" data-done=\"{}\"", i18n::t(locale, "tracker.imported_from", &exchange)))
+        }
+        Toast::Updating => (i18n::t(locale, "tracker.updating_portfolio", &[]), String::new()),
+    };
+    super::turbo::stream("append", "flash", &format!("<div id=\"sync-progress\" class=\"flash__message salert salert--syncing\"{done}>\n    {text}\n  </div>"))
 }
 
-async fn current(app: &App, owner: i64) -> Option<(&'static str, Vec<String>, bool)> {
+/// What `changed` sends, and records as sent, when the state moves from `before` to `now` (they differ). An import's end
+/// is a success when a walk published since it began and no account's import stopped; then its success is sent and Idle
+/// recorded even when the tracker is still updating (the next change shows that), so the success is never replaced.
+pub fn transition(locale: &str, before: &Toast, now: Toast, published: bool, stopped: bool) -> (Toast, String) {
+    let ended = matches!(before, Toast::Import(_)) && !matches!(now, Toast::Import(_));
+    if ended && published && !stopped { return (Toast::Idle, message(locale, &Toast::Idle, true)); }
+    let sent = message(locale, &now, false);
+    (now, sent)
+}
+
+async fn current(app: &App, owner: i64) -> Option<(&'static str, Toast, bool)> {
     let busy = busy(app);
     let read = app.db(move |c| Ok(read(c, owner, &busy))).await.map_err(|e| format!("{e:?}")).and_then(|r| r);
     read.map_err(|e| crate::engine::log(&format!("[sync] import status of user {owner} unread: {e}"))).ok()
 }
 
-/// Something about `owner`'s imports changed: the state, to all their pages, when it is not what was sent last.
+/// Something about `owner`'s imports or tracker jobs changed: the state, to all their pages, when it is not what was
+/// sent last.
 pub async fn changed(app: &App, owner: i64) {
     let mut sent = SENT.lock().await;
-    let Some((locale, labels, stopped)) = current(app, owner).await else { return };
+    let Some((locale, now, stopped)) = current(app, owner).await else { return };
     let before = sent.get(&owner).cloned().unwrap_or_default();
-    if labels == before { return; }
+    if now == before { return; }
     // An import that starts forgets an earlier walk's publication: only its own walk's says "imported", and not when an
     // account's import stopped meanwhile.
-    let success = crate::jobs::notifications::take_published(owner) && labels.is_empty() && !stopped;
-    if labels.is_empty() { sent.remove(&owner); } else { sent.insert(owner, labels.clone()); }
-    app.hub.broadcast(&stream(owner), &message(locale, &labels, success));
+    let published = crate::jobs::notifications::take_published(owner);
+    let (recorded, message) = transition(locale, &before, now, published, stopped);
+    if recorded == Toast::Idle { sent.remove(&owner); } else { sent.insert(owner, recorded); }
+    app.hub.broadcast(&stream(owner), &message);
 }
 
 /// A page of `owner`'s subscribed: the state now, to it alone (never a success: it saw no refresh), under the lock.
 pub async fn subscribed(app: &App, owner: i64, post: impl FnOnce(&str)) {
     let mut sent = SENT.lock().await;
-    let Some((locale, labels, _)) = current(app, owner).await else { return };
+    let Some((locale, now, _)) = current(app, owner).await else { return };
+    let message = message(locale, &now, false);
     // A toast shown here is one its end must reach: it counts as sent.
-    if !labels.is_empty() { sent.insert(owner, labels.clone()); }
-    post(&message(locale, &labels, false));
+    if now != Toast::Idle { sent.insert(owner, now); }
+    post(&message);
 }
 
 /// The runner's report of a watched job (`Wakers::on_change`): its owner's state, sent from a task of its own.

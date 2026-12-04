@@ -33,7 +33,9 @@ pub fn rate_limited_key(user_id: i64) -> String { format!("rust_snapshot_prices_
 /// unknown opening value is recorded (D-TAX-CFEE-MATCHED-FILL). 7: coins are priced by identity from asset_prices, an
 /// unidentified leg is unpriced (D-TRACKER-COIN-PRICE-KEYS). 9: a day is partial only for a holding with no price; an
 /// unknown cost (an incomplete term) or a quantity below zero (history the venue never gave) values the day as it is.
-pub const CALCULATION: &str = "9";
+/// 10: Binance's LUNA rename day (2022-05-28) is the old coin; the identity stamp is `v2` (rows added since the last
+/// fingerprint never hold the chart).
+pub const CALCULATION: &str = "10";
 pub fn calculation_key(user_id: i64) -> String { format!("snapshot_calculation_version_{user_id}") }
 /// Where a sweep's venue history reads resume after the budget cut one off (Rust only, D-VENUE-HISTORY-FALLBACK).
 pub fn venue_cursor_key(user_id: i64) -> String { format!("rust_venue_history_cursor_{user_id}") }
@@ -94,21 +96,34 @@ pub fn fingerprint(labels: &super::labels::Labels) -> String {
 
 /// The fingerprint of the coin identities the user's history was computed with (Rust only, plan r10 §1.7).
 pub fn identity_key(user_id: i64) -> String { format!("rust_snapshot_identity_{user_id}") }
+/// The identity digest of rows up to `watermark` (`Labels::identity_upto`); labels made by hand (no walk's identity)
+/// digest whole.
+fn identity_upto(labels: &super::labels::Labels, watermark: i64) -> String {
+    if labels.identity.is_empty() { fingerprint(labels) } else { labels.identity_upto(watermark) }
+}
+/// What `identity_key` stores: `v2:<largest leg row id>:<identity_upto of it>`, so rows added later never read as a
+/// changed identity.
+pub fn stamp(labels: &super::labels::Labels) -> String {
+    let watermark = labels.watermark();
+    format!("v2:{watermark}:{}", identity_upto(labels, watermark))
+}
 /// Delisted coins (plan r10 §1.7): the labels a walk resolved (from the rows, the listings, the catalogue and the held
-/// balances) are fingerprinted with each ledger run. When they changed (a listing rebound, a coin added to the catalogue,
-/// a balance of a new asset), the calculation stamp is cleared, so the stored history is swept again under them.
-/// Returns whether they changed. The first fingerprint clears nothing: CALCULATION's bump sweeps an upgraded install.
+/// balances) are fingerprinted with each ledger run. When a row the last fingerprint saw, or a balance, resolves to
+/// another coin (a listing rebound, a coin added to the catalogue, a balance of a new asset), the calculation stamp is
+/// cleared, so the stored history is swept again under them; rows added since are the normal sweep's (`wanted`).
+/// Returns whether they changed. The first fingerprint (none stored, or one stored before the `v2` stamp) clears
+/// nothing: CALCULATION's bump sweeps an upgraded install.
 pub fn note_identity(c: &Connection, user_id: i64, labels: &super::labels::Labels, now: chrono::DateTime<chrono::Utc>) -> Result<bool, FiguresError> {
-    let fingerprint = fingerprint(labels);
     let stored = crate::app_config::get_plain(c, &identity_key(user_id)).map_err(FiguresError::Data)?;
-    if stored.as_deref() == Some(fingerprint.as_str()) { return Ok(false); }
-    let changed = stored.is_some();
+    let previous = stored.as_deref().and_then(|s| s.strip_prefix("v2:")).and_then(|s| s.split_once(':')).and_then(|(w, h)| Some((w.parse::<i64>().ok()?, h)));
+    let changed = previous.is_some_and(|(watermark, hash)| identity_upto(labels, watermark) != hash);
     if changed {
         crate::app_config::delete(c, &calculation_key(user_id)).map_err(FiguresError::Data)?;
         // The chart waits for the recalculation (`gate`).
         crate::app_config::set_plain(c, &attempt_key(user_id), "0", now).map_err(FiguresError::Data)?;
     }
-    crate::app_config::set_plain(c, &identity_key(user_id), &fingerprint, now).map_err(FiguresError::Data)?;
+    let stamp = stamp(labels);
+    if stored.as_deref() != Some(stamp.as_str()) { crate::app_config::set_plain(c, &identity_key(user_id), &stamp, now).map_err(FiguresError::Data)?; }
     Ok(changed)
 }
 

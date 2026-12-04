@@ -80,6 +80,12 @@ pub fn forget_snapshots(c: &Connection, user: i64) -> rusqlite::Result<()> {
     c.execute(&format!("DELETE FROM main.{V2_SNAPSHOTS} WHERE user_id = ?1"), [user]).map(drop)
 }
 
+/// The user's account snapshots dated after `day` go (a clock that ran ahead wrote them; no sweep reaches them).
+pub fn forget_snapshots_after(c: &Connection, user: i64, day: &str) -> rusqlite::Result<()> {
+    if ready(c)? { c.execute(&format!("DELETE FROM main.{SNAPSHOTS} WHERE user_id = ?1 AND date > ?2"), rusqlite::params![user, day])?; }
+    c.execute(&format!("DELETE FROM main.{V2_SNAPSHOTS} WHERE user_id = ?1 AND date > ?2"), rusqlite::params![user, day]).map(drop)
+}
+
 /// The takeover after 2.x owned the install (handover's window): 2.x wrote only its own tables, so the number-1 rows of each
 /// store are 2.x's rows again. Run after `identity::fill` (every (user, exchange) 2.x named has its number 1), in the claim.
 /// Rows of accounts 2+ stay. 2.x counted ids from its own sequence and Rust gave account 2+ rows ids from the store's, so an

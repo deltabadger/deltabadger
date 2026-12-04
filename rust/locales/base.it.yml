@@ -571,6 +571,7 @@ it:
         sync_started: 'Sincronizzazione delle transazioni dai tuoi exchange...'
         importing_from: 'Importazione dati da %{exchange}…'
         imported_from: 'Dati importati da %{exchange}.'
+        updating_portfolio: 'Aggiornamento del tuo portafoglio…'
         get_report: 'Report fiscale'
         filter: 'Filtra'
         no_results: 'Nessuna transazione trovata per i filtri selezionati.'

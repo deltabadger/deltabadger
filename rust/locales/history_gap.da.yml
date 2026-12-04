@@ -10,6 +10,7 @@ da:
             why_other: "En del af det, der skete på %{exchange}, er ikke i den historik, Deltabadger kunne læse derfra."
             evidence: "Det fandt trackeren"
             row_coins: "Ingen historik for en del af dine %{symbols}"
+            row_costs: "Vi har anslået, hvad du betalte for en del af dine %{symbols}, ud fra prisen ved starten af den registrerede historik."
             row_more: " og andre"
             row_unread: "En del af din historik fra %{exchange} er ufuldstændig"
             unread_span: "%{from} – %{to}: handler i denne periode kunne ikke læses."

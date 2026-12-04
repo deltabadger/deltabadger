@@ -571,6 +571,7 @@ es:
         sync_started: 'Sincronizando transacciones de tus exchanges...'
         importing_from: 'Importando datos de %{exchange}…'
         imported_from: 'Datos de %{exchange} importados.'
+        updating_portfolio: 'Actualizando tu cartera…'
         get_report: 'Informe fiscal'
         filter: 'Filtrar'
         bot: 'Bot'

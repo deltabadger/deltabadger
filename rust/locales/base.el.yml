@@ -573,6 +573,7 @@ el:
         sync_started: 'Συγχρονισμός συναλλαγών από τα ανταλλακτήριά σου...'
         importing_from: 'Εισαγωγή δεδομένων από %{exchange}…'
         imported_from: 'Τα δεδομένα από %{exchange} εισήχθησαν.'
+        updating_portfolio: 'Ενημερώνουμε το χαρτοφυλάκιό σου…'
         get_report: 'Φορολογική αναφορά'
         filter: 'Φίλτρο'
         bot: 'Bot'

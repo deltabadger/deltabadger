@@ -570,6 +570,7 @@ pt:
         sync_started: 'A sincronizar transações das suas exchanges...'
         importing_from: 'A importar dados de %{exchange}…'
         imported_from: 'Dados de %{exchange} importados.'
+        updating_portfolio: 'A atualizar a tua carteira…'
         get_report: 'Relatório fiscal'
         filter: 'Filtrar'
         no_results: 'Nenhuma transação encontrada para os filtros selecionados.'

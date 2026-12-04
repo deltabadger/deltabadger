@@ -63,7 +63,10 @@ pub(crate) const STOCK_TYPES: [&str; 2] = ["Exchanges::Alpaca", "Exchanges::Ibkr
 
 /// Tax::AssetIdentity::ALIASES: (symbol, coin, venue, last day it holds).
 type Alias = (&'static str, &'static str, Option<&'static str>, Option<(i32, u32, u32)>);
-const ALIASES: [Alias; 8] = [
+const ALIASES: [Alias; 9] = [
+    // Binance renamed Terra's LUNA to LUNC on 2022-05-28 (its rows of that day are the old coin) and listed LUNA 2.0 only
+    // on 2022-05-31; the general cut stays for other venues.
+    ("LUNA", "terra-luna", Some("binance"), Some((2022, 5, 28))),
     ("LUNA", "terra-luna", None, Some((2022, 5, 27))),
     ("QUICK", "quick", None, Some((2023, 7, 20))),
     ("MATIC", "matic-network", None, None),
@@ -426,7 +429,15 @@ pub fn coin_ids_over_on(r: &Reference, symbol: &str, venue: Option<&Venue>, from
     cuts.sort();
     let starts: Vec<NaiveDate> = std::iter::once(from).chain(cuts.iter().map(|cut| cut.succ_opt().unwrap_or(*cut))).collect();
     let ends: Vec<NaiveDate> = cuts.iter().copied().chain(std::iter::once(to)).collect();
-    starts.into_iter().zip(ends).filter_map(|(first, last)| coin_id(r, symbol, venue, Some(first)).map(|coin| (first, last, coin))).collect()
+    // A venue's own cut beside the general one (Binance's LUNA): adjacent stretches of one coin are one range.
+    let mut out: Vec<(NaiveDate, NaiveDate, String)> = vec![];
+    for (first, last, coin) in starts.into_iter().zip(ends).filter_map(|(first, last)| coin_id(r, symbol, venue, Some(first)).map(|coin| (first, last, coin))) {
+        match out.last_mut() {
+            Some(prev) if prev.2 == coin && prev.1.succ_opt() == Some(first) => prev.1 = last,
+            _ => out.push((first, last, coin)),
+        }
+    }
+    out
 }
 pub fn coin_ids_over(r: &Reference, symbol: &str, venue: &Venue, from: NaiveDate, to: NaiveDate) -> Vec<(NaiveDate, NaiveDate, String)> {
     coin_ids_over_on(r, symbol, Some(venue), from, to)
@@ -898,6 +909,11 @@ mod tests {
         assert_eq!(alias_coin("LIT", Some(&venue("binance_us")), None), None, "Binance's own listing only");
         assert_eq!(coin_ids_over(&c, "LUNA", &venue("alpaca"), day("2022-05-01"), day("2022-06-30")),
                    [(day("2022-05-01"), day("2022-05-27"), "terra-luna".to_string()), (day("2022-05-28"), day("2022-06-30"), "terra-luna-2".to_string())]);
+        // Binance's rename day is the old coin (LUNA 2.0 reached Binance on 05-31): one terra-luna range through 05-28.
+        assert_eq!(alias_coin("LUNA", Some(&venue("binance")), Some(day("2022-05-28"))).as_deref(), Some("terra-luna"));
+        assert_eq!(alias_coin("LUNA", Some(&venue("binance")), Some(day("2022-05-29"))), None);
+        assert_eq!(coin_ids_over(&c, "LUNA", &venue("binance"), day("2022-05-01"), day("2022-06-30")),
+                   [(day("2022-05-01"), day("2022-05-28"), "terra-luna".to_string()), (day("2022-05-29"), day("2022-06-30"), "terra-luna-2".to_string())]);
         assert_eq!(catalogue_coin(&c, "AAPL", &venue("alpaca")).as_deref(), Some("apple-coin"), "a coin lookup never answers a security");
         assert_eq!(catalogue_coin(&c, "AAPL", &venue("kraken")).as_deref(), Some("apple-coin"));
     }

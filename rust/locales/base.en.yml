@@ -573,6 +573,7 @@ en:
         sync_started: 'Syncing transactions from your exchanges...'
         importing_from: 'Importing data from %{exchange}…'
         imported_from: 'Imported data from %{exchange}.'
+        updating_portfolio: 'Updating your portfolio…'
         get_report: 'Tax Report'
         filter: 'Filter'
         bot: 'Bot'

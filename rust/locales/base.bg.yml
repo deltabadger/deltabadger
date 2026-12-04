@@ -573,6 +573,7 @@ bg:
         sync_started: 'Синхронизиране на транзакции от борсите ви...'
         importing_from: 'Импортиране на данни от %{exchange}…'
         imported_from: 'Данните от %{exchange} са импортирани.'
+        updating_portfolio: 'Обновяваме портфейла ти…'
         get_report: 'Данъчен отчет'
         filter: 'Филтър'
         bot: 'Бот'

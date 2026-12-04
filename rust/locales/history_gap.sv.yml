@@ -10,6 +10,7 @@ sv:
             why_other: "En del av det som hände på %{exchange} finns inte i historiken som Deltabadger kunde läsa därifrån."
             evidence: "Det här hittade trackern"
             row_coins: "Ingen historik för en del av dina %{symbols}"
+            row_costs: "Vi har uppskattat vad du betalade för en del av dina %{symbols}, utifrån priset i början av den registrerade historiken."
             row_more: " och andra"
             row_unread: "En del av din historik från %{exchange} är ofullständig"
             unread_span: "%{from} – %{to}: affärer under den här perioden kunde inte läsas."

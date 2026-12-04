@@ -580,6 +580,7 @@ sk:
         sync_started: 'Synchronizácia transakcií z vašich búrz...'
         importing_from: 'Import dát z %{exchange}…'
         imported_from: 'Dáta z %{exchange} importované.'
+        updating_portfolio: 'Aktualizujeme tvoje portfólio…'
         get_report: 'Daňový prehľad'
         filter: 'Filter'
         bot: 'Bot'

@@ -573,6 +573,7 @@ sv:
         sync_started: 'Synkroniserar transaktioner från dina börser...'
         importing_from: 'Importerar data från %{exchange}…'
         imported_from: 'Data importerad från %{exchange}.'
+        updating_portfolio: 'Uppdaterar din portfölj…'
         get_report: 'Skatterapport'
         filter: 'Filter'
         bot: 'Bot'

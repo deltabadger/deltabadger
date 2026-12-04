@@ -54,24 +54,36 @@ pub fn refused(why: &str) -> crate::figures::FiguresError {
 pub mod cache;
 
 /// The user's derived history and tracker caches go, to be computed again (a Binance CSV import's rewrite, a Merge): the
-/// published walk too, and the figures the page last showed (`web::tracker::shown`), since the history is replaced.
+/// published walk too, the figures the page last showed (`web::tracker::shown`), and the chart's history, since the
+/// history is replaced.
 #[doc(hidden)]
 pub fn invalidate_user(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result<()> {
     c.execute("DELETE FROM app_configs WHERE key=?1", [cache::key(owner)])?;
     crate::web::tracker::populated::forget(c, owner);
-    invalidate_derived(c, owner)
+    c.execute("DELETE FROM app_configs WHERE key=?1", [backfill::history_key(owner)])?;
+    c.execute("DELETE FROM portfolio_snapshots WHERE user_id=?1", [owner])?;
+    crate::sync::balance_store::forget_snapshots(c, owner)?;
+    forget_sales_and_prices(c, owner)
 }
 
-/// What rows landing invalidates (the live Binance writer): the chart's history, its snapshots and the bot sales. The
-/// published walk stays: its fingerprint has moved, so every strict reader reads it Cold, and the page can say it is
-/// updating (`cache::read_page`).
+/// What rows landing invalidates (the live Binance writer): the bot sales and the prices' generation. The published walk
+/// stays: its fingerprint has moved, so every strict reader reads it Cold, and the page can say it is updating
+/// (`cache::read_page`). The chart's stored days and their history version stay too (plan chart-wait §1b): the rows moved,
+/// so `backfill::wanted` sweeps them again, and the chart draws the stored days meanwhile instead of waiting. Only days
+/// after `today` go: no sweep rewrites them, and the chart would end on them.
 #[doc(hidden)]
-pub fn invalidate_derived(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result<()> {
-    for key in [cache::sales_key(owner), backfill::history_key(owner), backfill::price_key(owner)] {
+pub fn invalidate_derived(c: &rusqlite::Connection, owner: i64, today: chrono::NaiveDate) -> rusqlite::Result<()> {
+    let day = today.to_string();
+    c.execute("DELETE FROM portfolio_snapshots WHERE user_id=?1 AND date > ?2", rusqlite::params![owner, day])?;
+    crate::sync::balance_store::forget_snapshots_after(c, owner, &day)?;
+    forget_sales_and_prices(c, owner)
+}
+
+fn forget_sales_and_prices(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result<()> {
+    for key in [cache::sales_key(owner), backfill::price_key(owner)] {
         c.execute("DELETE FROM app_configs WHERE key=?1", [key])?;
     }
-    c.execute("DELETE FROM portfolio_snapshots WHERE user_id=?1", [owner])?;
-    crate::sync::balance_store::forget_snapshots(c, owner)
+    Ok(())
 }
 
 /// #710 slice 5 (PLAN-710-5 §5.1, §8 Q7): what a tracker figure reads. The account is the unit: the whole portfolio, or
