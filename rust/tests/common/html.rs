@@ -181,7 +181,8 @@ pub fn bots_table_as_v2(body: &str) -> String {
 /// D-BOTS-TABLE's two figures in a bot's P/L fragment (Invested and Value, the table's; the tiles hide them).
 #[allow(dead_code)]
 pub fn bot_sums_as_v2(body: &str) -> String {
-    regex::Regex::new(r#"<span class="pnl-(?:invested|value)">.*?</span>\n?"#).unwrap().replace_all(body, "").into_owned()
+    let body = regex::Regex::new(r#"<span class="pnl-(?:invested|value)">.*?</span>\n?"#).unwrap().replace_all(body, "");
+    regex::Regex::new(r#"(?s)<svg class="pnl-spark [^"]*".*?</svg>\n?"#).unwrap().replace_all(&body, "").into_owned()
 }
 
 pub fn normalize(body: &str) -> Vec<String> {
