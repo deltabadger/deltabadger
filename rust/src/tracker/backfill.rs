@@ -33,7 +33,9 @@ pub fn rate_limited_key(user_id: i64) -> String { format!("rust_snapshot_prices_
 /// unknown opening value is recorded (D-TAX-CFEE-MATCHED-FILL). 7: coins are priced by identity from asset_prices, an
 /// unidentified leg is unpriced (D-TRACKER-COIN-PRICE-KEYS). 9: a day is partial only for a holding with no price; an
 /// unknown cost (an incomplete term) or a quantity below zero (history the venue never gave) values the day as it is.
-pub const CALCULATION: &str = "9";
+/// 10: Binance's LUNA rename day (2022-05-28) is the old coin; the identity stamp is `v2` (rows added since the last
+/// fingerprint never hold the chart).
+pub const CALCULATION: &str = "10";
 pub fn calculation_key(user_id: i64) -> String { format!("snapshot_calculation_version_{user_id}") }
 /// Where a sweep's venue history reads resume after the budget cut one off (Rust only, D-VENUE-HISTORY-FALLBACK).
 pub fn venue_cursor_key(user_id: i64) -> String { format!("rust_venue_history_cursor_{user_id}") }

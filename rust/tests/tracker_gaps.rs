@@ -1041,3 +1041,27 @@ async fn a_stopped_import_is_named_instead_of_a_spinner() {
     set(retry.to_string());
     assert!(!get(&fx, &app, "/tracker").await.body.contains("hasn't imported since"), "a retry making progress waits");
 }
+
+/// Plan chart-wait §2: Binance books Terra's rename as LUNA out and LUNC in at one instant on 2022-05-28; LUNA 2.0
+/// reached Binance only on 05-31. The pair is the old coin on both legs: the holding keeps its quantity and cost, no
+/// LUNA is opened from nothing, and a later LUNA 2.0 buy is its own position.
+#[tokio::test(flavor = "current_thread")]
+async fn binance_s_luna_rename_day_is_the_old_coin() {
+    let fx = alpaca_synced("0.02").await;
+    let (binance, _) = add_venue(&fx, "Exchanges::Binance", "Binance", 0);
+    fx.exec("INSERT INTO assets (external_id, symbol, name, category, created_at, updated_at) VALUES ('terra-luna', 'LUNC', 'Terra Luna Classic', 'Cryptocurrency', '2026-01-01', '2026-01-01'),
+             ('terra-luna-2', 'LUNA', 'Terra', 'Cryptocurrency', '2026-01-01', '2026-01-01')");
+    insert_row(&fx.c(), fx.owner(), binance, 4, "USDT", "2000", None, "2022-04-30 00:00:00");
+    insert_row(&fx.c(), fx.owner(), binance, 0, "LUNA", "12.920406", Some(("USDT", "1000")), "2022-05-01 00:00:00");
+    insert_row(&fx.c(), fx.owner(), binance, 3, "LUNA", "12.920406", None, "2022-05-28 19:57:37");
+    insert_row(&fx.c(), fx.owner(), binance, 2, "LUNC", "12.920406", None, "2022-05-28 19:57:37");
+    insert_row(&fx.c(), fx.owner(), binance, 0, "LUNA", "10", Some(("USDT", "50")), "2022-06-01 00:00:00");
+    // The import pairs one instant's legs both ways as a swap (`swapcsv_…`).
+    fx.exec("UPDATE account_transactions SET group_id='swapcsv_1653767857_LUNA_LUNC' WHERE transacted_at='2022-05-28 19:57:37'");
+    assert_eq!(run(&fx).await, Outcome::Done);
+    let cache::State::Warm(s) = cache::read(&fx.c(), fx.owner(), None, at()).unwrap() else { panic!("warm") };
+    let position = |symbol: &str| s.positions.iter().find(|p| p.symbol == symbol).map(|p| (p.quantity.to_s_f(), p.cost.round(2).unwrap().to_s_f()));
+    assert_eq!(position("LUNA (Terra Luna Classic)"), Some(("12.920406".to_string(), "1000.0".to_string())), "{:?}", s.positions);
+    assert_eq!(position("LUNA (Terra)"), Some(("10.0".to_string(), "50.0".to_string())), "{:?}", s.positions);
+    assert!(!s.openings.iter().any(|(symbol, _)| symbol.starts_with("LUNA")), "no LUNA opened from nothing: {:?}", s.openings);
+}

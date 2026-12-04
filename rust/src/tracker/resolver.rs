@@ -102,7 +102,8 @@ impl Facts {
 /// from 2025-05-21); LTO is LTO Network (renamed EQTY). The first alias in its window wins.
 type Day = (i32, u32, u32);
 type Alias = (&'static str, &'static str, Option<&'static str>, Option<Day>);
-const ALIASES_V2: [Alias; 14] = [
+const ALIASES_V2: [Alias; 15] = [
+    ("LUNA", "terra-luna", Some("binance"), Some((2022, 5, 28))),
     ("LUNA", "terra-luna", None, Some((2022, 5, 27))),
     ("QUICK", "quick", None, Some((2023, 7, 20))),
     ("MATIC", "matic-network", None, None),
@@ -430,7 +431,11 @@ mod tests {
         catalogue(&mut f, &coin_asset(40, "phoenix-global", "PHB"));
         assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "PHB", "2021-11-05", None)), coin_of("phoenix-global"), "after the cut");
         assert_eq!(holding(&f, &leg(&binance, Side::Base, "LUNA", "2022-05-27", None)), coin_of("terra-luna"));
-        assert_eq!(holding(&f, &leg(&binance, Side::Base, "LUNA", "2022-05-28", None)), Holding::Unknown(Why::Unclear), "past the window, no evidence");
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "LUNA", "2022-05-28", None)), coin_of("terra-luna"), "Binance's rename day is the old coin");
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "LUNA", "2022-05-29", None)), Holding::Unknown(Why::Unclear), "past the window, no evidence");
+        catalogue(&mut f, &coin_asset(41, "terra-luna-2", "LUNA"));
+        assert_eq!(holding(&f, &leg(&kucoin, Side::Base, "LUNA", "2022-05-28", None)), coin_of("terra-luna-2"), "elsewhere 05-28 is LUNA 2.0");
+        assert_eq!(holding(&f, &leg(&binance, Side::Base, "LUNA", "2022-05-28", None)), coin_of("terra-luna"), "Binance's alias outranks the catalogue");
         assert_eq!(holding(&f, &leg(&binance, Side::Fee, "BTG", "2018-01-01", None)), coin_of("bitcoin-gold"), "every leg");
     }
 

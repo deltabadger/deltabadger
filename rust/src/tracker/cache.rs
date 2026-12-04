@@ -17,12 +17,13 @@ const TTL_DAYS: i64 = 30;
 /// action never restates a coin's lots under the symbol they share, #1061; 9: each scope's summary is an account's, keyed by
 /// account id, #710 slice 5; 10: a timed Alpaca CFEE stands after its one fill at Alpaca's price, and a fill quoted at
 /// nothing prices no fee, D-TAX-CFEE-MATCHED-FILL; 11: legs are owner-wide labels by coin, coins priced by identity,
-/// D-TAX-COIN-IDENTITY, D-TRACKER-COIN-PRICE-KEYS).
-const SCHEMA: u64 = 12;
+/// D-TAX-COIN-IDENTITY, D-TRACKER-COIN-PRICE-KEYS; 13: Binance's LUNA rename day is the old coin, so no false LUNA
+/// opening).
+const SCHEMA: u64 = 13;
 const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
 /// The bot sales' calculation (2: a timed Alpaca CFEE takes its fill's place, so a sale's basis moves, D-TAX-CFEE-MATCHED-FILL;
-/// 3: lots are keyed by label, D-TAX-COIN-IDENTITY).
-const SALES_SCHEMA: u64 = 3;
+/// 3: lots are keyed by label, D-TAX-COIN-IDENTITY; 4: Binance's LUNA rename day is the old coin).
+const SALES_SCHEMA: u64 = 4;
 const MAX_SALES: usize = 1024 * 1024;
 const MAX_COMPUTED_DECIMAL: usize = 1024 * 1024;
 /// Publication refusals: the walk computed, but its entry is too large to store. The previous entry is kept.
@@ -328,6 +329,20 @@ mod tests {
         c.execute("INSERT INTO account_transactions(id,user_id,updated_at) VALUES(1,1,'2026-10-09 00:00:00')",[]).unwrap();
         assert!(matches!(sales(&c),Sales::Cold));
         c.execute("DELETE FROM app_configs WHERE key=?1",[sales_key(1)]).unwrap();
+        assert!(matches!(sales(&c),Sales::Cold));
+    }
+    /// Plan chart-wait §2: the previous release's ledger summary (schema 12) and bot sales (3) carry the false LUNA opening
+    /// of Binance's rename day: with the rows and prices unchanged, both read cold after the upgrade.
+    #[test]
+    fn the_release_before_the_luna_rename_day_reads_cold() {
+        let c=db();let v=version(&c,1).unwrap();
+        publish(&c,1,&v,Some(&with_sales(vec![sale(5,"10")])),7,now()).unwrap();
+        warm(&c,None);assert!(matches!(sales(&c),Sales::Warm{..}));
+        let (ledger,sold)=(app_config::get_plain(&c,&key(1)).unwrap().unwrap(),app_config::get_plain(&c,&sales_key(1)).unwrap().unwrap());
+        app_config::set_plain(&c,&key(1),&ledger.replace(&format!("\"schema\":{SCHEMA}"),"\"schema\":12"),now()).unwrap();
+        app_config::set_plain(&c,&sales_key(1),&sold.replace(&format!("\"schema\":{SALES_SCHEMA}"),"\"schema\":3"),now()).unwrap();
+        let now_v=version(&c,1).unwrap();assert_eq!((&now_v.history,now_v.prices,&now_v.producers),(&v.history,v.prices,&v.producers),"the rows and prices are as published");
+        assert!(matches!(read(&c,1,None,now()).unwrap(),State::Cold));
         assert!(matches!(sales(&c),Sales::Cold));
     }
     #[test]
