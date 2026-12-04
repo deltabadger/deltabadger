@@ -63,15 +63,23 @@ pub fn invalidate_user(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result
     c.execute("DELETE FROM app_configs WHERE key=?1", [backfill::history_key(owner)])?;
     c.execute("DELETE FROM portfolio_snapshots WHERE user_id=?1", [owner])?;
     crate::sync::balance_store::forget_snapshots(c, owner)?;
-    invalidate_derived(c, owner)
+    forget_sales_and_prices(c, owner)
 }
 
 /// What rows landing invalidates (the live Binance writer): the bot sales and the prices' generation. The published walk
 /// stays: its fingerprint has moved, so every strict reader reads it Cold, and the page can say it is updating
 /// (`cache::read_page`). The chart's stored days and their history version stay too (plan chart-wait §1b): the rows moved,
-/// so `backfill::wanted` sweeps them again, and the chart draws the stored days meanwhile instead of waiting.
+/// so `backfill::wanted` sweeps them again, and the chart draws the stored days meanwhile instead of waiting. Only days
+/// after `today` go: no sweep rewrites them, and the chart would end on them.
 #[doc(hidden)]
-pub fn invalidate_derived(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result<()> {
+pub fn invalidate_derived(c: &rusqlite::Connection, owner: i64, today: chrono::NaiveDate) -> rusqlite::Result<()> {
+    let day = today.to_string();
+    c.execute("DELETE FROM portfolio_snapshots WHERE user_id=?1 AND date > ?2", rusqlite::params![owner, day])?;
+    crate::sync::balance_store::forget_snapshots_after(c, owner, &day)?;
+    forget_sales_and_prices(c, owner)
+}
+
+fn forget_sales_and_prices(c: &rusqlite::Connection, owner: i64) -> rusqlite::Result<()> {
     for key in [cache::sales_key(owner), backfill::price_key(owner)] {
         c.execute("DELETE FROM app_configs WHERE key=?1", [key])?;
     }

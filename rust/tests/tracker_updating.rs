@@ -55,7 +55,7 @@ async fn an_import_reshows_the_last_warm_figures_until_the_walk_publishes() {
     insert_row(&fx.c(), fx.owner(), fx.s.exchange_id, 1, "BTC", "0.001", Some(("USD", "70")), "2026-09-04 00:00:00");
     snapshot_shown(&warm, &get(&fx, &app, "/tracker").await.body);
     // The live Binance writer's invalidation keeps the publication (the fingerprint moved; strict readers are Cold).
-    deltabadger::tracker::invalidate_derived(&fx.c(), fx.owner()).unwrap();
+    deltabadger::tracker::invalidate_derived(&fx.c(), fx.owner(), at().date_naive()).unwrap();
     snapshot_shown(&warm, &get(&fx, &app, "/tracker").await.body);
     assert!(matches!(deltabadger::tracker::cache::read(&fx.c(), fx.owner(), None, at()).unwrap(), deltabadger::tracker::cache::State::Cold), "strict readers stay Cold");
 
@@ -221,7 +221,7 @@ async fn live_rows_keep_the_stored_chart_days() {
     assert!(drawn(&get(&fx, &app, "/tracker").await.body), "the stored days are drawn");
 
     insert_row(&fx.c(), fx.owner(), fx.s.exchange_id, 0, "BTC", "0.001", Some(("USD", "70")), "2026-09-20 00:00:00");
-    deltabadger::tracker::invalidate_derived(&fx.c(), fx.owner()).unwrap();
+    deltabadger::tracker::invalidate_derived(&fx.c(), fx.owner(), at().date_naive()).unwrap();
     let body = get(&fx, &app, "/tracker").await.body;
     assert!(drawn(&body), "live rows keep the stored days: {body}");
     assert!(backfill::wanted(&fx.c(), &cipher, fx.owner(), at().date_naive()).unwrap(), "the new rows are swept");

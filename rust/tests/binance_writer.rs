@@ -134,9 +134,11 @@ fn suppression_precedes_sync_csv_and_equal_bnb_stamped_anchor_after_restart() {
 fn invalidation_and_marker_roll_back_with_failed_insert_and_zero_insert_retry_is_fresh() {
     let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());let rows=pair("p1","BTC");
     for k in [deltabadger::tracker::cache::key(key.user_id),deltabadger::tracker::cache::sales_key(key.user_id),deltabadger::tracker::backfill::history_key(key.user_id),deltabadger::tracker::backfill::price_key(key.user_id)] {app_config::set_plain(c,&k,"stale",now()).unwrap();}
-    c.execute("INSERT INTO portfolio_snapshots(user_id,date,created_at,updated_at) VALUES (?1,'2099-01-01','2099-01-01','2099-01-01')",[key.user_id]).unwrap();
     common::number_one(c, key.user_id, key.exchange_id);
-    c.execute("INSERT INTO exchange_account_snapshots(user_id,exchange_id,date,created_at,updated_at,account_id) VALUES (?1,?2,'2099-01-01','2099-01-01','2099-01-01',(SELECT id FROM exchange_accounts WHERE user_id = ?1 AND exchange_id = ?2 AND number = 1))",params![key.user_id,key.exchange_id]).unwrap();
+    for day in ["2099-01-01","2026-08-01"] {
+        c.execute("INSERT INTO portfolio_snapshots(user_id,date,created_at,updated_at) VALUES (?1,?2,?2,?2)",params![key.user_id,day]).unwrap();
+        c.execute("INSERT INTO exchange_account_snapshots(user_id,exchange_id,date,created_at,updated_at,account_id) VALUES (?1,?2,?3,?3,?3,(SELECT id FROM exchange_accounts WHERE user_id = ?1 AND exchange_id = ?2 AND number = 1))",params![key.user_id,key.exchange_id,day]).unwrap();
+    }
     let before=state(c);
     c.execute_batch("CREATE TEMP TRIGGER fail_invalidation BEFORE DELETE ON app_configs BEGIN SELECT RAISE(ABORT,'simulated crash'); END").unwrap();
     assert!(write(c,&key,&rows).is_err());assert_eq!(state(c),before);c.execute_batch("DROP TRIGGER fail_invalidation").unwrap();
@@ -146,7 +148,8 @@ fn invalidation_and_marker_roll_back_with_failed_insert_and_zero_insert_retry_is
     assert!(app_config::get_plain(c,&deltabadger::tracker::backfill::price_key(key.user_id)).unwrap().is_none(),"the prices' generation goes");
     // Plan chart-wait §1b: the chart's stored days and their history version stay (the moved rows make a sweep owed).
     assert_eq!(app_config::get_plain(c,&deltabadger::tracker::backfill::history_key(key.user_id)).unwrap().as_deref(),Some("stale"),"the chart's history version stays");
-    for table in ["portfolio_snapshots","exchange_account_snapshots"] {assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),1);}
+    // A day after today (a clock that ran ahead) goes: no sweep rewrites it, and the chart would end on it.
+    for table in ["portfolio_snapshots","exchange_account_snapshots"] {assert_eq!(c.query_row(&format!("SELECT group_concat(date) FROM {table}"),[],|r|r.get::<_,String>(0)).unwrap(),"2026-08-01","{table}");}
     let after=state(c);assert_eq!(write(c,&key,&rows).unwrap().imported,0);assert_eq!(state(c),after);
 }
 
@@ -455,8 +458,7 @@ async fn live_history_csv_and_seeded_rollback_match_exact_recorded_accounting() 
         if file_only {import(c,&key,"binance",&csv).unwrap();}
         accounting(c,key.user_id,&fixture["accounting"][0]);
         sync::parity::run(dir.path(),std::sync::Arc::new(common::seed::cipher())).await.unwrap();
-        // Plan chart-wait §1b: live rows keep the stored days; a CSV rewrite empties them.
-        assert_eq!(c.query_row("SELECT count(*) FROM portfolio_snapshots",[],|r|r.get::<_,i64>(0)).unwrap(),if file_only {0} else {1},"stored days kept by live rows, emptied by a rewrite");
+        assert_eq!(c.query_row("SELECT count(*) FROM portfolio_snapshots",[],|r|r.get::<_,i64>(0)).unwrap(),0,"future-dated stale snapshot was deleted atomically");
         rebuild_from_cold(c,dir.path(),key.user_id).await;
         // Venue CSV records net BNB, while the API retained the gross and fee.
         import(c,&key,"binance",&csv).unwrap();accounting(c,key.user_id,&fixture["accounting"][0]);

@@ -251,7 +251,7 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
         let after=serde_json::to_string(&b).expect("bucket");if after!=before {mark(c,now)?;app_config::set_plain(c,&name,&after,now).map_err(SyncError)?;}
     }
     // Live rows land beside the published walk (its fingerprint moves): the page shows it as updating until the next walk.
-    if out.imported>0 {crate::tracker::invalidate_derived(c,key.user_id)?;} Ok(out)
+    if out.imported>0 {crate::tracker::invalidate_derived(c,key.user_id,now.date_naive())?;} Ok(out)
 }
 
 /// D-BINANCE-DUST-CSV-TWIN: 2.x kept one detail of a dribblet whose details share a transId, and a Binance file stored the
