@@ -204,10 +204,11 @@ pub async fn create(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> R
         let chosen = chosen(c, Some(&config))?;
         // D-INDEX-JOINS-BASKET: the indexes held stay beside the assets, and count toward the hundred.
         let rows = grouped::held_rows(c, &inner, Some(&config))?;
+        if chosen.ids.contains(&id) || chosen.ids.len() + rows.len() >= MAX_ASSETS { return Ok(()) }
         // With an index held, the list's own rule (grouped::Room); else the search scope's.
         let offered = if rows.is_empty() { search::offers(c, &chosen.scope(), Side::Base, id)? }
                       else { grouped::room(c, &inner, Some(&config))?.map(|room| room.assets(c, &chosen.ids)).transpose()?.is_some_and(|joinable| joinable.contains_key(&id)) };
-        if !chosen.ids.contains(&id) && chosen.ids.len() + rows.len() < MAX_ASSETS && offered {
+        if offered {
             let mut data = session.lock();
             let config = data.bot_config.get_or_insert_with(|| json!({}));
             // Read before the index settings go: the first asset after an index keeps the venue.

@@ -3,7 +3,7 @@
     {{ search|safe }}
 
     <div class="wizard-assets vt-step-body">
-{%- if max_reached.is_some() %}
+{%- if max_reached.is_some() || narrowed.is_some() %}
         <div class="wizard-search">{{ switch|safe }}</div>
 {%- else %}
         <div class="wizard-search">

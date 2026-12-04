@@ -224,7 +224,9 @@ pub fn mixed(config: Option<&Value>) -> bool { !mixed_rows(config).is_empty() }
 pub struct Room { pub markets: Vec<Market>, asset_first: bool, usd: Option<i64> }
 
 pub fn room(c: &Connection, app: &App, config: Option<&Value>) -> Result<Option<Room>, WebError> {
-    let (ids, rows) = (super::chosen_ids(config), held_rows(c, app, config)?);
+    // The assets Next sees: a row gone from the catalogue is not one (assets::chosen).
+    let ids: Vec<i64> = super::chips(c, &super::chosen_ids(config))?.iter().map(|chip| chip.id).collect();
+    let rows = held_rows(c, app, config)?;
     if ids.is_empty() && rows.is_empty() { return Ok(None) }
     let asset_first = super::current_variant(config) == super::Variant::AssetFirst;
     let stocks = asset_first && super::assets::stock_basket(c, &ids)?;

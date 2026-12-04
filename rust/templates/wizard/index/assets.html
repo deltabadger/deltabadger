@@ -9,7 +9,7 @@
   <div class="wizard-search">
     <div class="wizard-search__form">
       {{ switch|safe }}
-{%- if configured && syncing.is_none() %}
+{%- if configured && syncing.is_none() && full.is_none() %}
       <input autofocus="autofocus" autocomplete="off" placeholder="{{ v.t("utils.search.placeholder.index") }}" class="wizard-search__input" type="text" data-index-filter-target="input" data-action="input-&gt;index-filter#filter" />
 {%- endif %}
     </div>
@@ -18,11 +18,13 @@
 {%- if !chosen.is_empty() || !held.is_empty() %}
   <h3 class="label">{{ v.t("bot.setup.add_more_assets") }}</h3>
 {%- endif %}
-{%- if let Some(s) = syncing %}
+{%- if let Some(reached) = full %}
+  <p class="text-inactive text-center">{{ reached|safe }}</p>
+{%- else if let Some(s) = syncing %}
 {%- include "wizard/index/_sync.html" %}
 {%- else if configured %}
 {%- include "wizard/index/_rows.html" %}
 {%- endif %}
   </div>
-{%- include "wizard/index/_connect.html" %}
+{%- if full.is_none() %}{%- include "wizard/index/_connect.html" %}{%- endif %}
 </div>
