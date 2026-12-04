@@ -194,7 +194,10 @@ pub struct Labels { pub assets: Vec<(i64, i64, String)>, pub legs: Vec<(i64, Sid
                     pub unknown: Vec<String>,
                     /// Codex r2: a digest of every leg's and balance's resolved key, the walk's fingerprint (`backfill::fingerprint`);
                     /// not cached (a summary read back is never fingerprinted).
-                    pub identity: String }
+                    pub identity: String,
+                    /// The recalculation gate's keys (`identity_upto`): each leg's `row:side:key` under its row id, each balance's
+                    /// `b{account}:{asset}:key` under i64::MIN; no printed label (a new row may respell an older coin). Not cached.
+                    pub gate: Vec<(i64, String)> }
 
 impl Labels {
     /// The table for `rows` (as read, before `relabel`) under map `s`.
@@ -220,10 +223,13 @@ impl Labels {
             .chain(s.asset_labels().map(|(&(a, id), l)| format!("b{a}:{id}:{}:{}", l.as_str(), l.key()))).collect();
         keys.sort();
         let identity = { use sha2::Digest; hex::encode(sha2::Sha256::digest(keys.join("\n").as_bytes())) };
+        let mut gate: Vec<(i64, String)> = s.leg_labels().map(|(&(r, side), l)| (r, format!("{r}:{side:?}:{}", l.key())))
+            .chain(s.asset_labels().map(|(&(a, id), l)| (i64::MIN, format!("b{a}:{id}:{}", l.key())))).collect();
+        gate.sort();
         let mut unknown: Vec<String> = s.leg_labels().map(|(_, l)| l).filter(|l| l.keyed() && l.class() == super::spellings::Class::Unknown).map(|l| l.as_str().to_string()).collect();
         unknown.sort();
         unknown.dedup();
-        Labels { assets, legs, spellings, void: void_pairs(s), coins, unknown, identity }
+        Labels { assets, legs, spellings, void: void_pairs(s), coins, unknown, identity, gate }
     }
     /// The label of an account's balance of an asset; None when the map has none (the balance keeps its symbol).
     pub fn asset(&self, account: i64, asset: i64) -> Option<&str> { self.assets.iter().find(|(a, id, _)| *a == account && *id == asset).map(|(_, _, l)| l.as_str()) }
@@ -252,8 +258,16 @@ impl Labels {
         // spelling is in no list of its own, and those lists are one entry per label.
         Labels { spellings: self.spellings.clone(), coins: self.coins.clone(), unknown: self.unknown.clone(),
                  void: self.void.iter().filter(|(a, b)| rows.contains(a) || rows.contains(b)).cloned().collect(),
-                 assets, legs, identity: String::new() }
+                 assets, legs, identity: String::new(), gate: vec![] }
     }
+    /// A digest of the gate keys of the legs of rows up to `watermark` and of every balance: rows added since leave it as it was.
+    pub fn identity_upto(&self, watermark: i64) -> String {
+        use sha2::Digest;
+        let keys: Vec<&str> = self.gate.iter().filter(|(r, _)| *r <= watermark).map(|(_, k)| k.as_str()).collect();
+        hex::encode(sha2::Sha256::digest(keys.join("\n").as_bytes()))
+    }
+    /// The largest leg row id (0 when none).
+    pub fn watermark(&self) -> i64 { self.gate.iter().map(|(r, _)| *r).max().unwrap_or(0).max(0) }
     /// Whether the map voids the link between rows `a` and `b`.
     pub fn void(&self, a: i64, b: i64) -> bool { self.void.contains(&(a, b)) }
 }
@@ -501,7 +515,7 @@ mod tests {
                          legs: vec![(1, Side::Base, "BTG (Bitcoin Gold)".into()), (2, Side::Base, "BTG (Openverse Network)".into())],
                          spellings: vec![("BTG (Bitcoin Gold)".into(), "BTG".into()), ("BTG (Openverse Network)".into(), "BTG".into())],
                          void: vec![(1, 3), (3, 1)], coins: vec![("BTG (Bitcoin Gold)".into(), "bitcoin-gold".into()), ("BTG (Openverse Network)".into(), "openverse-network".into())],
-                         unknown: vec![], identity: "x".into() };
+                         unknown: vec![], identity: "x".into(), gate: vec![] };
         let mine = l.for_account(-1, &HashSet::from([1]));
         assert_eq!((mine.assets.len(), mine.legs.len(), mine.void.len()), (1, 1, 2));
         assert_eq!((mine.coin("BTG (Bitcoin Gold)"), mine.spellings.len()), (Some("bitcoin-gold"), 2), "per-label facts stay whole");
@@ -569,5 +583,45 @@ mod tests {
         assert_eq!(n, 1);
         assert!(crate::tracker::backfill::generation(&c).unwrap() > before);
         assert_eq!(prices::stored_days(&c, &prices::coin_key("bitcoin"), "USD", chrono::NaiveDate::from_ymd_opt(2019, 1, 1).unwrap(), chrono::NaiveDate::from_ymd_opt(2019, 1, 2).unwrap()).unwrap().len(), 1);
+    }
+
+    /// Plan chart-wait §1: the recalculation gate fires only when a row the last fingerprint saw (or a balance) resolves
+    /// to another coin; rows added since (even ones that respell an older coin) leave the stored days drawn.
+    #[test]
+    fn rows_added_since_the_last_fingerprint_never_gate() {
+        use crate::tracker::backfill::{self, calculation_key, gate, identity_key, mark_calculated, note_identity};
+        let cipher = crate::crypto::Cipher::new(&crate::crypto::EncryptionKeys::resolve(&|_| None, "labels-tests").unwrap());
+        let at: chrono::DateTime<chrono::Utc> = "2026-12-04T03:00:00Z".parse().unwrap();
+        let c = db(CATALOGUE, "INSERT INTO tickers VALUES (1, 1, 'BTG', 'USDT', 20, 3);",
+                   &["1, 0, 'BTG', 1, 'USDT', 20, NULL, NULL, NULL, NULL, '2019-01-01 00:00:00'"]);
+        c.execute_batch("CREATE TABLE app_configs (id INTEGER PRIMARY KEY, key TEXT UNIQUE, value TEXT, created_at TEXT, updated_at TEXT);").unwrap();
+        let labelled = || crate::tracker::rows::load_all_labelled(&c, 1).unwrap().1;
+        let stored = || crate::app_config::get_plain(&c, &identity_key(1)).unwrap().unwrap();
+        // (c) A fingerprint stored before the v2 stamp is a first fingerprint: nothing cleared, the stamp rewritten.
+        crate::app_config::set_plain(&c, &identity_key(1), "0123abcd", at).unwrap();
+        mark_calculated(&c, &cipher, 1, at).unwrap();
+        let first = labelled();
+        assert!(!note_identity(&c, 1, &first, at).unwrap(), "the old format");
+        assert_eq!(stored(), backfill::stamp(&first));
+        assert!(stored().starts_with("v2:1:"), "{}", stored());
+        assert_eq!(gate(&c, &cipher, 1).unwrap(), None);
+        // (d) The sweep stores the stamp; (a0) a KuCoin BTG row arrives, so Binance's row 1 now prints "BTG (Bitcoin Gold)":
+        // its coin is unchanged, and the stored days are still drawn (`gate` None, the chart's only reason to clear them).
+        crate::app_config::set_plain(&c, &identity_key(1), &backfill::stamp(&first), at).unwrap();
+        c.execute("INSERT INTO tickers VALUES (2, 2, 'BTG', 'USDT', 21, 3)", []).unwrap();
+        c.execute("INSERT INTO account_transactions (user_id, exchange_id, entry_type, base_currency, base_amount, quote_currency, quote_amount, transacted_at, raw_data, manual_values) \
+                   VALUES (1, 2, 0, 'BTG', 100, 'USDT', 1, '2025-01-01 00:00:00', '{}', '{}')", []).unwrap();
+        let (_, s) = map(&c);
+        assert_eq!(printed(&s, 1, Side::Base), "BTG (Bitcoin Gold)", "respelled by the new row");
+        let added = labelled();
+        assert_ne!(added.identity, first.identity, "the full digest (the sweep's fence) moved");
+        assert!(!note_identity(&c, 1, &added, at).unwrap(), "(a) a new row is no changed identity");
+        assert_eq!(crate::app_config::get(&c, &cipher, &calculation_key(1)).unwrap().as_deref(), Some(backfill::CALCULATION), "the calculation stamp kept");
+        assert_eq!(gate(&c, &cipher, 1).unwrap(), None, "the stored days are drawn");
+        assert!(stored().starts_with("v2:2:"), "the watermark moves with the rows: {}", stored());
+        // (b) The same rows, an older one resolving to another coin (KuCoin's listing rebound): the chart waits.
+        c.execute("UPDATE tickers SET base_asset_id = 20 WHERE id = 2", []).unwrap();
+        assert!(note_identity(&c, 1, &labelled(), at).unwrap(), "a relabelled row");
+        assert_eq!(gate(&c, &cipher, 1).unwrap(), Some(true));
     }
 }

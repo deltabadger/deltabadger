@@ -313,7 +313,7 @@ pub async fn backfill_run<C: Connect, T: Transport>(db: &Db, venues: &C, api: Op
                 }
                 crate::app_config::set(c, cipher, &backfill::history_key(user_id), &version, now).map_err(FiguresError::Data)?;
                 backfill::mark_calculated(c, cipher, user_id, now)?;
-                crate::app_config::set_plain(c, &backfill::identity_key(user_id), &backfill::fingerprint(&labels), now).map_err(FiguresError::Data)?;
+                crate::app_config::set_plain(c, &backfill::identity_key(user_id), &backfill::stamp(&labels), now).map_err(FiguresError::Data)?;
                 // No history to sweep: nothing in it went unpriced.
                 super::unpriced::store(c, user_id, &super::unpriced::Record::default(), now)?;
                 tx.commit()?;
@@ -363,7 +363,7 @@ pub async fn backfill_run<C: Connect, T: Transport>(db: &Db, venues: &C, api: Op
             }
             backfill::store(fenced, cipher, user_id, &swept, last, &version, now)?;
             // The history is now these labels': a later ledger run under others sweeps it again (`note_identity`).
-            crate::app_config::set_plain(fenced, &backfill::identity_key(user_id), &plan.identity, now).map_err(FiguresError::Data)?;
+            crate::app_config::set_plain(fenced, &backfill::identity_key(user_id), &backfill::stamp(&inputs.labels), now).map_err(FiguresError::Data)?;
             if limited {
                 crate::app_config::delete(fenced, &backfill::price_key(user_id)).map_err(FiguresError::Data)?;
                 crate::app_config::set_plain(fenced, &backfill::rate_limited_key(user_id), "1", now).map_err(FiguresError::Data)?;
