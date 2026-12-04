@@ -656,6 +656,8 @@ const BELOW_MINIMUM: &[BelowMinimum] = &[
     // Alpaca's 403 to a crypto buy under its $10 floor: "cost basis must be >= minimal amount of order 10". Its numeric code
     // (40310000) is shared with other refusals (insufficient buying power), so the text decides.
     row("Exchanges::Alpaca", None, "cost basis must be >= minimal amount of order", Text("cost basis must be >= minimal amount of order "), true, true),
+    // OKX docs, Error codes: 51020 "Your order should meet or exceed the minimum order amount." (as okx::api_error words it).
+    row("Exchanges::Okx", None, "OKX API error 51020:", Text("OKX API error 51020:"), false, true),
     // Display only. Bitget docs, Error codes: 45110 "Less than the minimum order amount" (the scripted 2.x recordings
     // word it "less than the minimum order quantity": the code decides). A non-2xx answer is stored as its body; a 2xx
     // error envelope as bitget::api_error writes it, "Bitget API error 45110: …".
@@ -1091,6 +1093,17 @@ pub async fn recover_since<V: Venue>(c: &Connection, venue: &V, bot: &Bot, clock
 #[derive(Debug)]
 pub enum OperatorResolution { Placed(String), NotPlaced }
 
+/// PLAN-okx A2: an unresolved intent is never cleared while its venue may still accept the order. OKX accepts until the
+/// order's `expTime` (at most the intent's deadline), so a clear waits for the deadline + 60 s. Every path that clears an
+/// intent without a venue answer calls this (the operator's, and the liquidation and redeploy pages').
+pub fn venue_may_still_accept(c: &Connection, bot: &Bot, intent: &Intent, now: DateTime<Utc>) -> Result<(), EngineError> {
+    let until = intent.deadline + Duration::seconds(60);
+    if now < until && model::exchange_type(c, bot)? == crate::venue::okx::OKX {
+        return Err(EngineError::Data(format!("OKX may still accept this order until {}; try again after", until.to_rfc3339())));
+    }
+    Ok(())
+}
+
 /// `deltabadger resolve-placement`: a human checked the venue (Kraken's or Alpaca's own site) because its API could not answer.
 pub fn resolve_by_operator(c: &Connection, bot_id: i64, resolution: OperatorResolution, now: DateTime<Utc>) -> Result<(), EngineError> {
     if let OperatorResolution::Placed(t) = &resolution {
@@ -1100,6 +1113,21 @@ pub fn resolve_by_operator(c: &Connection, bot_id: i64, resolution: OperatorReso
     let bot = model::load_bot(&tx, bot_id)?; // under the write lock, so two resolvers cannot both pass
     let raw = bot.rust_placement().ok_or_else(|| EngineError::Data(format!("bot {bot_id} has no unresolved order")))?;
     let intent = Intent::from_json(&tx, &bot, &raw,None)?;
+    // PLAN-okx A2: OKX may still accept the order until its deadline (`expTime`), and keeps its ids as "<instId>-<ordId>".
+    let resolution = if model::exchange_type(&tx, &bot)? == crate::venue::okx::OKX {
+        match resolution {
+            OperatorResolution::NotPlaced => { venue_may_still_accept(&tx, &bot, &intent, now)?; OperatorResolution::NotPlaced }
+            OperatorResolution::Placed(t) => {
+                let t = t.trim();
+                let id = if t.bytes().all(|b| b.is_ascii_digit()) { format!("{}-{t}", intent.symbol) } else { t.to_string() };
+                // OKX's ordIds never start with 0: a padded id would name no order and dodge the duplicate check.
+                match crate::venue::okx::split_order_id(&id) {
+                    Some((inst, ord)) if inst == intent.symbol && !ord.starts_with('0') => OperatorResolution::Placed(id),
+                    _ => return Err(EngineError::Data(format!("order {t} is not an OKX order of {}", intent.symbol))),
+                }
+            }
+        }
+    } else { resolution };
     if let OperatorResolution::Placed(t) = &resolution {
         // #710: where the account the intent was placed on keeps its venue ids.
         let scope = match placed_account(&tx, &bot, &raw)? { Some(a) => crate::identity::order_scope_on(&tx, bot.id, a)?, None => crate::identity::order_scope(&tx, bot.id)? };

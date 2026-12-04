@@ -1018,8 +1018,23 @@ pub fn bootstrap(paths: &Paths, lock: &EngineLock, cipher: &crate::crypto::Ciphe
 /// tests/seeds.rs checks its shape and floors.
 const SEED_DATA: &[u8] = include_bytes!("../seed/seed_data.json.gz");
 
-/// 2.x's seeds' 15 exchanges, in its order: (type, name, maker_fee, taker_fee).
-const EXCHANGES: [(&str, &str, &str, &str); 15] = [
+/// The exchanges only this engine knows (PLAN-okx D12/A7): 2.x cannot load a row of an unknown type, so every claim inserts
+/// them (`ensure_rust_only_exchanges`) and a handback removes them (`engine::handover`).
+pub const RUST_ONLY_EXCHANGES: [(&str, &str, &str, &str); 1] = [("Exchanges::Okx", "OKX", "0.08", "0.1")];
+
+/// Each Rust-only exchange's row, once: in the claim's transaction (an upgrade's first start, and a reclaim after a handback).
+pub fn ensure_rust_only_exchanges(c: &Connection, now: chrono::DateTime<chrono::Utc>) -> rusqlite::Result<()> {
+    let t = crate::codec::format_time(now);
+    for (ty, name, maker, taker) in RUST_ONLY_EXCHANGES {
+        c.execute("INSERT INTO exchanges (type, name, maker_fee, taker_fee, created_at, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?5 \
+                   WHERE NOT EXISTS (SELECT 1 FROM exchanges WHERE type = ?1)", (ty, name, maker, taker, &t))?;
+    }
+    Ok(())
+}
+
+/// 2.x's seeds' 15 exchanges, in its order: (type, name, maker_fee, taker_fee), then the Rust-only ones (a fresh install
+/// has no 2.x to hand back to).
+const EXCHANGES: [(&str, &str, &str, &str); 16] = [
     ("Exchanges::Binance", "Binance", "0.1", "0.1"), ("Exchanges::BinanceUs", "Binance.US", "0.0", "0.01"),
     ("Exchanges::Kraken", "Kraken", "0.25", "0.4"), ("Exchanges::Coinbase", "Coinbase", "0.6", "1.2"),
     ("Exchanges::Bitget", "Bitget", "0.1", "0.1"), ("Exchanges::Kucoin", "KuCoin", "0.1", "0.1"),
@@ -1027,7 +1042,7 @@ const EXCHANGES: [(&str, &str, &str, &str); 15] = [
     ("Exchanges::Gemini", "Gemini", "0.2", "0.4"), ("Exchanges::Bitvavo", "Bitvavo", "0.15", "0.25"),
     ("Exchanges::Hyperliquid", "Hyperliquid", "0.01", "0.035"), ("Exchanges::Bingx", "BingX", "0.1", "0.1"),
     ("Exchanges::Bitrue", "Bitrue", "0.1", "0.1"), ("Exchanges::Alpaca", "Alpaca", "0.0", "0.0"),
-    ("Exchanges::Ibkr", "Interactive Brokers", "0.0", "0.0"),
+    ("Exchanges::Ibkr", "Interactive Brokers", "0.0", "0.0"), RUST_ONLY_EXCHANGES[0],
 ];
 
 /// The seed bundle's files, by path in byte order (2.x's sorted glob: binance.json before binance_us.json).

@@ -172,8 +172,9 @@ pub fn offset(format: &str, filename: Option<&str>, bytes: &[u8]) -> Option<Opti
 
 /// Exchange#permission_error?'s `known_errors[:permission_denied]`, by venue: a key whose last sync failed on one of
 /// these is `missing_permission?`.
-const PERMISSION_DENIED: [(&str, &[&str]); 9] = [
+const PERMISSION_DENIED: [(&str, &[&str]); 10] = [
     ("Exchanges::Bingx", &["API key was created without the permission", "IP does not match IP whitelist"]),
+    ("Exchanges::Okx", &["OKX API error 50120:", "OKX API error 50110:", "OKX API error 50121:", "OKX API error 50030:"]),
     ("Exchanges::Mexc", &["No permission to access the endpoint", "IP non white list"]),
     ("Exchanges::Bitget", &["Incorrect permissions", "The user does not have this permission"]),
     ("Exchanges::Bitvavo", &["\"errorCode\":307", "\"errorCode\":310", "\"errorCode\":311", "\"errorCode\":312"]),

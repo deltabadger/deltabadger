@@ -37,7 +37,7 @@ const KRAKEN_REAL_COSTMIN: [(&str, &str); 16] = [("AUD", "10"), ("CAD", "5"), ("
 /// The venue's catalogue rows, or the failure 2.x's `get_tickers_info` returns (its errors as `to_sentence`).
 /// `venue_type` is the STI type ("Exchanges::Kraken"); a stock venue, a retired one (Bitmart) or an unknown type is an error.
 pub async fn read<T: Transport>(venue_type: &str, t: &T) -> Result<Vec<Value>, String> {
-    use super::{binance, bingx, bitget, bitrue, bitvavo, bybit, coinbase, gemini, hyperliquid, kucoin, mexc};
+    use super::{binance, bingx, bitget, bitrue, bitvavo, bybit, coinbase, gemini, hyperliquid, kucoin, mexc, okx};
     use crate::sync::{binance_ledger, bingx_ledger, bitrue_ledger, kucoin_hf_ledger, mexc_ledger};
     let row = super::registry::ROWS.iter().find(|r| r.exchange_type == venue_type).ok_or_else(|| format!("{venue_type}: no catalogue"))?;
     let (base, name) = (row.base, row.name);
@@ -47,6 +47,7 @@ pub async fn read<T: Transport>(venue_type: &str, t: &T) -> Result<Vec<Value>, S
             parse_binance(&get(binance_ledger::EXCHANGE_INFO_PATH, vec![("permissions", r#"["SPOT"]"#.into())]).await.map_err(|f| f.venue_message(&["msg"]))?)
         }
         bingx::BINGX => parse_bingx(&get(bingx_ledger::SYMBOLS_PATH, vec![]).await.map_err(|f| f.venue_message(&["msg"]))?),
+        okx::OKX => parse_okx(&get(okx::INSTRUMENTS_PATH, vec![("instType", "SPOT".into())]).await.map_err(|f| f.venue_message(&["msg"]))?),
         bitrue::BITRUE => parse_bitrue(&get(bitrue_ledger::EXCHANGE_INFO_PATH, vec![]).await.map_err(|f| f.venue_message(&["msg"]))?),
         mexc::MEXC => parse_mexc(&get(mexc_ledger::EXCHANGE_INFO_PATH, vec![]).await.map_err(|f| f.venue_message(&["msg"]))?),
         bybit::BYBIT => parse_bybit(&get(BYBIT_INSTRUMENTS, vec![("category", "spot".into())]).await.map_err(|f| f.venue_message(&["retMsg", "msg"]))?),
@@ -159,6 +160,26 @@ pub fn parse_bingx(answer: &Value) -> Result<Vec<Value>, String> {
         rows.push(row([ticker.clone(), json!(base), json!(quote), json!(0), d(&p["minNotional"])?, Value::Null, d(&p["maxNotional"])?,
                        json!(decimals(&p["stepSize"])), json!(decimals(&p["tickSize"])), json!(decimals(&p["tickSize"])),
                        json!(to_i(&p["status"])? == 1)]));
+    }
+    Ok(rows)
+}
+
+/// Honeymaker::Exchanges::Okx#get_tickers_info (PLAN-okx D13): GET /api/v5/public/instruments?instType=SPOT. `minSz` is in
+/// base and spot has no notional floor; only a pair `live` whose `lotSz` and `tickSz` are steps of 10^-n is tradable (decimal
+/// places cannot express a step of 0.05 or 10).
+pub fn parse_okx(answer: &Value) -> Result<Vec<Value>, String> {
+    if to_s(&answer["code"]) != "0" { return Err(to_s(&answer["msg"])); }
+    let step = |v: &Value| -> bool {
+        let Ok(Some((x, false))) = v2_d(v) else { return false };
+        x.is_positive() && BigDec::parse(&format!("1e-{}", decimals(v))).is_ok_and(|unit| unit == x)
+    };
+    let mut rows = vec![];
+    for p in list(&answer["data"])? {
+        let (base, quote) = (to_s(&p["baseCcy"]), to_s(&p["quoteCcy"]));
+        if base.is_empty() || quote.is_empty() { continue; }
+        let enabled = p["state"] == "live" && step(&p["lotSz"]) && step(&p["tickSz"]);
+        rows.push(row([dig(p, &["instId"])?.clone(), json!(base), json!(quote), d(&p["minSz"])?, json!("0"), d(&p["maxLmtSz"])?, Value::Null,
+                       json!(decimals(&p["lotSz"])), json!(decimals(&p["tickSz"])), json!(decimals(&p["tickSz"])), json!(enabled)]));
     }
     Ok(rows)
 }

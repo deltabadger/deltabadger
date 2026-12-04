@@ -599,6 +599,28 @@ pub static COINBASE: VenueRules = VenueRules {
     reports_missing: true, absence_provable: false, young_missing_fails: true, price_rule: PriceRule::Decimals, cross: None,
 };
 
+/// PLAN-okx D14: OKX's error codes as `okx::api_error` names them ("OKX API error <code>:"), so a code never matches inside
+/// a longer one. No 2.x table: OKX is Rust-only.
+pub static OKX: VenueRules = VenueRules {
+    exchange_type: "Exchanges::Okx", name: "OKX",
+    kinds: [("insufficient_funds", &["OKX API error 51008:", "OKX API error 51127:", "OKX API error 51131:"]),
+        ("invalid_key", &["OKX API error 50111:", "OKX API error 50113:", "OKX API error 50105:", "OKX API error 50119:", "OKX API error 50114:", "OKX API error 50101:"]),
+        ("permission_denied", &["OKX API error 50120:", "OKX API error 50110:", "OKX API error 50121:", "OKX API error 50123:", "OKX API error 50030:"]),
+        ("restricted", &["OKX API error 51155:", "OKX API error 50052:", "OKX API error 51024:", "OKX API error 51010:"]),
+        ("throttle", &["OKX API error 50011:", "OKX API error 50013:", "OKX API error 50061:", "OKX API error 50040:"]),
+        ("transient", &["OKX API error 50001:", "OKX API error 50004:", "OKX API error 50026:", "OKX API error 51149:", "OKX API error 50102:"])],
+    transient_text: &OKX_TRANSIENT,
+    add_outcome_unknown: &["OKX API error 50001:", "OKX API error 50004:", "OKX API error 50026:", "OKX API error 51149:", "OKX API error 51016:"],
+    minimum_logic: MinimumLogic { market: AmountLogic::BaseOrQuote, limit: AmountLogic::BaseAndQuoteInBase },
+    wire: WireFormat::Kraken, deadline_sent: false, reach_within_secs: 55, absence_margin_secs: 1200,
+    transport_raises: false, follow_up_strict: true, market_hours: false, reports_missing: false,
+    absence_provable: false, young_missing_fails: false, price_rule: PriceRule::Decimals, cross: None,
+};
+const OKX_TRANSIENT: [&str; 17] = ["Net::ReadTimeout", "Net::OpenTimeout", "Faraday::TimeoutError", "Faraday::ConnectionFailed",
+    "execution expired", "Connection reset", "Errno::ECONNRESET", "connection refused", "Connection refused", "Errno::ECONNREFUSED",
+    "end of file reached", "unexpected eof while reading", "OKX API error 50001:", "OKX API error 50004:", "OKX API error 50026:", "OKX API error 51149:",
+    "OKX API error 50013:"];
+
 /// Exchanges::Bingx::ERRORS, minimum_amount_logic and missing-order policy.
 const BINGX_TRANSIENT: [&str; 15] = ["Net::ReadTimeout", "Net::OpenTimeout", "Faraday::TimeoutError", "Faraday::ConnectionFailed",
     "execution expired", "Connection reset", "Errno::ECONNRESET", "connection refused", "Connection refused", "Errno::ECONNREFUSED",

@@ -717,6 +717,7 @@ impl VenueFactory for LiveFactory {
                     super::hyperliquid::HYPERLIQUID => ReqwestTransport::hyperliquid(client, key, secret.clone()),
                     super::bybit::BYBIT => ReqwestTransport::bybit(client, key, secret.clone()),
                     super::bingx::BINGX => ReqwestTransport::bingx(client, key, secret.clone()),
+                    super::okx::OKX => ReqwestTransport::okx(client, key, secret.clone(), passphrase),
                     super::bitrue::BITRUE => ReqwestTransport::bitrue(client, key, secret.clone()),
                     super::coinbase::COINBASE => ReqwestTransport::coinbase(client, key, secret.clone()),
                     _ => ReqwestTransport::binance(client, key, secret.clone()),
@@ -775,6 +776,10 @@ impl VenueFactory for LiveFactory {
             super::bingx::BINGX => {
                 let venue = super::bingx::BingxVenue::new(transport, row.base, &secret).with_pairs(pairs);
                 LiveVenue::Bingx(match &identity { Some(c) => venue.with_identity(c), None => venue })
+            }
+            super::okx::OKX => {
+                let venue = super::okx::OkxVenue::new(transport, row.base).with_pairs(pairs);
+                LiveVenue::Okx(match &identity { Some(c) => venue.with_identity(c), None => venue })
             }
             _ => unconnected(),
         }
@@ -859,7 +864,7 @@ impl Untradable {
     /// `preflight`'s words, after "bot {id}: ".
     pub fn text(&self) -> String {
         match self {
-            Self::NotConnected(exchange) => format!("{exchange} is not connected in this build (only Kraken, Binance, Binance.US, KuCoin, Bitvavo, Gemini, Bitget, MEXC, Hyperliquid, Alpaca, Bybit, Bitrue, Coinbase and BingX)"),
+            Self::NotConnected(exchange) => format!("{exchange} is not connected in this build (only Kraken, Binance, Binance.US, KuCoin, Bitvavo, Gemini, Bitget, MEXC, Hyperliquid, Alpaca, Bybit, Bitrue, Coinbase, BingX and OKX)"),
             Self::Missing(name) => format!("no {name} API key"),
             Self::Unreadable(e) => format!("{e} (is SECRET_KEY_BASE this instance's own?)"),
         }

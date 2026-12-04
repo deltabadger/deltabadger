@@ -901,6 +901,10 @@ pub(crate) async fn check_identified_captured(venue: &str, base: &str, client: r
         let transport = ReqwestTransport::bitrue(client, credentials.key.clone(), credentials.secret.clone()).with_sensitive_values(redaction);
         let venue = crate::venue::bitrue::BitrueVenue::new(transport.clone(), base, &credentials.secret);
         bitrue_check(&transport, &venue, kind, kind == 2).await
+    } else if scheme == Some(KeyCheck::Okx) {
+        let passphrase = credentials.passphrase.clone().unwrap_or_default();
+        let transport = ReqwestTransport::okx(client, credentials.key.clone(), credentials.secret.clone(), passphrase).with_sensitive_values(redaction);
+        okx_check(&transport, base, kind).await
     } else if scheme == Some(KeyCheck::Bingx) {
         let transport = ReqwestTransport::bingx(client, credentials.key.clone(), credentials.secret.clone()).with_sensitive_values(redaction);
         let venue = crate::venue::bingx::BingxVenue::new(transport.clone(), base, &credentials.secret);
@@ -1036,6 +1040,45 @@ pub async fn coinbase_check_identified<T:Transport>(transport:&T,base:&str,kind:
         if parsed.as_ref().is_some_and(|p|p["breakdown"]["spot_positions"].is_array()){Verdict::Valid(true)}else{Verdict::Failure("Coinbase sent an unreadable answer to the key check".into())}
     });(answer,verdict,observed)
 }
+/// OKX's region refusal: a key of another OKX entity, or a demo-trading key, is unknown to the global host.
+pub const OKX_REGION: &str = "OKX does not know this key on its global site: keys from my.okx.com (EEA) or app.okx.com (US) are not supported yet, and demo-trading keys never are";
+/// OKX's account modes `tdMode=cash` trades in: 1 Spot, 2 Futures (PLAN-okx D11).
+pub const OKX_MODE: &str = "Switch your OKX account to Spot mode to trade with Deltabadger";
+/// PLAN-okx D11: GET /api/v5/account/config. Any valid answer is a correct reading key; a trading key needs `trade` in `perm`
+/// and the account in Spot or Futures mode (`acctLv` 1/2). Withdrawal permission is not required. An invalid key is
+/// 50111/50113/50105/50114 (or the venue's invalid-key codes); 50101/50119 are the region message; anything else (timestamp,
+/// throttle, 5xx, transport) is no verdict.
+pub async fn okx_check<T: Transport>(transport: &T, base: &str, kind: i64) -> (Result<HttpResponse, TransportError>, Verdict) {
+    use crate::venue::okx::CONFIG_PATH;
+    let request = HttpRequest { method: "GET", base: base.into(), path: CONFIG_PATH.into(), query: vec![], body: None, not_after: None };
+    let answer = transport.send(&request).await;
+    let verdict = okx_verdict(&answer, kind, request.url().as_str());
+    (answer, verdict)
+}
+
+fn okx_verdict(answer: &Result<HttpResponse, TransportError>, kind: i64, url: &str) -> Verdict {
+    let response = match answer { Ok(r) => r, Err(e) => return Verdict::Failure(transport(e)) };
+    let Ok(body) = serde_json::from_str::<Value>(&response.body) else {
+        return Verdict::Failure(if (200..300).contains(&response.status) { "OKX sent an unreadable answer to the key check".into() } else { raised(response, "GET", url) });
+    };
+    let code = body["code"].as_str().unwrap_or_default();
+    if code != "0" {
+        return match code {
+            "50101" | "50119" => Verdict::Failure(OKX_REGION.into()),
+            "50111" | "50113" | "50105" | "50114" => Verdict::Valid(false),
+            _ => Verdict::Failure(crate::venue::okx::api_error(&body)),
+        };
+    }
+    let Some(config) = body["data"].as_array().and_then(|rows| rows.first()) else { return Verdict::Failure("OKX sent an unreadable answer to the key check".into()) };
+    if kind == 2 { return Verdict::Valid(true); }
+    let perm = config["perm"].as_str().unwrap_or_default();
+    if !perm.split(',').any(|p| p.trim() == "trade") { return Verdict::Permissions { missing: vec!["trade".into()], forbidden: vec![] }; }
+    match config["acctLv"].as_str() {
+        Some("1" | "2") => Verdict::Valid(true),
+        _ => Verdict::Failure(OKX_MODE.into()),
+    }
+}
+
 /// BingX probes order 0 for trading and reads balances for withdrawal/read-only keys.
 pub async fn bingx_check<T: Transport>(transport: &T, venue: &crate::venue::bingx::BingxVenue<T>, kind: i64, reading: bool) -> (Result<HttpResponse, TransportError>, Verdict) {
     use crate::venue::bingx::{ACCOUNT_PATH, CANCEL_PATH};

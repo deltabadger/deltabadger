@@ -417,6 +417,7 @@ pub async fn resolve<V: Venue>(c: &Connection, venue: &V, cipher: &crate::crypto
     if let Some(order) = waiting { return Ok(Some(order.unwrap_or_default())); }
     if let Some(intent) = super::placement::load_intent(&tx, &current, None)? {
         if intent.plan.kind != TxKind::Rebalance { return Ok(None); }
+        super::placement::venue_may_still_accept(&tx, &current, &intent, now)?;
         // The user has checked the venue. Preserve wash-sale claims as an ambiguous outcome does.
         super::model::merge_transient_compact(&tx,id,&[("rust_placement",Value::Null)])?;
     }

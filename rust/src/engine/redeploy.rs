@@ -274,6 +274,7 @@ pub fn resolve(c: &Connection, id: i64, user: i64, nonce: &str, now: chrono::Dat
     if let Some(intent) = placement::load_intent(&tx, &bot, None)? {
         // Recovery committed a different intent meanwhile: it is not this halt's to remove.
         if intent.plan.kind != TxKind::Redeploy || intent.cl_ord_id != nonce { return Ok(None); }
+        placement::venue_may_still_accept(&tx, &bot, &intent, now)?;
         let stored = tx.query_row("SELECT redeploy_declined_offset FROM bots WHERE id=?1", [id], |r| r.get::<_, rusqlite::types::Value>(0))?;
         let stored = crate::v2::from_sql((&stored).into()).map_err(data)?.unwrap_or_else(BigDec::zero);
         tx.execute("UPDATE bots SET redeploy_declined_offset=?1 WHERE id=?2", ((&stored + &intent.plan.quote_amount).to_s_f(), id))?;

@@ -1,0 +1,294 @@
+//! The OKX spot adapter (venue::okx, PLAN-okx). OKX is Rust-only: no 2.x recordings exist, so the bodies follow OKX's v5
+//! documentation (https://www.okx.com/docs-v5/en/) and the plan's decisions (D3-D9, A1-A5, B1-B5).
+mod common;
+use deltabadger::engine::model::{self, Ticker};
+use deltabadger::engine::venue_rules::OKX as RULES;
+use deltabadger::v2::BigDec;
+use deltabadger::venue::binance::Pairs;
+use deltabadger::venue::http::ScriptedTransport;
+use deltabadger::venue::okx::{self, OkxVenue, URL};
+use deltabadger::venue::{NewOrder, OrderKind, OrderStatus, PriceSide, Side, Venue, VenueError};
+use serde_json::{json, Value};
+
+fn bd(s: &str) -> BigDec { BigDec::parse(s).unwrap() }
+fn btc_usdt() -> Ticker {
+    Ticker { id: 1, ticker: "BTC-USDT".into(), base_code: "BTC".into(), quote_code: "USDT".into(), base_symbol: "BTC".into(), quote_symbol: "USDT".into(),
+             exchange_name: "OKX".into(), base_asset_id: 1, quote_asset_id: 2, base_decimals: 8, quote_decimals: 1, price_decimals: 1,
+             minimum_base_size: bd("0.00001"), minimum_quote_size: bd("0"), trading_enabled: true, available: true, crypto: true }
+}
+fn venue(script: Value) -> (ScriptedTransport, OkxVenue<ScriptedTransport>) {
+    let t = ScriptedTransport::from_script(&script);
+    let mut p = Pairs::default();
+    for code in ["BTC", "USDT"] { p.assets.insert(code.into(), code.into()); }
+    (t.clone(), OkxVenue::new(t, URL).with_pairs(p))
+}
+fn ok(body: Value) -> Value { json!([{ "status": 200, "body": body }]) }
+fn replies(bodies: &[Value]) -> Value { Value::Array(bodies.iter().map(|b| json!({ "status": 200, "body": b })).collect()) }
+fn envelope(data: Value) -> Value { json!({ "code": "0", "msg": "", "data": data }) }
+const CL: &str = "5f1c1f3e-2b8f-4c4e-9a59-0d9c3f1b6a01";
+const WIRE_CL: &str = "5f1c1f3e2b8f4c4e9a590d9c3f1b6a01";
+fn order(kind: OrderKind, quote: bool, volume: &str, side: Side) -> NewOrder {
+    NewOrder { pair: "BTC-USDT".into(), side, kind, volume: volume.into(), quote_volume: quote, cl_ord_id: CL.into(),
+               deadline: "2026-09-01T10:00:10Z".parse().unwrap(), day: false }
+}
+fn placed(cl: &str, s_code: &str, s_msg: &str, ord_id: &str) -> Value {
+    json!({ "code": if s_code == "0" { "0" } else { "1" }, "msg": "", "data": [{ "clOrdId": cl, "ordId": ord_id, "tag": "", "sCode": s_code, "sMsg": s_msg }] })
+}
+fn row(state: &str, acc: &str, avg: &str) -> Value {
+    json!({ "instId": "BTC-USDT", "ordId": "680800019749904384", "clOrdId": WIRE_CL, "ordType": "market", "side": "buy", "tdMode": "cash",
+            "tgtCcy": "quote_ccy", "sz": "100", "px": "", "state": state, "accFillSz": acc, "avgPx": avg, "cTime": "1788256805000", "tradeQuoteCcy": "USDT" })
+}
+const ID: &str = "BTC-USDT-680800019749904384";
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_market_order_names_its_unit_and_is_never_amended() {
+    let (t, v) = venue(json!({ "POST /api/v5/trade/order": ok(placed(WIRE_CL, "0", "", "680800019749904384")) }));
+    assert_eq!(v.add_order(&order(OrderKind::Market, true, "100", Side::Buy)).await, Ok(ID.into()));
+    let sent = &t.requests()[0];
+    assert_eq!(sent.body.as_ref().unwrap().to_string(),
+               format!(r#"{{"instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"market","sz":"100","tgtCcy":"quote_ccy","banAmend":true,"clOrdId":"{WIRE_CL}"}}"#));
+    // A2: the transport's `expTime` is the order's deadline itself.
+    assert_eq!(sent.not_after, Some("2026-09-01T10:00:10Z".parse().unwrap()));
+    let (t, v) = venue(json!({ "POST /api/v5/trade/order": ok(placed(WIRE_CL, "0", "", "1")) }));
+    v.add_order(&order(OrderKind::Market, false, "0.001", Side::Sell)).await.unwrap();
+    assert_eq!(t.requests()[0].body.as_ref().unwrap()["tgtCcy"], "base_ccy");
+    let (t, v) = venue(json!({ "POST /api/v5/trade/order": ok(placed(WIRE_CL, "0", "", "2")) }));
+    v.add_order(&order(OrderKind::Limit { price: "64000.1".into() }, false, "0.001", Side::Buy)).await.unwrap();
+    let body = t.requests()[0].body.clone().unwrap();
+    assert_eq!((body["ordType"].as_str(), body["px"].as_str(), body.get("tgtCcy")), (Some("limit"), Some("64000.1"), None));
+}
+
+/// D4: definitive only for a documented pre-trade refusal of this very order; anything else keeps the intent.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_refusal_of_this_very_order_is_definitive() {
+    let place = |reply: Value| async move { venue(json!({ "POST /api/v5/trade/order": reply })).1.add_order(&order(OrderKind::Market, true, "100", Side::Buy)).await };
+    let Err(VenueError::Rejected(e)) = place(ok(placed(WIRE_CL, "51008", "Order failed. Insufficient USDT balance in account.", ""))).await else { panic!() };
+    assert_eq!(RULES.failure_kind(&e), Some("insufficient_funds"));
+    assert!(matches!(place(ok(placed(WIRE_CL, "51020", "Your order should meet or exceed the minimum order amount.", ""))).await, Err(VenueError::Rejected(_))));
+    // A row without our echo, another order's row, a success without an id, an unknown code, a throttle and a 5xx prove nothing.
+    for reply in [ok(placed("", "51008", "x", "")), ok(json!({ "code": "50111", "msg": "Invalid OK-ACCESS-KEY", "data": {} })), ok(placed("someoneelse", "51008", "x", "")), ok(placed(WIRE_CL, "0", "", "")), ok(placed(WIRE_CL, "51999", "new", "")),
+                  ok(placed(WIRE_CL, "50001", "Service temporarily unavailable", "")), json!([{ "status": 429, "body": { "code": "50011", "msg": "Too Many Requests", "data": [] } }]),
+                  json!([{ "status": 503, "body": "<html>" }]), json!([{ "status": 200, "body": "" }]), json!([{ "network": "post_send", "message": "timeout" }])] {
+        assert!(matches!(place(reply.clone()).await, Err(VenueError::Ambiguous(_))), "{reply}");
+    }
+    // An auth refusal in the envelope (no row) is definitive.
+    assert!(matches!(place(ok(json!({ "code": "50111", "msg": "Invalid OK-ACCESS-KEY", "data": [] }))).await, Err(VenueError::Rejected(_))));
+}
+
+/// D6, A4, B4: an order's fill is read, never assumed.
+#[test]
+fn an_order_reads_its_fill_or_is_unreadable() {
+    let o = okx::parse_order(ID, &row("filled", "0.0015", "64000")).unwrap();
+    assert_eq!((o.status, o.amount_exec.to_s_f(), o.quote_amount_exec.unwrap().to_s_f(), o.quote_amount.unwrap().to_s_f()), (OrderStatus::Closed, "0.0015".into(), "96.0".into(), "100.0".into()));
+    let o = okx::parse_order(ID, &row("canceled", "0.0005", "64000")).unwrap();
+    assert_eq!((o.status, o.amount_exec.to_s_f()), (OrderStatus::Cancelled, "0.0005".into()), "a partly filled cancel keeps what filled");
+    assert_eq!(okx::parse_order(ID, &row("live", "0", "")).unwrap().status, OrderStatus::Open);
+    for bad in [row("filled", "0.0015", ""), row("canceled", "0.0005", "0"), row("canceled", "", ""), row("filled", "0", ""), row("partially_filled", "0", "")] {
+        assert!(okx::parse_order(ID, &bad).is_err(), "{bad}");
+    }
+}
+
+/// D5, A3, B5: recovery finds only the order the intent sent.
+#[tokio::test(flavor = "current_thread")]
+async fn recovery_finds_only_the_intents_own_order() {
+    let intent = json!({ "at": "2026-09-01T10:00:00Z", "deadline": "2026-09-01T10:00:10Z", "limit": false, "side": "buy", "quote_type": true, "volume": "100", "price": "64000" });
+    let find = |found: Value| { let intent = intent.clone(); async move {
+        venue(json!({ "GET /api/v5/trade/order": ok(found) })).1.recovery_with(&intent, CL, "BTC-USDT", "2026-09-01T10:00:00Z".parse().unwrap()).await } };
+    let hit = find(envelope(json!([row("filled", "0.0015", "64000")]))).await.unwrap().unwrap();
+    assert_eq!(hit.txid, ID);
+    assert_eq!(find(json!({ "code": "51603", "msg": "Order does not exist", "data": [] })).await, Ok(None));
+    let edit = |k: &str, v: Value| { let mut r = row("filled", "0.0015", "64000"); r[k] = v; envelope(json!([r])) };
+    for (k, v) in [("sz", json!("99")), ("tgtCcy", json!("base_ccy")), ("side", json!("sell")), ("tdMode", json!("cross")), ("tradeQuoteCcy", json!("USDC")),
+                   ("cTime", json!("1788256000000")), ("ordType", json!("ioc")), ("tgtCcy", Value::Null), ("clOrdId", json!("other")), ("instId", json!("ETH-USDT"))] {
+        assert!(find(edit(k, v.clone())).await.is_err(), "{k} = {v}: the intent stays");
+    }
+}
+
+/// D5a: an accepted cancel is only a request; `Ok` once the order reads final.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cancel_ends_only_in_a_final_order() {
+    let cancelled = envelope(json!([{ "clOrdId": "", "ordId": "680800019749904384", "sCode": "0", "sMsg": "" }]));
+    let (t, v) = venue(json!({ "POST /api/v5/trade/cancel-order": ok(cancelled.clone()), "GET /api/v5/trade/order": ok(envelope(json!([row("canceled", "0", "")]))) }));
+    assert_eq!(v.cancel(ID).await, Ok(()));
+    assert_eq!(t.requests()[0].body.as_ref().unwrap().to_string(), r#"{"instId":"BTC-USDT","ordId":"680800019749904384"}"#);
+    let (_, v) = venue(json!({ "POST /api/v5/trade/cancel-order": ok(cancelled), "GET /api/v5/trade/order": ok(envelope(json!([row("live", "0", "")]))) }));
+    assert!(matches!(v.cancel(ID).await, Err(VenueError::Transient(_))));
+    // 51400: already over (filled), then read.
+    let (_, v) = venue(json!({ "POST /api/v5/trade/cancel-order": ok(json!({ "code": "1", "msg": "", "data": [{ "ordId": "680800019749904384", "sCode": "51400", "sMsg": "Cancellation failed" }] })),
+                               "GET /api/v5/trade/order": ok(envelope(json!([row("filled", "0.0015", "64000")]))) }));
+    assert_eq!(v.cancel(ID).await, Ok(()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prices_balances_and_holdings() {
+    let ticker = envelope(json!([{ "instId": "BTC-USDT", "last": "64000.1", "askPx": "64000.2", "bidPx": "64000.0" }]));
+    let (_, v) = venue(json!({ "GET /api/v5/market/ticker": ok(ticker) }));
+    assert_eq!(v.price(&btc_usdt(), PriceSide::Ask).await, Ok(bd("64000.2")));
+    assert_eq!(v.price(&btc_usdt(), PriceSide::Bid).await, Ok(bd("64000.0")));
+    // A5: OKX's documented balance shape in a margin mode: eq and availBal carry unrealized P&L; holdings are cash.
+    let detail = |upl: &str, eq: &str| json!({ "code": "0", "msg": "", "data": [{ "details": [{ "ccy": "USDT", "cashBal": "1000", "ordFrozen": "100",
+        "availBal": "900", "frozenBal": "100", "eq": eq, "upl": upl }] }] });
+    let a = okx::trading_holdings(&detail("0", "1000")).unwrap();
+    let b = okx::trading_holdings(&detail("-7.5456", "1142.4544")).unwrap();
+    assert_eq!(a, b, "a derivatives P&L never moves spot units");
+    assert_eq!(a, vec![("USDT".into(), bd("900"), bd("100"))]);
+    let (_, v) = venue(json!({ "GET /api/v5/account/balance": ok(detail("0", "1000")) }));
+    assert_eq!(v.settled_quote_balance(&btc_usdt(), || unreachable!()).await, Ok(bd("900")), "spendable is availBal");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn candles_page_back_from_now() {
+    let page = |from: i64, n: i64| envelope(Value::Array((0..n).map(|i| json!([(from - i * 60_000).to_string(), "1", "2", "0.5", "1.5", "10", "0", "0", "1"])).collect()));
+    let start: chrono::DateTime<chrono::Utc> = chrono::DateTime::from_timestamp_millis(1_788_200_000_000 - 400 * 60_000).unwrap();
+    let (t, v) = venue(json!({ "GET /api/v5/market/history-candles": replies(&[page(1_788_200_000_000, 300), page(1_788_200_000_000 - 300 * 60_000, 300)]) }));
+    let got = v.candles(&btc_usdt(), start, deltabadger::engine::candles::Timeframe::Minute).await.unwrap();
+    assert_eq!(t.requests().len(), 2, "the second page reaches the start");
+    assert_eq!(got.len(), 401);
+    assert!(got.windows(2).all(|w| w[0].at < w[1].at));
+    assert!(t.requests()[1].query.iter().any(|(k, v)| *k == "after" && v == &(1_788_200_000_000i64 - 299 * 60_000).to_string()));
+    assert!(t.requests()[0].query.iter().any(|(k, v)| *k == "bar" && v == "1m"));
+}
+
+/// D13: only a pair stepping by 10^-n is tradable.
+#[test]
+fn the_catalogue_trades_only_decimal_steps() {
+    let p = |inst: &str, lot: &str, tick: &str, state: &str| json!({ "instId": inst, "baseCcy": inst.split('-').next().unwrap(), "quoteCcy": "USDT",
+        "minSz": "0.00001", "maxLmtSz": "9999999999", "lotSz": lot, "tickSz": tick, "state": state });
+    let rows = deltabadger::venue::catalogue::parse_okx(&envelope(json!([p("BTC-USDT", "0.00000001", "0.1", "live"), p("XYZ-USDT", "0.05", "0.1", "live"),
+        p("TEN-USDT", "10", "0.1", "live"), p("OLD-USDT", "1", "0.1", "suspend"), json!({ "instId": "", "baseCcy": "", "quoteCcy": "" })]))).unwrap();
+    let enabled: Vec<(String, bool)> = rows.iter().map(|r| (r["ticker"].as_str().unwrap().to_string(), r["trading_enabled"].as_bool().unwrap())).collect();
+    assert_eq!(enabled, [("BTC-USDT".into(), true), ("XYZ-USDT".into(), false), ("TEN-USDT".into(), false), ("OLD-USDT".into(), false)]);
+    assert_eq!((rows[0]["base_decimals"].as_i64(), rows[0]["price_decimals"].as_i64(), rows[0]["minimum_base_size"].as_str()), (Some(8), Some(1), Some("0.00001")));
+    assert!(deltabadger::venue::catalogue::parse_okx(&json!({ "code": "50011", "msg": "Too Many Requests", "data": [] })).is_err());
+}
+
+/// D11: the key check reads /account/config.
+#[tokio::test(flavor = "current_thread")]
+async fn the_key_check_reads_permissions_and_account_mode() {
+    use deltabadger::web::settings::key_check::{okx_check, Verdict, OKX_MODE, OKX_REGION};
+    let check = |body: Value, kind: i64| async move {
+        let t = ScriptedTransport::from_script(&json!({ "GET /api/v5/account/config": ok(body) }));
+        okx_check(&t, URL, kind).await.1
+    };
+    let config = |perm: &str, lv: &str| envelope(json!([{ "uid": "1", "acctLv": lv, "perm": perm, "posMode": "net_mode" }]));
+    assert_eq!(check(config("read_only,trade", "1"), 0).await, Verdict::Valid(true));
+    assert_eq!(check(config("read_only,trade", "2"), 0).await, Verdict::Valid(true));
+    assert_eq!(check(config("read_only", "1"), 0).await, Verdict::Permissions { missing: vec!["trade".into()], forbidden: vec![] });
+    assert_eq!(check(config("read_only,trade", "3"), 0).await, Verdict::Failure(OKX_MODE.into()));
+    assert_eq!(check(config("read_only", "4"), 2).await, Verdict::Valid(true), "reading works in every mode");
+    assert_eq!(check(json!({ "code": "50111", "msg": "Invalid OK-ACCESS-KEY", "data": [] }), 0).await, Verdict::Valid(false));
+    assert_eq!(check(json!({ "code": "50119", "msg": "API key doesn't exist", "data": [] }), 0).await, Verdict::Failure(OKX_REGION.into()));
+    assert!(matches!(check(json!({ "code": "50011", "msg": "Too Many Requests", "data": [] }), 0).await, Verdict::Failure(_)), "no verdict");
+}
+
+/// An OKX bot with one placement intent begun (not yet sent), on a venue whose answers the test scripts.
+fn okx_intent() -> (tempfile::TempDir, deltabadger::store::Opened, model::Bot, ScriptedTransport, OkxVenue<ScriptedTransport>, deltabadger::engine::placement::Intent) {
+    use common::seed::{self, BotSpec};
+    use deltabadger::engine::{amount::{self, Sizing}, placement, FixedClock};
+    let at: chrono::DateTime<chrono::Utc> = "2026-10-30T12:00:00Z".parse().unwrap();
+    let dir = common::baseline_install();
+    let o = deltabadger::store::open(&deltabadger::store::Paths::from_env(&|_| None, dir.path())).unwrap();
+    let s = seed::seed_kraken(&o.primary, &seed::cipher());
+    o.primary.execute("DELETE FROM exchanges WHERE type = 'Exchanges::Okx' AND id <> ?1", [s.exchange_id]).unwrap();
+    o.primary.execute("UPDATE exchanges SET type = 'Exchanges::Okx', name = 'OKX' WHERE id = ?1", [s.exchange_id]).unwrap();
+    o.primary.execute_batch("UPDATE tickers SET ticker = 'BTC-USDT', base = 'BTC'").unwrap();
+    let bot = model::load_bot(&o.primary, seed::insert_bot(&o.primary, &s, &BotSpec::weekly(60.0, "2026-09-01 10:00:00"))).unwrap();
+    let ticker = model::ticker_for(&o.primary, &bot).unwrap().unwrap();
+    let Sizing::Place(plan) = amount::size(&bot, &ticker, &BigDec::from_i64(60), &BigDec::from_i64(50_000), &RULES).unwrap() else { panic!() };
+    let t = ScriptedTransport::default();
+    t.set_now(at);
+    let v = OkxVenue::new(t.clone(), URL);
+    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(at)).unwrap() else { panic!() };
+    (dir, o, bot, t, v, *intent)
+}
+
+/// The order row OKX would report for what the adapter POSTed (its size, unit and client id), in `state` with `acc` base
+/// filled at `avg`.
+fn as_posted(posted: &Value, state: &str, acc: &str, avg: &str) -> Value {
+    json!({ "instId": posted["instId"], "ordId": "680800019749904384", "clOrdId": posted["clOrdId"], "ordType": posted["ordType"], "side": posted["side"],
+            "tdMode": posted["tdMode"], "tgtCcy": posted["tgtCcy"], "sz": posted["sz"], "px": "", "state": state, "accFillSz": acc, "avgPx": avg,
+            "cTime": "1793361600000", "tradeQuoteCcy": "USDT" })
+}
+
+/// An OKX bot holding one placed market buy, its reversal cancel entry and its registered reserve (as reversal::record writes
+/// them); and the body it POSTed.
+async fn placed_buy() -> (tempfile::TempDir, deltabadger::store::Opened, model::Bot, ScriptedTransport, OkxVenue<ScriptedTransport>, i64, Value) {
+    use deltabadger::engine::{placement, reversal, FixedClock};
+    let at: chrono::DateTime<chrono::Utc> = "2026-10-30T12:00:00Z".parse().unwrap();
+    let (dir, o, bot, t, v, intent) = okx_intent();
+    let wire = okx::client_order_id(&intent.cl_ord_id).unwrap();
+    t.reply("POST /api/v5/trade/order", 200, placed(&wire, "0", "", "680800019749904384"));
+    assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(at)).await.unwrap(), placement::Sent::Accepted(_)));
+    let posted = t.requests()[0].body.clone().unwrap();
+    let id: i64 = o.primary.query_row("SELECT id FROM transactions WHERE external_id = ?1", [ID], |r| r.get(0)).unwrap();
+    o.primary.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{}', json(?1), '$.{}', json(?2)) WHERE id = ?3", reversal::CANCELS, reversal::RESERVE_PENDING),
+                      rusqlite::params![json!([{ "id": id, "registered": true, "sent": false }]).to_string(), json!([id]).to_string(), bot.id]).unwrap();
+    (dir, o, bot, t, v, id, posted)
+}
+
+/// PLAN-okx B1: an OKX reversal's cancel ends only in the order's final state, booked in the same write that ends the
+/// cancel entry and settles the reserve (no restart can find the entry gone and the fill unbooked); until then both stay.
+/// The 60 USDT buy filled 32 USDT before its cancel: exactly 28 return, once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reversal_cancel_books_the_final_state_in_the_write_that_ends_it() {
+    use deltabadger::engine::reversal;
+    let now: chrono::DateTime<chrono::Utc> = "2026-10-30T12:05:00Z".parse().unwrap();
+    let (dir, o, bot, t, v, id, posted) = placed_buy().await;
+    let c = rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap();
+    let work = |c: &rusqlite::Connection| reversal::work(&model::load_bot(c, bot.id).unwrap());
+    let carry = |c: &rusqlite::Connection| model::load_bot(c, bot.id).unwrap().transient["missed_quote_amount"].as_str().map(bd)
+        .or_else(|| model::load_bot(c, bot.id).unwrap().transient["missed_quote_amount"].as_f64().map(|f| bd(&f.to_string()))).unwrap_or_else(BigDec::zero);
+    let before = carry(&c);
+    let cancelled = envelope(json!([{ "clOrdId": "", "ordId": "680800019749904384", "sCode": "0", "sMsg": "" }]));
+    // Accepted, but the order still reads live: the entry and the reserve stay.
+    t.reply("POST /api/v5/trade/cancel-order", 200, cancelled);
+    t.reply("GET /api/v5/trade/order", 200, envelope(json!([as_posted(&posted, "live", "0", "")])));
+    assert!(reversal::cancel_captured(&o.primary, &deltabadger::venue::Handle::for_bot(&v, &o.primary, &bot).unwrap(), bot.id, now).await.unwrap().is_empty());
+    assert_eq!(work(&c), (vec![id], vec![id]));
+    assert_eq!(carry(&c), before);
+    // A repeat OKX answers with a 504 while the order reads cancelled with 32 USDT filled: booked with the entry's end.
+    let t2 = ScriptedTransport::default();
+    t2.reply("POST /api/v5/trade/cancel-order", 504, json!("<html>gateway timeout</html>"));
+    t2.reply("GET /api/v5/trade/order", 200, envelope(json!([as_posted(&posted, "canceled", "0.00064", "50000")])));
+    let v2 = OkxVenue::new(t2, URL);
+    assert_eq!(reversal::cancel_captured(&c, &deltabadger::venue::Handle::for_bot(&v2, &c, &bot).unwrap(), bot.id, now).await.unwrap(), vec![id]);
+    let (status, exec): (Option<i64>, Option<f64>) = c.query_row("SELECT external_status, amount_exec FROM transactions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((status, exec), (Some(3), Some(0.00064)), "the partial fill is booked");
+    assert_eq!(work(&c), (vec![], vec![]), "the entry ended and the reserve settled, together");
+    assert_eq!(&carry(&c) - &before, bd("28"), "60 reserved, 32 spent");
+    assert!(reversal::cancel_captured(&c, &deltabadger::venue::Handle::for_bot(&v2, &c, &bot).unwrap(), bot.id, now).await.unwrap().is_empty());
+    assert_eq!(&carry(&c) - &before, bd("28"), "credited once");
+}
+
+/// D5/A3 through the engine: a POST whose answer is lost leaves the intent; a lookup that finds another order under the
+/// same client id, or none (51603: absence proves nothing on OKX), keeps it across a reopen, and nothing is sent again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lost_placement_is_recovered_only_by_its_own_order_and_never_resent() {
+    use deltabadger::engine::{placement, FixedClock};
+    let at: chrono::DateTime<chrono::Utc> = "2026-10-30T12:00:00Z".parse().unwrap();
+    let (dir, o, bot, t, v, intent) = okx_intent();
+    let _ = &o;
+    t.network("POST /api/v5/trade/order", "post_send", "connection reset");
+    assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(at)).await.unwrap(), placement::Sent::Ambiguous(_)));
+    let posted = t.requests()[0].body.clone().unwrap();
+    let posts = |t: &ScriptedTransport| t.requests().iter().filter(|r| r.method == "POST").count();
+    let later = FixedClock("2026-10-30T13:00:00Z".parse().unwrap());
+    let mut other = as_posted(&posted, "filled", "0.002", "50000");
+    other["sz"] = json!("0.002");
+    // Each lookup on its own scripted venue (a reopened process), the POST count read across all of them.
+    let lookup = |answer: Value| { let t = ScriptedTransport::from_script(&json!({ "GET /api/v5/trade/order": ok(answer) })); (t.clone(), OkxVenue::new(t, URL)) };
+    for answer in [envelope(json!([other])), json!({ "code": "51603", "msg": "Order does not exist", "data": [] })] {
+        let c = rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap();
+        let bot = model::load_bot(&c, bot.id).unwrap();
+        let (t2, v2) = lookup(answer.clone());
+        assert!(matches!(placement::recover_since(&c, &v2, &bot, &later, at).await.unwrap(), placement::Recovery::Pending), "{answer}");
+        assert!(model::load_bot(&c, bot.id).unwrap().rust_placement().is_some(), "the intent stays: {answer}");
+        assert_eq!((posts(&t), posts(&t2)), (1, 0), "never sent again");
+    }
+    // Its own order, as POSTed, is recorded.
+    let c = rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap();
+    let (t2, v2) = lookup(envelope(json!([as_posted(&posted, "filled", "0.0012", "50000")])));
+    let got = placement::recover_since(&c, &v2, &model::load_bot(&c, bot.id).unwrap(), &later, at).await.unwrap();
+    assert!(matches!(got, placement::Recovery::Recorded(_)), "{got:?}");
+    assert_eq!((posts(&t), posts(&t2)), (1, 0));
+}

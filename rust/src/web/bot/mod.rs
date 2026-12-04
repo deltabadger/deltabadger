@@ -1202,6 +1202,7 @@ pub fn exchange_wordmark(name_id: &str) -> &'static str {
         "kraken" => include_str!("../../../templates/svg/exchanges/_kraken.html"),
         "kucoin" => include_str!("../../../templates/svg/exchanges/_kucoin.html"),
         "mexc" => include_str!("../../../templates/svg/exchanges/_mexc.html"),
+        "okx" => include_str!("../../../templates/svg/exchanges/_okx.html"),
         // As exchange_svg: every exchange class has a wordmark.
         _ => "",
     }
@@ -1226,6 +1227,7 @@ pub fn exchange_svg(name_id: &str) -> &'static str {
         "kraken" => include_str!("../../../templates/svg/_exchange_kraken.html"),
         "kucoin" => include_str!("../../../templates/svg/_exchange_kucoin.html"),
         "mexc" => include_str!("../../../templates/svg/_exchange_mexc.html"),
+        "okx" => include_str!("../../../templates/svg/_exchange_okx.html"),
         // 2.x raises a missing-template error for a class without a mark; no exchange class is without one.
         _ => "",
     }

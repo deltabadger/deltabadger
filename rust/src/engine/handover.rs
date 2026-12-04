@@ -189,6 +189,7 @@ pub fn take_over(lock: &EngineLock, o: &Opened, cipher: &Cipher, version: &str, 
     let handed_back = lease::plain_at(&tx, lease::HANDED_BACK_AT)?;
     let taken_before = lease::plain_at(&tx, lease::TAKEN_OVER_AT)?;
     let claim = lease::claim(lock, &tx, cipher, version, now)?;
+    crate::store::ensure_rust_only_exchanges(&tx, now)?;
     // In the claim's own transaction, before the engine ticks or the web serves a request: every unresolved intent
     // carries what it was sent under (placement::backfill_snapshots).
     placement::backfill_snapshots(&tx)?;
@@ -848,6 +849,7 @@ pub async fn hand_back_since<F: VenueFactory>(lock: &EngineLock, o: &Opened, fac
     // over by Rust) holds nothing to protect.
     lease::read(&o.primary, cipher)?;
     refuse_rust_only_conditions(&o.primary)?;
+    refuse_rust_only_exchanges(&o.primary)?;
     refuse_ibkr(&o.primary, clock.now())?;
     hand_back_calls(o, clock.now())?;
     // 2.x must never be handed a row a takeover already acted on (QUEUE_DONE_KEY): a crash before its delete is finished
@@ -891,6 +893,7 @@ pub async fn hand_back_since<F: VenueFactory>(lock: &EngineLock, o: &Opened, fac
         return Err(EngineError::Ineligible(vec!["Binance A12 identity data permanently requires Rust ownership".into()]));
     }
     refuse_rust_only_conditions(&tx)?;
+    refuse_rust_only_exchanges(&tx)?;
     refuse_ibkr(&tx, now)?;
     refuse_pending_rotations(&tx)?;
     refuse_split_holds(&tx)?;
@@ -929,6 +932,7 @@ pub async fn hand_back_since<F: VenueFactory>(lock: &EngineLock, o: &Opened, fac
     tx.execute("UPDATE bots SET transient_data = json_remove(transient_data, '$.rust_continue_start') \
                 WHERE json_type(transient_data, '$.rust_continue_start') IS NOT NULL", [])?;
     restore_dropped_columns(&tx)?;
+    remove_rust_only_exchanges(&tx)?;
     // Branch review r1 #7: the parked import uploads are Rust's alone; 2.x is never handed them (their bytes go once this
     // commits).
     crate::tracker::import::service::forget_rows(&tx)?;
@@ -950,6 +954,43 @@ fn restore_dropped_columns(tx: &rusqlite::Transaction) -> Result<(), EngineError
         if !present { tx.execute_batch(&format!("ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" varchar"))?; }
         let recorded: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rust_schema_migrations')", [], |r| r.get(0))?;
         if recorded { tx.execute("DELETE FROM rust_schema_migrations WHERE version = ?1", [version])?; }
+    }
+    Ok(())
+}
+
+/// The tables that reference a Rust-only exchange's row (`exchange_id`) or one of its tickers (any `*ticker_id`), apart from
+/// its market data (its tickers and exchange_assets), found by their columns so a later table is never missed (some, as
+/// rust_bot_group_members, have no foreign key).
+fn rust_only_exchange_references(c: &Connection) -> Result<Vec<String>, EngineError> {
+    let mut found = vec![];
+    let mut s = c.prepare("SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table' \
+                           AND m.name NOT IN ('exchanges', 'tickers', 'exchange_assets') AND (p.name = 'exchange_id' OR p.name LIKE '%ticker\\_id' ESCAPE '\\') ORDER BY m.name, p.name")?;
+    let columns: Vec<(String, String)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for (ty, name, _, _) in crate::store::RUST_ONLY_EXCHANGES {
+        let Some(id) = c.query_row("SELECT id FROM exchanges WHERE type = ?1", [ty], |r| r.get::<_, i64>(0)).optional()? else { continue };
+        for (table, column) in &columns {
+            let refers = if column == "exchange_id" { format!("\"{column}\" = ?1") } else { format!("\"{column}\" IN (SELECT id FROM tickers WHERE exchange_id = ?1)") };
+            if c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE {refers})"), [id], |r| r.get::<_, bool>(0))? {
+                found.push(format!("{name} is used ({table}); only this engine runs {name}: remove its keys, bots and history before handing back"));
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn refuse_rust_only_exchanges(c: &Connection) -> Result<(), EngineError> {
+    let found = rust_only_exchange_references(c)?;
+    if found.is_empty() { Ok(()) } else { Err(EngineError::Ineligible(found)) }
+}
+
+/// PLAN-okx A7: an unused Rust-only exchange leaves with its market data, inside the ownership transaction (after
+/// `refuse_rust_only_exchanges` found nothing of the user's on it); the next claim inserts it again.
+fn remove_rust_only_exchanges(tx: &rusqlite::Transaction) -> Result<(), EngineError> {
+    for (ty, _, _, _) in crate::store::RUST_ONLY_EXCHANGES {
+        tx.execute("DELETE FROM tickers WHERE exchange_id IN (SELECT id FROM exchanges WHERE type = ?1)", [ty])?;
+        tx.execute("DELETE FROM exchange_assets WHERE exchange_id IN (SELECT id FROM exchanges WHERE type = ?1)", [ty])?;
+        tx.execute("DELETE FROM exchanges WHERE type = ?1", [ty])?;
     }
     Ok(())
 }

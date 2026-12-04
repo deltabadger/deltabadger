@@ -2,6 +2,8 @@
 //! Pending transfers do not book funds. Their oldest time holds the watermark (the Binance D2b design),
 //! even if a later response omits them. Each page checkpoints observations with its rows and cursor.
 //! D-MEXC-HISTORY-GAP: expired history is retained as a dated, visible warning rather than silently clipped.
+//! OKX (Rust only): its rows carry `state`, `ts` and `depId`/`wdId`. A deposit is settled at 1 (credited, which the ledger
+//! books) or 2; a withdrawal at 2, -1 (failed) or -2 (canceled). Fills older than its three months are a trade gap.
 use super::{activities::Entry, binance_ledger::Fail, sql_time, Key, SyncError};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -15,10 +17,11 @@ pub(super) struct State {
     gaps: Vec<(i64, i64)>,
     covered: BTreeMap<String, Vec<(i64, i64)>>,
     finalized: BTreeMap<String, (String, Value)>,
+    trades: Vec<(i64, i64)>,
 }
 impl State {
-    fn of(v: &Value) -> Option<Self> { Some(Self { covered: serde_json::from_value(v["covered"].clone()).unwrap_or_default(), pending: serde_json::from_value(v["pending"].clone()).ok()?, coins: serde_json::from_value(v["coins"].clone()).unwrap_or_default(), gaps: serde_json::from_value(v["gaps"].clone()).ok()?, finalized: serde_json::from_value(v["finalized"].clone()).unwrap_or_default() }) }
-    fn json(&self) -> Value { serde_json::json!({"covered":self.covered,"pending":self.pending,"coins":self.coins,"gaps":self.gaps,"finalized":self.finalized}) }
+    fn of(v: &Value) -> Option<Self> { Some(Self { covered: serde_json::from_value(v["covered"].clone()).unwrap_or_default(), pending: serde_json::from_value(v["pending"].clone()).ok()?, coins: serde_json::from_value(v["coins"].clone()).unwrap_or_default(), gaps: serde_json::from_value(v["gaps"].clone()).ok()?, finalized: serde_json::from_value(v["finalized"].clone()).unwrap_or_default(), trades: serde_json::from_value(v["trades"].clone()).unwrap_or_default() }) }
+    fn json(&self) -> Value { serde_json::json!({"covered":self.covered,"pending":self.pending,"coins":self.coins,"gaps":self.gaps,"finalized":self.finalized,"trades":self.trades}) }
 }
 #[derive(Clone, Default)]
 pub(super) struct Watch {
@@ -38,7 +41,7 @@ fn string(v: &Value) -> Option<String> {
 }
 /// None means this row has no transfer state, not that an unknown state has settled.
 pub(super) fn final_state(venue: &str, source: &str, raw: &Value) -> Option<bool> {
-    let status = string(&raw["status"])?;
+    let status = string(&raw[if name(venue) == "Okx" { "state" } else { "status" }])?;
     let deposit = source == "deposits";
     let final_status = match name(venue) {
         "Mexc" if deposit => ["5","7","8","10","12"].contains(&status.as_str()),
@@ -53,6 +56,8 @@ pub(super) fn final_state(venue: &str, source: &str, raw: &Value) -> Option<bool
         "Bybit" if deposit => ["3","4","70012"].contains(&status.as_str()),
         "Bybit" if source == "internal" => ["2","3"].contains(&status.as_str()),
         "Bybit" => ["success","CancelByUser","Reject","Fail"].contains(&status.as_str()),
+        "Okx" if deposit => ["1","2"].contains(&status.as_str()),
+        "Okx" => ["2","-1","-2"].contains(&status.as_str()),
         _ => return None,
     };
     Some(final_status)
@@ -60,7 +65,7 @@ pub(super) fn final_state(venue: &str, source: &str, raw: &Value) -> Option<bool
 fn at(venue: &str, source: &str, raw: &Value) -> Option<i64> {
     let field = match name(venue) {
         "Mexc" | "Bingx" => if source == "deposits" { "insertTime" } else { "applyTime" },
-        "Bitrue" | "Kucoin" => "createdAt", "Bitvavo" => "timestamp", "Bitget" => "cTime",
+        "Bitrue" | "Kucoin" => "createdAt", "Bitvavo" => "timestamp", "Bitget" => "cTime", "Okx" => "ts",
         "Bybit" => match source { "deposits" => "successAt", "internal" => "createdTime", _ => "updateTime" },
         _ => return None,
     };
@@ -72,7 +77,7 @@ fn at(venue: &str, source: &str, raw: &Value) -> Option<i64> {
 fn identity(venue: &str, source: &str, raw: &Value) -> String {
     let fields: &[&str] = match name(venue) {
         "Bitget" => &["orderId"], "Bitrue" => &["id","txid"], "Kucoin" => &["id","walletTxId"],
-        "Bybit" => &["id","withdrawId","txID"], _ => &["id","txId"],
+        "Bybit" => &["id","withdrawId","txID"], "Okx" => &["depId","wdId"], _ => &["id","txId"],
     };
     if let Some(id) = fields.iter().find_map(|k| string(&raw[*k])) { return format!("{source}:{id}"); }
     anonymous(venue,source,raw)
@@ -85,7 +90,7 @@ fn anonymous(venue: &str, source: &str, raw: &Value) -> String {
 /// independent of the hash and timestamp assigned at settlement. The map contains only pending rows.
 #[derive(Clone, Default)]
 pub(super) struct Legacy(Arc<BTreeMap<String, (i64, i64)>>);
-fn supported(venue: &str) -> bool { ["Mexc","Bingx","Bitrue","Bitvavo","Bitget","Bybit","Kucoin"].contains(&name(venue)) }
+fn supported(venue: &str) -> bool { ["Mexc","Bingx","Bitrue","Bitvavo","Bitget","Bybit","Kucoin","Okx"].contains(&name(venue)) }
 impl Legacy {
     pub fn load(c: &Connection, key: &Key) -> Result<Self, SyncError> {
         let mut pending = BTreeMap::new();
@@ -172,10 +177,21 @@ impl Watch {
         }
         else {
             let t=at(&self.venue,source,raw).unwrap_or(fallback);
-            if let Some(coin) = string(&raw["symbol"]).or_else(|| string(&raw["coin"])) { s.coins.insert(id.clone(), coin.split('_').next().unwrap_or(&coin).to_uppercase()); }
+            if let Some(coin) = string(&raw["symbol"]).or_else(|| string(&raw["coin"])).or_else(|| string(&raw["ccy"])) { s.coins.insert(id.clone(), coin.split('_').next().unwrap_or(&coin).to_uppercase()); }
             s.pending.entry(id).and_modify(|old| *old=(*old).min(t)).or_insert(t);
         }
         Ok(())
+    }
+    /// Fills read whole from `read_from` to `to` (ms): covered. Time from `since` to `read_from` that no read (this one or an
+    /// earlier sync's) covers is a trade gap the venue no longer serves: kept with the state, shown by `warning`. With no
+    /// `since` (no watermark), the check starts where an earlier sync's read ended, else at `first`.
+    pub fn fills_read(&self, since: Option<i64>, first: i64, read_from: i64, to: i64) {
+        let mut s = self.state.lock().expect("pending transfer state");
+        let covered = s.covered.entry("fills".into()).or_default();
+        let since = since.or_else(|| covered.iter().map(|&(_, b)| b).filter(|b| *b < to).max()).unwrap_or(first);
+        merge(covered, (read_from, to));
+        let gaps = uncovered(since, read_from, covered);
+        for gap in gaps { merge(&mut s.trades, gap); }
     }
     pub fn coins(&self) -> Vec<String> { self.state.lock().expect("pending transfer state").coins.values().cloned().collect() }
     pub fn oldest(&self) -> Option<DateTime<Utc>> {
@@ -186,8 +202,11 @@ impl Watch {
     }
     pub fn warning(cursor: &Value) -> Option<String> {
         let state: State=State::of(&cursor["_pending_transfers"])?;
-        if state.gaps.is_empty() { return None; }
-        Some(format!("Transfer history gap: the venue can no longer serve {}. Import an account statement for this interval.",state.gaps.iter().filter_map(|&(a,b)| Some(format!("{} to {}",sql_time(DateTime::from_timestamp_millis(a)?),sql_time(DateTime::from_timestamp_millis(b)?)))).collect::<Vec<_>>().join(", ")))
+        let spans = |gaps: &[(i64,i64)]| gaps.iter().filter_map(|&(a,b)| Some(format!("{} to {}",sql_time(DateTime::from_timestamp_millis(a)?),sql_time(DateTime::from_timestamp_millis(b)?)))).collect::<Vec<_>>().join(", ");
+        let mut lines = vec![];
+        if !state.gaps.is_empty() { lines.push(format!("Transfer history gap: the venue can no longer serve {}. Import an account statement for this interval.",spans(&state.gaps))); }
+        if !state.trades.is_empty() { lines.push(format!("Trade history gap: the venue can no longer serve trades from {}. Import an account statement for this interval.",spans(&state.trades))); }
+        (!lines.is_empty()).then(|| lines.join(" "))
     }
     pub fn save(&self, c: &Connection, key: &Key, stamp: &Value, cursor: &Value, now: DateTime<Utc>) -> Result<(), SyncError> {
         let Some(mut state) = State::of(&cursor["_pending_transfers"]) else { return Ok(()) };
@@ -200,7 +219,7 @@ impl Watch {
             }
         }
         state.finalized.clear();
-        if state.pending.is_empty() && state.gaps.is_empty() && state.covered.is_empty() { c.execute("DELETE FROM app_configs WHERE key=?1",[config(key.id)])?; return Ok(()); }
+        if state.pending.is_empty() && state.gaps.is_empty() && state.covered.is_empty() && state.trades.is_empty() { c.execute("DELETE FROM app_configs WHERE key=?1",[config(key.id)])?; return Ok(()); }
         let value=serde_json::json!({"credential_origin":stamp,"state":state.json()});
         c.execute("INSERT INTO app_configs (key,value,created_at,updated_at) VALUES (?1,?2,?3,?3) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![config(key.id),value.to_string(),sql_time(now)])?; Ok(())
     }

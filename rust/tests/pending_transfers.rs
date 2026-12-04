@@ -21,6 +21,10 @@ fn row(name: &str, deposit: bool, id: &str, at: i64, complete: bool) -> Value {
         ("Bybit", true, true) => json!(3), ("Bybit", true, false) => json!(1),
         (_, _, true) => json!("success"), _ => json!("pending"),
     };
+    if name == "Okx" {
+        let state = match (deposit, complete) { (true, true) => "2", (false, true) => "2", (true, false) => "0", (false, false) => "4" };
+        return json!({"depId":id,"wdId":id,"txId":id,"ccy":"BTC","chain":"BTC-Bitcoin","amt":"1","fee":"0.1","feeCcy":"BTC","state":state,"ts":at.to_string()});
+    }
     json!({"id":id,"txId":id,"txID":id,"txid":id,"orderId":id,"walletTxId":id,"status":status,
         "coin":"BTC","symbol":"BTC","currency":"BTC","amount":"1","size":"1","fee":"0.1","transactionFee":"0.1","withdrawFee":"0.1",
         "insertTime":at,"applyTime":at,"createdAt":at,"timestamp":at,"cTime":at,"successAt":at.to_string(),"updateTime":at.to_string()})
@@ -48,6 +52,7 @@ impl Transport for Venue {
             "Bitget" => json!({"code":"00000","data":rows}),
             "Bybit" => json!({"retCode":0,"result":{"rows":rows,"list":[]}}),
             "Kucoin" => json!({"code":"200000","data":{"items":rows,"totalPage":1,"totalNum":rows.len()}}),
+            "Okx" => json!({"code":"0","msg":"","data":rows}),
             _ => unreachable!(),
         };
         Ok(HttpResponse { status:200, body:body.to_string() })
@@ -63,6 +68,8 @@ async fn run(db: &Db, key: i64, v: &Venue, at: DateTime<Utc>) {
         "Bitget" => sync::bitget_ledger::sync(db,v.clone(),key,&c,&clock).await,
         "Bybit" => sync::bybit_ledger::sync(db,v.clone(),key,&c,&clock).await,
         "Kucoin" => sync::kucoin_ledger::sync(db,v.clone(),key,&c,&clock,zero).await,
+        "Okx" => { let w = sync::continuation::Wall::start(); let run = sync::continuation::Run { deadline: std::time::Duration::from_secs(3600), chain_runs: 24, stopwatch: &w };
+                   sync::okx_ledger::sync_within(db,v.clone(),key,&c,&clock,&run,zero).await }
         _ => unreachable!(),
     }.unwrap().unwrap();
     assert!(out.complete);
@@ -107,6 +114,7 @@ venue_test!(bitvavo_pending_settles,"Bitvavo");
 venue_test!(bitget_pending_settles,"Bitget");
 venue_test!(bybit_pending_settles,"Bybit");
 venue_test!(kucoin_pending_settles,"Kucoin");
+venue_test!(okx_pending_settles,"Okx");
 
 #[tokio::test]
 async fn mexc_100_day_gap_reads_available_history_and_keeps_a_visible_gap() {

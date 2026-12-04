@@ -179,6 +179,7 @@ pub fn resolve(c: &Connection, id: i64, user: i64, nonce: &str, shown: &[i64], n
         let matches=intent.as_ref().is_none_or(|i|i.plan.kind==TxKind::Liquidation && i.cl_ord_id==nonce);
         if matches {
             if let Some(intent)=intent {
+                placement::venue_may_still_accept(&tx,&bot,&intent,now)?;
                 super::wash::settle_claim(&tx,id,super::wash::Holder::Liquidation(intent.wash_claim.as_ref()),super::wash::Reason::Ambiguous,now)?;
                 model::merge_transient_compact(&tx,id,&[("rust_placement",Value::Null)])?;
             }

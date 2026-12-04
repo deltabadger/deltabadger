@@ -24,13 +24,13 @@ const ALPACA: &str = "Exchanges::Alpaca";
 const DAY: i64 = 86_400;
 
 /// Whether a 2xx body is a venue's own throttle answer, read as JSON: Bybit's `retCode` 10006/10018, Binance's `code`
-/// -1003, KuCoin's `429000`, Bitget's `429`, Kraken's `EAPI:Rate limit exceeded` / `EGeneral:Too many requests`, and a
+/// -1003, KuCoin's `429000`, Bitget's `429`, OKX's `50011`, Kraken's `EAPI:Rate limit exceeded` / `EGeneral:Too many requests`, and a
 /// "too many requests"/"too many visits" message in any case. Any other body-level error (an unknown pair, Bitget's
 /// `40014` permission refusal) is no reason to ask again.
 fn throttled(body: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return false };
     let number = |key: &str| v.get(key).and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse().ok())));
-    if matches!(number("retCode"), Some(10006 | 10018)) || matches!(number("code"), Some(-1003 | 429000 | 429)) { return true; }
+    if matches!(number("retCode"), Some(10006 | 10018)) || matches!(number("code"), Some(-1003 | 429000 | 429 | 50011)) { return true; }
     let words = |s: &str| { let s = s.to_lowercase(); s.contains("too many requests") || s.contains("too many visits") || s.contains("rate limit exceeded") };
     if v.get("error").and_then(|e| e.as_array()).is_some_and(|errors| errors.iter().filter_map(|e| e.as_str()).any(|e| e.starts_with("EAPI:Rate limit") || e.starts_with("EGeneral:Too many"))) { return true; }
     ["msg", "message", "retMsg", "reason"].iter().filter_map(|k| v.get(*k).and_then(|m| m.as_str())).any(words)
@@ -200,7 +200,7 @@ mod tests {
         refused.note(&Err(TransportError::Permanent("Market data unavailable".into())));
         assert!(!refused.retry.get(), "a refusal that sent nothing is permanent");
         for answer in [ok(429, ""), ok(418, r#"{"code":-1003}"#), ok(503, ""), ok(200, r#"{"error":["EAPI:Rate limit exceeded"]}"#), ok(200, r#"{"code": "429000", "msg": "Too Many Requests"}"#),
-                       ok(200, r#"{ "code" : -1003 }"#), Err(TransportError::NotSent("dns".into()))] {
+                       ok(200, r#"{ "code" : -1003 }"#), ok(200, r#"{"code":"50011","msg":"Too Many Requests","data":[]}"#), Err(TransportError::NotSent("dns".into()))] {
             let w = Watched::new(());
             w.note(&answer);
             assert!(w.retry.get(), "{answer:?}");
