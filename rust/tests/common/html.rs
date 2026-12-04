@@ -156,14 +156,15 @@ pub fn flash_toasts_as_rust(v2: &str) -> String {
 
 /// D-KNOWN-PRICE-READ-ONLY: a row the app prices by itself shows its price read-only, no longer as the placeholder of a box
 /// to type over: 2.x's cell as this build writes it, the same figure (every digit) and unit, its source's tooltip without
-/// the sentence that said to type over it. A typed price over one the app has (or awaits: `known` on this database at
-/// `today`) is shown read-only with a Clear button; one over none keeps its box, with this build's tooltip (no "ours" to
-/// go back to). Only those cells change.
+/// the sentence that said to type over it. A typed price over one the app has or awaits (`clear_only`: the rows the
+/// fixture pins so, each of which must be a typed price on the page) is shown read-only with a Clear button; any other
+/// typed price keeps its box, with this build's tooltip (no "ours" to go back to). Only those cells change.
 #[allow(dead_code)]
-pub fn known_price_as_rust(v2: &str, c: &rusqlite::Connection, today: chrono::NaiveDate) -> String {
-    use deltabadger::web::{i18n, tracker::row};
+pub fn known_price_as_rust(v2: &str, clear_only: &[i64]) -> String {
+    use deltabadger::web::i18n;
     let cell = regex::Regex::new(r#"(<td class="tracker-row__price tracker-row__price--(ours|stated)">\n)      <form data-controller="form--submit" action="(/(?:([a-z]{2})/)?tracker/transactions/(\d+)/price)" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" /><input type="hidden" name="authenticity_token" value="([^"]*)" />\n        ([^\n]*)\n        <input type="number" name="price" id="price"( value="([^"]*)")? step="any" min="0" placeholder="([^"]*)" title="([^"]*)" (class="tracker-row__price__input" data-action="change-&gt;form--submit#submit" />\n        ([^\n]*)\n</form>  </td>)"#).unwrap();
-    cell.replace_all(v2, |m: &regex::Captures| {
+    let mut found = vec![];
+    let out = cell.replace_all(v2, |m: &regex::Captures| {
         let (open, source, path, locale, id, token, before, title, rest) = (&m[1], &m[2], &m[3], m.get(4).map_or("en", |l| l.as_str()), &m[5], &m[6], &m[7], &m[11], &m[12]);
         let after = if m[13].is_empty() { String::new() } else { format!(" {}", &m[13]) };
         let shown = |title: &str, value: &str| format!("      <span class=\"tracker-row__price__known\" title=\"{title}\">{before}{value}{after}</span>\n");
@@ -172,17 +173,16 @@ pub fn known_price_as_rust(v2: &str, c: &rusqlite::Connection, today: chrono::Na
             return format!("{open}{}  </td>", shown(&title, &m[10]));
         }
         let id: i64 = id.parse().unwrap();
-        let owner: i64 = c.query_row("SELECT user_id FROM account_transactions WHERE id=?1", [id], |r| r.get(0)).unwrap();
-        let loaded = row::Row::load(c, owner, id).unwrap().unwrap();
-        let labels = row::labels(c, owner).unwrap();
-        let known = row::known(c, &loaded, today, labels.as_ref()).unwrap();
-        if matches!(known, row::Source::Fills(_) | row::Source::Ours(_) | row::Source::Waiting) {
+        if clear_only.contains(&id) {
+            found.push(id);
             format!("{open}{}      <form class=\"tracker-row__price__clear\" action=\"{path}\" accept-charset=\"UTF-8\" method=\"post\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><input type=\"hidden\" name=\"authenticity_token\" value=\"{token}\" /><input type=\"hidden\" name=\"price\" value=\"\" /><button type=\"submit\" class=\"rbutton rbutton--small\">{}</button></form>\n  </td>",
                 shown(&i18n::t(locale, "tracker.price_source.stated_known", &[]), &m[9]), i18n::t(locale, "tracker.price_clear", &[]))
         } else {
             m[0].replace(&format!(" title=\"{title}\" {rest}"), &format!(" title=\"{}\" {rest}", i18n::t(locale, "tracker.price_source.stated", &[])))
         }
-    }).into_owned()
+    }).into_owned();
+    for id in clear_only { assert!(found.contains(id), "D-KNOWN-PRICE-READ-ONLY: row {id} is pinned clear-only but 2.x's page has no typed price on it"); }
+    out
 }
 
 pub fn normalize(body: &str) -> Vec<String> {

@@ -29,6 +29,10 @@ struct Prepared {
     jobs: Vec<(&'static str, String)>,
 }
 
+/// Marks a write's answer as a refusal: nothing was written, so nothing is committed and nothing woken.
+#[derive(Clone, Copy)]
+struct Refused;
+
 /// What a guarded change asks for: commit (then wake the engine and these jobs), or roll back and answer as it is (a
 /// refusal found inside the transaction: no guard, no commit, no wake).
 pub(crate) enum Step<T> { Commit(T, Vec<(&'static str, String)>), Abort(T) }
@@ -62,7 +66,8 @@ pub(crate) fn guarded<T>(c: &Connection, app: &App, owner: i64,
 fn write(c: &Connection, ctx: &Ctx, owner: i64,
     change: impl FnOnce(&Connection, i64, &str) -> Result<Prepared, WebError>,
 ) -> Result<Response, WebError> {
-    Ok(answer(ctx, guarded(c, &ctx.app, owner, |c, owner, now| change(c, owner, now).map(|p| Step::Commit(p.response, p.jobs)))?))
+    // A response marked `Refused` changed nothing: rolled back, no guard, no wake.
+    Ok(answer(ctx, guarded(c, &ctx.app, owner, |c, owner, now| change(c, owner, now).map(|p| if p.response.extensions().get::<Refused>().is_some() { Step::Abort(p.response) } else { Step::Commit(p.response, p.jobs) }))?))
 }
 
 fn answer(ctx: &Ctx, out: Guarded<Response>) -> Response {

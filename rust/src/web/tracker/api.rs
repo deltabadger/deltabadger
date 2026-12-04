@@ -256,6 +256,8 @@ fn price(c: &Connection, app: &App, user: i64, id: i64, value: &Value) -> Result
             Some(Refusal::PricePending) => return Ok(Step::Abort(failure(Domain::Conflict, "price_pending", "This row is priced when its day (UTC) is over; set a price after that."))),
             // D-KNOWN-PRICE-READ-ONLY.
             Some(Refusal::PriceKnown) => return Ok(Step::Abort(failure(Domain::Conflict, "price_known", "This row already has a price; only a missing price can be typed."))),
+            // A history the walk cannot read: which coin the row is (so whether a price is known) cannot be told.
+            Some(Refusal::Unresolved) => return Ok(Step::Abort(failure(Domain::Conflict, "price_unresolved", "This row's asset cannot be identified until the tracker can read the account's history; no price can be typed yet."))),
             None => {}
         }
         let stored = match &given {

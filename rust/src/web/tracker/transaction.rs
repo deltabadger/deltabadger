@@ -5,7 +5,8 @@ use axum::{extract::{Extension,State,Path},http::{header,HeaderMap,StatusCode},r
 use rusqlite::{Connection,OptionalExtension};
 use serde_json::Value;
 
-fn prepared(status:StatusCode)->Prepared {Prepared{response:(status,[(header::CONTENT_TYPE,"text/vnd.turbo-stream.html")],"").into_response(),jobs:vec![]}}
+/// A refused price (invalid, or not one that can be typed): an empty answer, nothing committed or woken.
+fn prepared(status:StatusCode)->Prepared {let mut response=(status,[(header::CONTENT_TYPE,"text/vnd.turbo-stream.html")],"").into_response();response.extensions_mut().insert(super::Refused);Prepared{response,jobs:vec![]}}
 #[allow(clippy::manual_ok_err)] // Input refusal is a value; SQL and stored-data errors never use this path.
 pub(super) fn plain(text:&str)->Option<Dec>{
     let text=crate::web::bot::mcp_input::strip(text);let (whole,part)=text.split_once('.').map_or((text,None),|(a,b)|(a,Some(b)));

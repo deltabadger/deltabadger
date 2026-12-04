@@ -136,6 +136,9 @@ fn stamp(c: &Connection, at: chrono::DateTime<chrono::Utc>) {
     }
 }
 
+/// D-KNOWN-PRICE-READ-ONLY: the pages whose row 9 carries a price typed over our close (2.x's fixture): shown read-only, clearable.
+const CLEAR_ONLY_ROW_9: [&str; 6] = ["populated_rows_all", "populated_rows_scope", "populated_window_all", "populated_window_day", "populated_window_scope", "populated_window_to"];
+
 #[tokio::test(flavor = "current_thread")]
 async fn populated_regions_match_v2() {
     let generated;
@@ -230,7 +233,7 @@ async fn populated_regions_match_v2() {
         }
         sprites += usize::from(answer.body.contains("<svg class=\"tracker-icons\"") && answer.body.contains("<use href=\"#exchange-"));
         let ours = grid::masked(&tabs::ours_with_inline_marks(&answer.body).unwrap_or_else(|e| panic!("{name}: {e}")), Some(&app), Some(&token));
-        let theirs = grid::masked(&tabs::tracker_page(&withheld_page(&name, &common::html::known_price_as_rust(&v2_body, &c, at.date_naive()))).unwrap_or_else(|e| panic!("{name}: {e}")), None, None);
+        let theirs = grid::masked(&tabs::tracker_page(&withheld_page(&name, &common::html::known_price_as_rust(&v2_body, if CLEAR_ONLY_ROW_9.contains(&name.as_str()) { &[9] } else { &[] }))).unwrap_or_else(|e| panic!("{name}: {e}")), None, None);
         let (ours, theirs) = if name == "populated_unpriced" { unpriced_card(&name, &ours, &theirs) } else { (ours, theirs) };
         if ours != theirs {
             std::fs::write(Path::new(&root).join(format!("{name}.rust.html")), &ours).unwrap();

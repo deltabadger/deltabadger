@@ -61,10 +61,13 @@ async fn cash_refuses_a_typed_price_and_clears_an_old_one() {
     let (_dir,c,owner,app,mut b)=install();
     let id=row(&c,owner,4,"USD","100","2024-04-01 00:00:00");
     c.execute("UPDATE account_transactions SET manual_values='{\"price\":\"2\"}' WHERE id=?1",[id]).unwrap();
+    let wake=std::sync::Arc::new(tokio::sync::Notify::new());app.attach_engine(wake.clone());
     assert_eq!(b.send(&app,"PATCH",&path(id,true),Some(&[("price","1")]),Csrf::Header,HEADERS).await.status,422);
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(10),wake.notified()).await.is_err(),"a refused price wakes nothing");
     assert_eq!(manual(&c,id),json!({"price":"2"}));
     assert_eq!(b.send(&app,"PATCH",&path(id,true),Some(&[("price","")]),Csrf::Header,HEADERS).await.status,200);
     assert_eq!(manual(&c,id),json!({}));
+    tokio::time::timeout(std::time::Duration::from_secs(1),wake.notified()).await.expect("a clear is a write: it wakes the engine");
 }
 
 #[tokio::test(flavor="current_thread")]
@@ -278,15 +281,18 @@ async fn round1_scheduler_resolves_non_tracker_jobs_and_reuses_consumer() {
 async fn round1_model_validation_checks_association_unique_id_and_proposed_link() {
     for defect in ["exchange","tx_id","owner","currency","direction","time","amount","missing"] {
         let (_dir,c,owner,app,mut b)=install();
-        let w=row(&c,owner,5,"USD","1","2024-04-01 00:00:00");
-        let d=row(&c,owner,4,"USD","1","2024-04-02 00:00:00");
+        // An unpriced coin: validation, not a known price (D-KNOWN-PRICE-READ-ONLY), refuses the write.
+        let w=row(&c,owner,5,"ZZQX","1","2024-04-01 00:00:00");
+        let d=row(&c,owner,4,"ZZQX","1","2024-04-02 00:00:00");
+        assert_eq!(b.send(&app,"PATCH",&path(w,true),Some(&[("price","12")]),Csrf::Header,HEADERS).await.status,200,"{defect}: writable before the defect");
+        c.execute("UPDATE account_transactions SET manual_values='{}' WHERE id=?1",[w]).unwrap();
         c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
         c.execute("UPDATE account_transactions SET linked_transaction_id=?1 WHERE id=?2",(d,w)).unwrap();
         match defect {
             "exchange"=>{c.execute("UPDATE account_transactions SET exchange_id=999 WHERE id=?1",[w]).unwrap();},
             "tx_id"=>{c.execute_batch("DROP INDEX index_account_transactions_on_user_exchange_tx_id; UPDATE account_transactions SET tx_id='duplicate'").unwrap();},
             "owner"=>{c.execute("UPDATE account_transactions SET user_id=999 WHERE id=?1",[d]).unwrap();},
-            "currency"=>{c.execute("UPDATE account_transactions SET base_currency='EUR' WHERE id=?1",[d]).unwrap();},
+            "currency"=>{c.execute("UPDATE account_transactions SET base_currency='ZZQY' WHERE id=?1",[d]).unwrap();},
             "direction"=>{c.execute("UPDATE account_transactions SET entry_type=5 WHERE id=?1",[d]).unwrap();},
             "time"=>{c.execute("UPDATE account_transactions SET transacted_at='2024-03-01 00:00:00' WHERE id=?1",[d]).unwrap();},
             "amount"=>{c.execute("UPDATE account_transactions SET base_amount=2 WHERE id=?1",[d]).unwrap();},
@@ -294,6 +300,11 @@ async fn round1_model_validation_checks_association_unique_id_and_proposed_link(
             _=>unreachable!(),
         }
         let before=linked(&c,w);
+        // Still no refusal of the price itself: the row is unpriced and its history reads (or the row is not the owner's).
+        let labels=deltabadger::web::tracker::row::labels(&c,owner).unwrap();
+        if let Some(r)=deltabadger::web::tracker::row::Row::load(&c,owner,w).unwrap() {
+            assert_eq!(deltabadger::web::tracker::row::typed_price_refusal(&c,&r,chrono::NaiveDate::from_ymd_opt(2026,9,10).unwrap(),labels.as_ref()).unwrap(),None,"{defect}");
+        }
         assert_eq!(b.send(&app,"PATCH",&path(w,true),Some(&[("price","12")]),Csrf::Header,HEADERS).await.status,422,"{defect}");
         assert_eq!(manual(&c,w),json!({}));assert_eq!(linked(&c,w),before);
     }

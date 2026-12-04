@@ -1417,8 +1417,8 @@ fn the_ingredients_manual_edits_are_undone_exactly() {
 
 /// D-KNOWN-PRICE-READ-ONLY: the manual's edits for the price a row already has, each (ours, 2.x's).
 const KNOWN_PRICE_MANUAL: [(&str, &str); 2] = [
-    ("`venue_valued`, `price_pending`, `price_known`, ", "`venue_valued`, `price_pending`, "),
-    (" never waits. Only a missing price can be typed: a row the tracker already prices (cash, a fee's trades, our daily close) refuses one with `price_known`, and a price typed there before stays until cleared |", " never waits |"),
+    ("`venue_valued`, `price_pending`, `price_known`, `price_unresolved`, ", "`venue_valued`, `price_pending`, "),
+    (" never waits. Only a missing price can be typed: a row the tracker already prices (cash, a fee's trades, the cash of the trade it belongs to, our daily close) refuses one with `price_known`, and a price typed there before stays until cleared. While the tracker cannot read the account's history, which coin a row is cannot be told and a price is refused with `price_unresolved` |", " never waits |"),
 ];
 fn without_known_price_manual(text: &str) -> Result<String, String> {
     let mut out = text.to_string();

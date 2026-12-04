@@ -159,6 +159,7 @@ async fn compare(cases: &[&str]) {
         flat("",&step["form"],&mut fields);
         let form: Vec<_> = fields.iter().map(|(k,v)|(k.as_str(),v.as_str())).collect();
         let headers: Vec<_> = step["headers"].as_object().unwrap().iter().map(|(k,v)|(k.as_str(),v.as_str().unwrap())).collect();
+        let whole = common::whole_database(&c);
         let answer = if let Some(body) = step["json"].as_str() {
             browser.send_body(&app,step["method"].as_str().unwrap(),step["path"].as_str().unwrap(),Some(body.into()),Csrf::Header,&headers).await
         } else { browser.send(&app,step["method"].as_str().unwrap(),step["path"].as_str().unwrap(),Some(&form),Csrf::Header,&headers).await };
@@ -173,7 +174,7 @@ async fn compare(cases: &[&str]) {
         if KNOWN_PRICE.contains(&name.as_str()) || name.starts_with("fx_locale_") {
             assert_eq!(expected["status"], 200, "{name}: 2.x stored the price");
             assert_eq!((answer.status, answer.body.as_str()), (422, ""), "{name}: D-KNOWN-PRICE-READ-ONLY");
-            same_rows(snapshot(&c), combined(expected,"before"), &format!("{name}: a refused price writes nothing"));
+            assert!(common::whole_database(&c) == whole, "{name}: a refused price writes nothing, in any table");
             assert!(wakes.is_empty(), "{name}: nothing woken: {wakes:?}");
             if name != "fx_review_precision" { continue; }
             // The same write on the row with no price of ours for its day (2.x's close for it taken away): stored, at full
@@ -198,7 +199,7 @@ async fn compare(cases: &[&str]) {
             for rendered in common::html::masked_values(&answer.body).tokens {
                 assert!(csrf::valid(&token,&rendered),"invalid rendered CSRF");
             }
-            assert_eq!(mask_csrf(&answer.body),mask_csrf(&common::html::known_price_as_rust(&common::html::flash_toasts_as_rust(expected["body"].as_str().unwrap()), &c, app.now().date_naive())),"{name}: body bytes");
+            assert_eq!(mask_csrf(&answer.body),mask_csrf(&common::html::known_price_as_rust(&common::html::flash_toasts_as_rust(expected["body"].as_str().unwrap()), &[])),"{name}: body bytes");
         } }
         else {
             // Existing web-foundation exception contract: public error file and below-controller
