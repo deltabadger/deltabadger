@@ -265,6 +265,17 @@ $stack-open: 0.2s ease-out
         @media (min-width: 768px)
             padding-top: 4.5rem
             padding-bottom: 4.5rem
+    // Its controls inside it: the bar of filters and actions on top, then what they act on. A widget held
+    // here gives up its own surface, and a table reaches the edges so its cells keep their gutter.
+    &--controls
+        gap: 1rem
+        .widget
+            padding: 0
+            background: none
+            box-shadow: none
+            border-radius: 0
+        .widget--table
+            margin: 0 calc(-1 * var(--ui-padding)) calc(-1 * var(--ui-padding))
     &--table
         padding: 0
         overflow: scroll

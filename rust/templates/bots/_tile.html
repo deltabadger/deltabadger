@@ -11,6 +11,9 @@
 {% endfor %}
     </template>
 {% endif %}
+  <div class="bot-tile__stack ticker-group {{ tile.stack_class }}">{% for pill in tile.pills %}<span class="{{ pill.class }} ticker--small" style="background: {{ pill.color }}">{{ pill.symbol }}</span>{% endfor %}</div>
+  <div class="bot-tile__name">{{ tile.name }}</div>
+  <div class="bot-tile__venue" title="{{ tile.venue }}">{{ tile.exchange_svg|safe }}<span>{{ tile.venue }}</span></div>
   <a draggable="false" href="{{ tile.href }}">
     <div class="bot-tile__header">
       <div class="bot-tile__hgroup">

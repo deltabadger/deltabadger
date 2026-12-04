@@ -43,6 +43,13 @@ struct Partial<'a> {
     messages: &'a [Message],
 }
 
+/// A toast with the way out beside its sentence (3.0): one button that opens `href` in the modal, as the sync warnings'
+/// key fixes do. Rendered straight into a response's stream; it never waits in the session.
+pub fn with_action(style: &str, text: &str, label: &str, href: &str) -> String {
+    use super::i18n::escape;
+    format!("<div class=\"flash__message salert salert--{style}\" role=\"alert\">\n    {}\n    <span class=\"salert__action\"><a class=\"rbutton rbutton--small rbutton--primary\" data-turbo-frame=\"modal\" href=\"{}\">{}</a></span>\n</div>", escape(text), escape(href), escape(label))
+}
+
 /// The markup of `render 'layouts/flash'`.
 pub fn render(messages: &[Message]) -> Result<String, askama::Error> {
     Partial { messages }.render()

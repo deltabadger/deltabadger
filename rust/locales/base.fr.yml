@@ -170,6 +170,7 @@ fr:
             updated: 'Votre fuseau horaire a été mis à jour.'
             current_time_is: 'Ce fuseau horaire sera utilisé dans les logs du bot. Selon lui, l''heure actuelle est'
             currency_updated: "Votre devise d'affichage a été mise à jour."
+            currency_needs_market_data: "Connectez un fournisseur de données de marché pour obtenir les taux de change."
             currency_is_used_for: "Les gains et les totaux du portefeuille sont affichés dans cette devise. Les bots continuent de trader dans leur propre actif de cotation."
         two_fa:
             disabled: "L'authentification à deux facteurs a été désactivée."

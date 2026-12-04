@@ -160,7 +160,7 @@ async fn compare(cases: &[&str]) {
         if ["fx_review_zero","fx_review_negative","fx_string_garbage","fx_string_empty"].contains(&name.as_str()) {
             // Rulings: invalid or prefix-garbage FX is refused with no effects; 2.x falls back or parses a prefix.
             assert_eq!(expected["status"],200);
-            assert_eq!(answer.status,422);assert!(answer.body.contains("Currency conversion unavailable"));
+            assert_eq!(answer.status,422);assert!(answer.body.contains("<turbo-stream action=\"refresh\">"));
             same_rows(snapshot(&c),combined(expected,"before"),&format!("{name}: refused unchanged"));
             continue;
         }
@@ -177,7 +177,7 @@ async fn compare(cases: &[&str]) {
             for rendered in common::html::masked_values(&answer.body).tokens {
                 assert!(csrf::valid(&token,&rendered),"invalid rendered CSRF");
             }
-            assert_eq!(mask_csrf(&answer.body),mask_csrf(&common::html::flash_toasts_as_rust(expected["body"].as_str().unwrap())),"{name}: body bytes");
+            assert_eq!(mask_csrf(&common::html::row_unit_as_v2(&answer.body)),mask_csrf(&common::html::flash_toasts_as_rust(expected["body"].as_str().unwrap())),"{name}: body bytes");
         } }
         else {
             // Existing web-foundation exception contract: public error file and below-controller

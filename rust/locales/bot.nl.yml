@@ -1,5 +1,11 @@
 nl:
     bot:
+        grid_mode: "Rasterweergave"
+        table:
+            assets: "Activa"
+            bot: "Bot"
+            invested: "Geïnvesteerd"
+            value: "Waarde"
         add_api_keys: "API-sleutels toevoegen voor %{exchange}"
         hyperliquid_trading_unavailable: "Orders plaatsen op Hyperliquid is nog niet beschikbaar in Windows. Saldi en transactiegeschiedenis blijven werken."
         bot_name: 'Bot naam'

@@ -74,8 +74,9 @@ fn pane(locale: &str, card: &str, classes: &[&'static str]) -> Result<String, St
 }
 
 /// The record with the Holdings pane first and on: its switch gains the option, Positions goes off.
+/// The record is one widget, its bar inside it (3.0, Rust only).
 fn record_with(record: &str, locale: &str, pane: &str) -> Result<String, String> {
-    let mut out = record.to_string();
+    let mut out = record.replacen("<div class=\"tracker-record\"", "<div class=\"widget widget--controls tracker-record\"", 1);
     let pos_on = "<button type=\"button\" class=\"segmented__option is-on\" role=\"radio\" aria-checked=\"true\" tabindex=\"0\" data-value=\"pos\"";
     let at = find(&out, pos_on, 0)?;
     let line = out[..at].rfind('\n').ok_or("3.0 transform: switch line")? + 1;

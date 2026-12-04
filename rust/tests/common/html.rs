@@ -154,8 +154,39 @@ pub fn flash_toasts_as_rust(v2: &str) -> String {
     loader.replace_all(&close.replace_all(&v2, "\n$1"), "\n$1").into_owned()
 }
 
+/// D-ROW-FORM-UNIT: a tracker row's forms carry the unit their figures are shown in (3.0); 2.x's have no such field.
+#[allow(dead_code)]
+pub fn row_unit_as_v2(body: &str) -> String {
+    regex::Regex::new(r#"<input type="hidden" name="currency" value="[A-Z]{3}" />"#).unwrap().replace_all(body, "").into_owned()
+}
+
+/// D-BOTS-TABLE (3.0): the dashboard lists the bots as a table by default (each tile laid out as a row, with its tickers,
+/// name and exchange as cells of their own and a head above), and the dot menu always offers "Grid mode", even with
+/// nothing to merge or split. Taken out of this build's page; 2.x has none of it.
+#[allow(dead_code)]
+pub fn bots_table_as_v2(body: &str) -> String {
+    if !body.contains("bots-table__head") { return body.to_string(); }
+    let head = regex::Regex::new(r#"(?s)\s*<div class="bots-table__head" aria-hidden="true">.*?</div>"#).unwrap();
+    let cells = regex::Regex::new(r#"(?s)\s*<div class="bot-tile__stack [^"]*">.*?</div>\s*<div class="bot-tile__name">.*?</div>\s*<div class="bot-tile__venue"[^>]*>.*?</div>"#).unwrap();
+    let switch = regex::Regex::new(r#"(?s)\s*<label class="dropdown__item dropdown__item--switch" data-dropdown-keep-open>\s*<span>[^<]*</span>\s*<div class="toggle toggle--small">\s*<input type="checkbox" data-controller="bots-view".*?/>\s*<div class="toggle__style"></div>\s*</div>\s*</label>"#).unwrap();
+    // A menu left with nothing in it (no merge, no split) is one 2.x does not draw.
+    let empty = regex::Regex::new(r#"(?s)\s*<div data-controller="dropdown" data-action="click->dropdown#toggle"[^>]*>\s*<svg.*?</svg>\s*<div class="dropdown">\s*</div>\s*</div>"#).unwrap();
+    let body = head.replace_all(body, "");
+    let body = cells.replace_all(&body, "");
+    let body = switch.replace_all(&body, "");
+    let body = empty.replace_all(&body, "");
+    body.replace(r#"<div class="itiles itiles--table""#, r#"<div class="itiles""#)
+}
+
+/// D-BOTS-TABLE's two figures in a bot's P/L fragment (Invested and Value, the table's; the tiles hide them).
+#[allow(dead_code)]
+pub fn bot_sums_as_v2(body: &str) -> String {
+    let body = regex::Regex::new(r#"<span class="pnl-(?:invested|value)">.*?</span>\n?"#).unwrap().replace_all(body, "");
+    regex::Regex::new(r#"(?s)<svg class="pnl-spark [^"]*".*?</svg>\n?"#).unwrap().replace_all(&body, "").into_owned()
+}
+
 pub fn normalize(body: &str) -> Vec<String> {
-    let body = lazy_orders_feed_as_v2(&sync_status_as_v2(body));
+    let body = lazy_orders_feed_as_v2(&sync_status_as_v2(&row_unit_as_v2(&bot_sums_as_v2(&bots_table_as_v2(body)))));
     let body = login_icon_as_v2(&body);
     let body = add_assets_as_v2(&body);
     let mut lines = Vec::new();

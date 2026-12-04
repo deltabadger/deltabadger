@@ -150,7 +150,7 @@ fn render_tiles(tiles: &[Tile]) -> String {
 /// or not produced by a current key withhold what they decide (money in, value, unrealised, total); with no display rate
 /// every amount is withheld, since none can be written in it.
 /// `stopped`: a venue's history import stopped, so what the history decides is withheld, never waited for.
-fn tiles(ctx: &Ctx, p: &Portfolio, den: Option<&Denomination>, withheld: Option<&str>, stopped: bool) -> Result<String, WebError> {
+fn tiles(ctx: &Ctx, p: &Portfolio, den: &Denomination, withheld: Option<&str>, stopped: bool) -> Result<String, WebError> {
     if ctx.user().ok_or_else(invalid)?.hide_balances { return Ok(String::new()); }
     let label = |key: &str| i18n::text(ctx.locale, key, &[]);
     let (value_label, invested_label) = (label("bot.details.stats.portfolio_value"), label("bot.details.stats.total_invested"));
@@ -160,13 +160,13 @@ fn tiles(ctx: &Ctx, p: &Portfolio, den: Option<&Denomination>, withheld: Option<
     let tiles = match &p.warm {
         Some(warm) => {
             let f = &warm.figures;
-            // A withheld cell states its reason; a stated one needs the display currency (withheld when there is none).
+            // A withheld cell states its reason.
             let cell = |blank: Option<&str>, amount: &dyn Fn(&Denomination) -> Result<String, WebError>| -> Result<Option<String>, WebError> {
-                match (blank, den) { (Some(r), _) => Ok(Some(no_value(r))), (None, Some(den)) => amount(den).map(Some), (None, None) => Ok(Some(no_value("Currency conversion unavailable"))) }
+                match blank { Some(r) => Ok(Some(no_value(r))), None => amount(den).map(Some) }
             };
-            let toned = |blank: Option<&str>, d: &Dec| if blank.is_some() || den.is_none() { "" } else { tone(d) };
+            let toned = |blank: Option<&str>, d: &Dec| if blank.is_some() { "" } else { tone(d) };
             let received = Some(&warm.received).filter(|r| r.is_positive());
-            let hint = match (received, den, reason) { (Some(r), Some(den), None) => Some(i18n::text(ctx.locale, "tracker.tiles.received_hint", &[("received", Arg::Text(&plain(r, den)?))])), _ => None };
+            let hint = match (received, reason) { (Some(r), None) => Some(i18n::text(ctx.locale, "tracker.tiles.received_hint", &[("received", Arg::Text(&plain(r, den)?))])), _ => None };
             vec![
                 tile(invested_label, hint, cell(reason, &|den| money(&f.invested, den))?, ""),
                 tile(value_label, None, cell(reason, &|den| money(&f.value, den))?, ""),
@@ -179,7 +179,7 @@ fn tiles(ctx: &Ctx, p: &Portfolio, den: Option<&Denomination>, withheld: Option<
         _ => {
             // The value is known from the balances alone; everything the history decides waits for it (or, with an
             // import stopped, is withheld).
-            let value = match (reason, &p.cold.value, den) { (Some(r), _, _) => no_value(r), (None, Some(v), Some(den)) => money(v, den)?, _ => no_value("Currency conversion unavailable") };
+            let value = match (reason, &p.cold.value) { (Some(r), _) => no_value(r), (None, Some(v)) => money(v, den)?, (None, None) => crate::web::figure::NO_VALUE.to_string() };
             let wait = stopped.then(|| no_value(&label("tracker.import_stopped_tile")));
             vec![
                 tile(invested_label, None, wait.clone(), ""), tile(value_label, None, Some(value), ""), tile(label("tracker.fees_paid"), None, wait.clone(), "data-grid__item__value--quiet"),
@@ -309,19 +309,19 @@ pub(super) fn never_synced(ctx: &Ctx, hidden: bool) -> String {
 }
 
 /// The record's Holdings pane: the card and, over its rows, the class filter.
-fn holdings(c: &Connection, ctx: &Ctx, p: &Portfolio, den: Option<&Denomination>, withheld: Option<&str>) -> Result<String, WebError> {
+fn holdings(c: &Connection, ctx: &Ctx, p: &Portfolio, den: &Denomination, withheld: Option<&str>) -> Result<String, WebError> {
     let (card, classes) = holdings_card(c, ctx, p, den, withheld)?;
     pane(ctx, &card, &classes)
 }
 
-fn holdings_card(c: &Connection, ctx: &Ctx, p: &Portfolio, den: Option<&Denomination>, withheld: Option<&str>) -> Result<(String, Vec<&'static str>), WebError> {
+fn holdings_card(c: &Connection, ctx: &Ctx, p: &Portfolio, den: &Denomination, withheld: Option<&str>) -> Result<(String, Vec<&'static str>), WebError> {
     let hidden = ctx.user().ok_or_else(invalid)?.hide_balances;
     if p.never_synced { return Ok((never_synced(ctx, hidden), vec![])); }
     // Unpriced holdings are shown, each with no number (PLAN-venue-prices S1); any other reason withholds the card.
     let reason = withheld.filter(|r| *r != page::UNPRICED);
-    let (Some(den), None) = (den, reason) else {
-        return Ok((format!("<div class=\"widget tracker-holdings\"><p class=\"tracker-holdings__empty\">{}</p></div>\n\n", escape(reason.unwrap_or("Currency conversion unavailable"))), vec![]));
-    };
+    if let Some(reason) = reason {
+        return Ok((format!("<div class=\"widget tracker-holdings\"><p class=\"tracker-holdings__empty\">{}</p></div>\n\n", escape(reason)), vec![]));
+    }
     let empty = |all_cash: bool| if all_cash { Some(ctx.t("tracker.portfolio.only_cash")) } else if p.has_keys { Some(ctx.t("tracker.portfolio.no_balances")) } else { None };
     match &p.warm {
         Some(warm) => {
@@ -482,28 +482,27 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
     let settings: serde_json::Value = match raw.as_deref() { Some(text) => serde_json::from_str(text).map_err(|_| invalid())?, None => serde_json::Value::Null };
     let show_cash = crate::web::bots::show_cash(raw.as_deref());
     let p = match portfolio(c, ctx, owner, scope, show_cash)? { Ok(p) => p, Err(message) => return Ok(Built::Refused(message)) };
-    let den = fx.denomination(c, owner, ctx.app.now().timestamp())?;
+    // No rate for the display currency: the page is drawn in the figures' own dollars, every region alike.
+    let den = fx.shown(c, owner, ctx.app.now().timestamp())?;
     // A warm holding valued without a market price withholds what the balances' value decides, as an unpriced balance does.
     let warm_unpriced = p.warm.as_ref().is_some_and(|w| !w.figures.all_priced());
-    let withheld = if den.is_none() { Some("Currency conversion unavailable") } else { p.cold.reason.or(if warm_unpriced { Some(page::UNPRICED) } else { None }) };
+    let withheld = p.cold.reason.or(if warm_unpriced { Some(page::UNPRICED) } else { None });
     // An account whose first balance sync has not completed keeps its money withheld, a warm ledger or not: the card
     // says it was never synced, and no tile states a value the balances cannot vouch for.
     let mut sync = super::holdings::synced_label(ctx, p.cold.synced, p.cold.stale);
-    // `Denomination.for` falls back to dollars when no rate is had: the chart and the positions are drawn in them.
-    let usd = Denomination { currency: "USD".into(), rate: Dec::one() };
-    let shown = den.as_ref().unwrap_or(&usd);
+    let shown = &den;
     // The history-gap line: read against the entry this page read; any doubt is no line and the page as it was.
     let gaps = crate::tracker::gaps::read(c, owner, scope, p.published.as_ref(), None).unwrap_or_else(|e| {
         crate::engine::log(&format!("[tracker] history gap for user {owner} not read: {}", crate::tracker::jobs::message(e))); vec![]
     });
     let stopped = if p.warm.is_none() { stopped_notice(c, ctx, owner)? } else { String::new() };
     // While the ledger is updating, the tiles and positions this view last showed warm, marked (plan beta.15 item 2). Not
-    // while the balances withhold the money (unpriced, stale, unsynced, no rate): the page states that, as before.
-    let view = shown::View::of(c, ctx, owner, scope, show_cash, den.as_ref())?;
+    // while the balances withhold the money (unpriced, stale, unsynced): the page states that, as before.
+    let view = shown::View::of(c, ctx, owner, scope, show_cash, &den)?;
     let reshown = if p.warm.is_none() && p.updating && stopped.is_empty() && withheld.is_none() { shown::get(&view, ctx.app.now()) } else { None };
     if reshown.is_some() { sync.push_str(&super::holdings::updating_label(ctx)); }
     let (filters, bar_end) = filters(c, ctx, owner, scope, show_cash, sync)?;
-    let holdings_pane = holdings(c, ctx, &p, den.as_ref(), withheld)?;
+    let holdings_pane = holdings(c, ctx, &p, &den, withheld)?;
     // Holdings arrived since the sync with no price: no balance row names their venue yet.
     let balance_symbols: std::collections::HashSet<&str> = p.cold.holdings.iter().map(|h| h.symbol.as_str()).collect();
     let arrived: Vec<String> = p.warm.iter().flat_map(|w| w.figures.holdings.iter()).filter(|h| !h.priced && !balance_symbols.contains(h.symbol.as_str()) && !p.cold.unpriced.contains(&h.symbol)).map(|h| h.symbol.clone()).collect();
@@ -513,8 +512,8 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
         return Ok(Built::Regions(Regions { pending: pending_report(c, ctx, owner, &settings)?, notice: duplicate, filters, bar_end, tiles: String::new(),
                                            holdings: String::new(), chart: String::new(), record: String::new(), warnings: crate::web::settings::keys::warnings(c, ctx, owner)? }));
     }
-    let (tiles, positions) = match reshown { Some(s) => (s.tiles, Some(s.positions)), None => (tiles(ctx, &p, den.as_ref(), withheld, !stopped.is_empty())?, None) };
-    let (record, positions) = super::record::record(c, ctx, owner, scope, p.warm.as_ref().zip(p.ledger.as_deref()), den.as_ref(), shown, &gaps, &holdings_pane, !stopped.is_empty(), positions)?;
+    let (tiles, positions) = match reshown { Some(s) => (s.tiles, Some(s.positions)), None => (tiles(ctx, &p, &den, withheld, !stopped.is_empty())?, None) };
+    let (record, positions) = super::record::record(c, ctx, owner, scope, p.warm.as_ref().zip(p.ledger.as_deref()), shown, &gaps, &holdings_pane, !stopped.is_empty(), positions)?;
     // Re-shown no longer than the publication it was drawn from would have been read.
     let expires = p.published.as_ref().and_then(|f| f.to_json()["expires"].as_str()?.parse().ok());
     if let (true, Some(expires)) = (p.warm.is_some(), expires) { shown::put(view, tiles.clone(), positions, expires); }
@@ -549,18 +548,20 @@ mod shown {
     /// One rendering of the page: every input the tiles and the positions pane are drawn from but the walk and the
     /// balances. `db`: the install (one process may serve several, as tests do).
     #[derive(Clone, PartialEq, Eq, Hash)]
-    pub(super) struct View { db: String, owner: i64, scope: String, show_cash: bool, hidden: bool, locale: String, zone: String, currency: Option<String>, producers: String }
+    pub(super) struct View { db: String, owner: i64, scope: String, show_cash: bool, hidden: bool, locale: String, zone: String, requested: String, currency: String, producers: String }
     pub(super) struct Shown { pub tiles: String, pub positions: String }
     struct Entry { shown: Shown, at: Instant, expires: DateTime<Utc> }
     static SHOWN: Mutex<Option<HashMap<View, Entry>>> = Mutex::new(None);
 
     impl View {
         /// With the producer stamps of the keys that make the walk: another key's figures are never re-shown.
-        pub(super) fn of(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, show_cash: bool, den: Option<&Denomination>) -> Result<View, WebError> {
+        pub(super) fn of(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, show_cash: bool, den: &Denomination) -> Result<View, WebError> {
             let user = ctx.user().ok_or_else(super::invalid)?;
             let producers = crate::sync::cache::capture_read(c, owner, &Scope::All).map_err(|_| super::invalid())?.producer_stamps().to_string();
             Ok(View { db: install(c), owner, scope: format!("{scope:?}"), show_cash, hidden: user.hide_balances, locale: format!("{:?}", ctx.locale),
-                      zone: user.time_zone.clone(), currency: den.map(|d| d.currency.clone()), producers })
+                      zone: user.time_zone.clone(),
+                      // The currency asked for and the one drawn: two currencies falling back to dollars never share an entry.
+                      requested: crate::figures::totals::normalized_currency(&user.display_currency), currency: den.currency.clone(), producers })
         }
     }
     fn with<T>(f: impl FnOnce(&mut HashMap<View, Entry>) -> T) -> T {
