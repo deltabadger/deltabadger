@@ -31,12 +31,62 @@ fn an_import_shows_while_it_runs_is_asked_for_or_waits_for_its_walk() {
 
 #[test]
 fn the_messages_are_the_toast_its_success_or_its_plain_end() {
-    use deltabadger::web::sync_status::message;
-    let shown = message("en", &["Alpaca".into(), "Binance 2".into()], false);
+    use deltabadger::web::sync_status::{message, Toast};
+    let shown = message("en", &Toast::Import(vec!["Alpaca".into(), "Binance 2".into()]), false);
     assert!(shown.starts_with(r#"<turbo-stream action="append" target="flash"><template><div id="sync-progress" class="flash__message salert salert--syncing" data-done="#), "{shown}");
     assert!(shown.contains("Alpaca, Binance 2"), "{shown}");
-    assert_eq!(message("en", &[], true), r#"<turbo-stream action="remove" target="sync-progress" data-done></turbo-stream>"#);
-    assert_eq!(message("en", &[], false), r#"<turbo-stream action="remove" target="sync-progress"></turbo-stream>"#);
+    assert_eq!(message("en", &Toast::Idle, true), r#"<turbo-stream action="remove" target="sync-progress" data-done></turbo-stream>"#);
+    assert_eq!(message("en", &Toast::Idle, false), r#"<turbo-stream action="remove" target="sync-progress"></turbo-stream>"#);
+}
+
+/// Plan chart-wait §4: with no import under way, the tracker's walk or history sweep shows the same toast, "Updating your
+/// portfolio…" (no success text); an import wins over it.
+#[test]
+fn the_tracker_updating_is_the_same_toast_and_an_import_wins() {
+    use deltabadger::web::sync_status::{message, read, Toast};
+    let (_dir, o, s) = common::install_alpaca();
+    let (c, owner, key) = (&o.primary, s.user_id, s.api_key_id.to_string());
+    let me = owner.to_string();
+    let toast = |busy: &dyn Fn(&str, &str) -> bool| read(c, owner, busy).unwrap().1;
+    assert_eq!(toast(&|_, _| false), Toast::Idle);
+    for job in ["tracker_ledger", "portfolio_backfill"] {
+        assert_eq!(toast(&|j, scope| j == job && scope == me), Toast::Updating, "{job}");
+    }
+    let shown = message("en", &Toast::Updating, false);
+    assert_eq!(shown, "<turbo-stream action=\"append\" target=\"flash\"><template><div id=\"sync-progress\" class=\"flash__message salert salert--syncing\">\n    Updating your portfolio…\n  </div></template></turbo-stream>");
+    let both = |j: &str, scope: &str| (j == "ledger_sync" && scope == key) || (j == "portfolio_backfill" && scope == me);
+    assert!(matches!(toast(&both), Toast::Import(labels) if labels.len() == 1), "an import wins");
+}
+
+/// The moves between states: an import that ends with its walk's publication sends its success, and records Idle even
+/// when the tracker is still updating (the next change shows that), so the success is never replaced; an import that
+/// ends otherwise turns into the updating toast; the updating toast ends with a plain remove.
+#[test]
+fn the_states_move_without_replacing_a_success() {
+    use deltabadger::web::sync_status::{message, transition, Toast};
+    let import = Toast::Import(vec!["Alpaca".into()]);
+    let success = r#"<turbo-stream action="remove" target="sync-progress" data-done></turbo-stream>"#.to_string();
+    let plain = r#"<turbo-stream action="remove" target="sync-progress"></turbo-stream>"#.to_string();
+    assert_eq!(transition("en", &import, Toast::Updating, true, false), (Toast::Idle, success.clone()), "a backfill queued behind a successful import");
+    assert_eq!(transition("en", &import, Toast::Idle, true, false), (Toast::Idle, success));
+    assert_eq!(transition("en", &import, Toast::Updating, false, false), (Toast::Updating, message("en", &Toast::Updating, false)), "no publication: replaced");
+    assert_eq!(transition("en", &import, Toast::Updating, true, true), (Toast::Updating, message("en", &Toast::Updating, false)), "an import stopped");
+    assert_eq!(transition("en", &Toast::Updating, Toast::Idle, true, false), (Toast::Idle, plain.clone()), "the updating toast never says imported");
+    assert_eq!(transition("en", &Toast::Idle, Toast::Updating, false, false), (Toast::Updating, message("en", &Toast::Updating, false)));
+    assert_eq!(transition("en", &Toast::Updating, import.clone(), false, false), (import.clone(), message("en", &import, false)));
+}
+
+/// flash_stack_controller.js: a success held for its refresh releases `#sync-progress` first, so the updating toast that
+/// follows (appended under that id) is a new toast, never the held success; each held success has its own end, so a
+/// second never drops the first (Codex r4, r5).
+#[test]
+fn a_held_success_releases_its_id_and_keeps_its_own_end() {
+    let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/javascript/controllers/flash_stack_controller.js")).unwrap();
+    let held = js.find("pending.add(wait)").expect("each held success is added to the set");
+    let released = js[..held].rfind("t.removeAttribute(\"id\")").expect("its id released");
+    assert!(js[released..held].contains("const wait = () =>"), "released before it waits");
+    assert!(js.contains("const pending = new Set()") && !js.contains("pending = ()") && !js.contains("pending = null"), "no single shared end");
+    assert!(js.contains("pending.delete(wait)") && js.contains("ends.forEach((end) => end())"), "every held success ends");
 }
 
 #[test]

@@ -249,8 +249,8 @@ struct Shared { pending: Mutex<Queue>, notify: Notify, engine:std::sync::OnceLoc
 
 /// Told the name and scope of a watched job (`WATCHED`) whose wake was queued, or whose slot started, ended or was woken.
 type Watch = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
-/// The jobs a page's import toast follows (web::sync_status): a ledger import and the tracker walk after it.
-const WATCHED: [&str; 2] = ["ledger_sync", "tracker_ledger"];
+/// The jobs a page's toast follows (web::sync_status): a ledger import, the tracker walk after it, and the history sweep.
+const WATCHED: [&str; 3] = ["ledger_sync", "tracker_ledger", "portfolio_backfill"];
 
 /// What the runner was doing when a tracker sync arrived: 2.x's sync jobs were `limits_concurrency to: 1, on_conflict:
 /// :discard`, a press while one ran started nothing. Memory only, as the wakes are.

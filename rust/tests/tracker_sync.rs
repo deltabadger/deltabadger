@@ -46,7 +46,7 @@ async fn sync_renders_the_real_progress_fragment() {
     let busy = |job: &str, scope: &str| pending.iter().any(|(j, sc)| j == job && sc.as_deref() == Some(scope));
     let accounts = deltabadger::sync::cache::importing(&c, s.user_id, &busy).unwrap();
     assert_eq!(accounts.len(), 1);
-    let toast = deltabadger::web::sync_status::message("en", &["Alpaca".into()], false);
+    let toast = deltabadger::web::sync_status::message("en", &deltabadger::web::sync_status::Toast::Import(vec!["Alpaca".into()]), false);
     assert!(toast.contains("id=\"sync-progress\"") && toast.contains("Alpaca") && !toast.contains("test-key"));
 }
 

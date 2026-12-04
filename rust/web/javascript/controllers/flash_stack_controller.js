@@ -19,17 +19,19 @@ let seq = 0
 // Only a page visit begun after that refresh, and rendered, shows its numbers: a load of one already under way (Turbo then
 // skips the refresh) or of a frame (an account switch: no page render) asks again.
 // `shown`: when a refresh rendered with nothing waiting on it yet (the toast's end, on its own stream, came after it).
-let refreshing = 0, visited = "", pending = null, shown = 0
+// `pending`: each success waiting, its own end (a second success never overwrites the first's).
+let refreshing = 0, visited = "", shown = 0
+const pending = new Set()
 addEventListener("turbo:visit", () => { if (refreshing) visited = "started" })
 addEventListener("turbo:before-render", () => { if (visited === "started") visited = "rendered" })
 addEventListener("turbo:load", () => {
-  if (!pending) { if (refreshing && visited === "rendered") shown = Date.now(); return }
+  if (!pending.size) { if (refreshing && visited === "rendered") shown = Date.now(); return }
   // After Turbo has finished the visit that loaded (it forgets its current visit after this event).
-  if (visited !== "rendered") return setTimeout(() => { if (pending && visited !== "started") window.Turbo?.visit(location.href, { action: "replace" }) })
+  if (visited !== "rendered") return setTimeout(() => { if (pending.size && visited !== "started") window.Turbo?.visit(location.href, { action: "replace" }) })
   refreshing = 0
-  const p = pending
-  pending = null
-  p()
+  const ends = [...pending]
+  pending.clear()
+  ends.forEach((end) => end())
 })
 const GLYPH = '<svg class="toast__glyph" viewBox="0 0 24 24" aria-hidden="true"><circle class="toast__track" cx="12" cy="12" r="9"/>' +
   '<circle class="toast__ring" cx="12" cy="12" r="9"/><circle class="toast__dot" cx="12" cy="12" r="4.5"/></svg>'
@@ -88,9 +90,12 @@ export default class extends Controller {
     }
     e.detail.render = () => {
       if (!(Date.now() - refreshing < 15000) || !stream.hasAttribute("data-done") || shown >= refreshing) return end()
+      // Its id is released now: a later toast under the same id (the tracker updating) is a new one, never this success.
+      t.removeAttribute("id")
       // A refresh that never renders cannot vouch for the numbers: the toast goes, without its success message.
-      const timer = setTimeout(() => { if (pending === wait) { pending = null; end(false) } }, 15000)
-      const wait = pending = () => { clearTimeout(timer); end() }
+      const timer = setTimeout(() => { if (pending.delete(wait)) end(false) }, 15000)
+      const wait = () => { clearTimeout(timer); end() }
+      pending.add(wait)
       // The refresh was skipped (a visit already under way when it came) and nothing is loading now: ask for the page.
       if (visited !== "started") window.Turbo?.visit(location.href, { action: "replace" })
     }

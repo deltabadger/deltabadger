@@ -574,6 +574,7 @@ ru:
         sync_started: 'Синхронизация транзакций с ваших бирж...'
         importing_from: 'Импорт данных из %{exchange}…'
         imported_from: 'Данные из %{exchange} импортированы.'
+        updating_portfolio: 'Обновляем твой портфель…'
         get_report: 'Налоговый отчёт'
         filter: 'Фильтр'
         no_results: 'Транзакции не найдены для выбранных фильтров.'

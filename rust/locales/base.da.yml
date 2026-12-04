@@ -573,6 +573,7 @@ da:
         sync_started: 'Synkroniserer transaktioner fra dine børser...'
         importing_from: 'Importerer data fra %{exchange}…'
         imported_from: 'Data importeret fra %{exchange}.'
+        updating_portfolio: 'Opdaterer din portefølje…'
         get_report: 'Skatterapport'
         filter: 'Filtrér'
         bot: 'Bot'
