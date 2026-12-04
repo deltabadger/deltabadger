@@ -17,6 +17,11 @@ cs:
                 all_held_on: "Přidali jste všechny indexy dostupné na %{exchange}."
                 none: "Žádný index není k dispozici."
                 none_on: "Na %{exchange} není k dispozici žádný index."
+            join:
+                no_index: "Do tohoto výběru nelze přidat žádný index. Odeberte z něj něco, abyste viděli víc."
+                no_index_on: "Do tohoto výběru nelze přidat žádný index z %{exchange}. Odeberte z něj něco, abyste viděli víc."
+                no_asset: "Do tohoto výběru nelze přidat žádné aktivum. Odeberte z něj něco, abyste viděli víc."
+                no_asset_on: "Do tohoto výběru nelze přidat žádné aktivum z %{exchange}. Odeberte z něj něco, abyste viděli víc."
             stocks_ask_admin: "Požádej svého administrátora o aktivaci obchodování s akciemi."
             stocks_activate_cta: "Aktivovat obchodování s akciemi v nastavení"
             add_more_assets: "Přidat další aktiva"

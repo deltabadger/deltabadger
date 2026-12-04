@@ -196,18 +196,31 @@ pub(crate) fn row_offered(c: &Connection, id: i64, f: &Followable) -> Result<boo
 /// indices naming no venue always, a category when it names the venue's type; nothing on a venue `refusal` refuses.
 /// PLAN index-as-ingredient slice 6: the indexes the selection holds are left out (D-INDEX-JOINS-BASKET: each is held once).
 /// D-INDEX-SYNC-FIRST: only the rows the provider configured now ranked (none before its catalogue is `ready`).
+/// With anything held, only an index Next would take beside it (grouped::Room).
 fn offered(c: &Connection, app: &App, config: Option<&Value>) -> Result<Vec<IndexTile>, WebError> { Ok(offer(c, app, "en", config)?.0) }
 
-/// `offered`, and whether the venue offers any index before the held ones are left out (the empty list's line).
-fn offer(c: &Connection, app: &App, locale: &str, config: Option<&Value>) -> Result<(Vec<IndexTile>, bool), WebError> {
+/// Why `offer` lists nothing: the venue offers no index, every one is held, or none can join the selection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Empty { None, AllHeld, NoneJoins }
+
+/// `offered`, and why it would be empty (the empty list's line).
+fn offer(c: &Connection, app: &App, locale: &str, config: Option<&Value>) -> Result<(Vec<IndexTile>, Empty), WebError> {
     let held = super::grouped::held_external_ids(c, app, config)?;
     let mut all = listable(c, locale, tiles(c, app, None)?)?;
     if let Some(venue) = super::keys::venue(c, super::assets::venue_in_force(c, config)?)? {
-        if refusal(c, app, &venue.class)?.is_some() { return Ok((vec![], false)) }
+        if refusal(c, app, &venue.class)?.is_some() { return Ok((vec![], Empty::None)) }
         all.retain(|tile| tile.top || tile.venues.is_empty() || tile.venues.contains(&venue.class));
     }
-    let any = !all.is_empty();
-    Ok((all.into_iter().filter(|tile| !held.contains(&tile.external_id)).collect(), any))
+    if all.is_empty() { return Ok((vec![], Empty::None)) }
+    all.retain(|tile| !held.contains(&tile.external_id));
+    if all.is_empty() { return Ok((vec![], Empty::AllHeld)) }
+    if let Some(room) = super::grouped::room(c, app, config)? {
+        let mut joins = vec![];
+        // ponytail: each tile's row, retirement and ranking read one by one (a few queries per index); load them in bulk if a catalogue of thousands makes this view slow.
+        for tile in all { if room.takes_index(c, tile.row_id)? { joins.push(tile); } }
+        all = joins;
+    }
+    Ok((all, Empty::NoneJoins))
 }
 
 fn engine(e: crate::engine::EngineError) -> WebError { WebError::Config(format!("{e:?}")) }
@@ -285,6 +298,8 @@ struct AssetsView<'a> { v: &'a Ctx, switch: String, error: Option<String>, confi
     action: String, csrf: &'a str, tiles: Vec<IndexTile>, syncing: Option<Syncing>, resync_url: String,
     /// The line of an empty list with no search typed (every index held, or none for the venue).
     empty: String,
+    /// The hundredth ingredient held: the cap's line, in place of the list, the connect card and the search.
+    full: Option<String>,
     /// On CoinGecko, for an admin: the Deltabadger API's connect card in this view (stock indexes).
     stocks_url: Option<String>,
     /// The selection (wizard/_chosen.html): its assets, its indexes, the × and Next.
@@ -322,19 +337,21 @@ pub(crate) fn pane(c: &Connection, app: &App, ctx: &Ctx, csrf: &str, view: &str)
 pub fn assets_view(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>, error: Option<String>) -> Result<String, WebError> {
     let csrf = ctx.csrf_token();
     let Pane { configured, admin, widget, providers, syncing, stocks_url, resync_url } = pane(c, app, ctx, &csrf, INDEX_VIEW)?;
-    let (tiles, any) = if configured && syncing.is_none() { offer(c, app, ctx.locale, config)? } else { (vec![], false) };
-    let exchange = exchange_name(c, super::assets::venue_in_force(c, config)?)?;
-    let empty = match (any, exchange.as_deref()) {
-        (true, Some(name)) => i18n::t(ctx.locale, "bot.setup.index_sync.all_held_on", &[("exchange", i18n::Arg::Text(name))]),
-        (true, None) => ctx.t("bot.setup.index_sync.all_held"),
-        (false, Some(name)) => i18n::t(ctx.locale, "bot.setup.index_sync.none_on", &[("exchange", i18n::Arg::Text(name))]),
-        (false, None) => ctx.t("bot.setup.index_sync.none"),
-    };
-    // Next here posts what the Asset view's does: the same warning when it would go nowhere.
-    let error = match error { Some(error) => Some(error), None => super::assets::no_common_warning(c, app, ctx, config)? };
     let chosen = chips(c, &chosen_ids(config))?;
     let held = super::grouped::held(c, ctx, config)?;
-    let content = AssetsView { v: ctx, switch: super::kind_switch(ctx, true)?, error, configured, admin, widget, providers, action: ctx.path(PICK), csrf: &csrf, tiles,
+    // The hundredth ingredient: the Asset view's line in place of the list, the provider's card and the search (pick_create refuses the next).
+    let full = chosen.len() + held.len() >= super::assets::MAX_ASSETS;
+    let (tiles, why) = if configured && syncing.is_none() && !full { offer(c, app, ctx.locale, config)? } else { (vec![], Empty::None) };
+    let exchange = exchange_name(c, super::assets::venue_in_force(c, config)?)?;
+    let key = match why { Empty::None => "bot.setup.index_sync.none", Empty::AllHeld => "bot.setup.index_sync.all_held", Empty::NoneJoins => "bot.setup.join.no_index" };
+    let empty = match exchange.as_deref() {
+        Some(name) => i18n::t(ctx.locale, &format!("{key}_on"), &[("exchange", i18n::Arg::Text(name))]),
+        None => ctx.t(key),
+    };
+    let full = full.then(|| i18n::t(ctx.locale, "bot.dca_multi_asset.max_assets_reached", &[("max", i18n::Arg::Text("100"))]));
+    // Next here posts what the Asset view's does: the same warning when it would go nowhere.
+    let error = match error { Some(error) => Some(error), None => super::assets::no_common_warning(c, app, ctx, config)? };
+    let content = AssetsView { v: ctx, switch: super::kind_switch(ctx, true)?, error, configured, full, admin, widget, providers, action: ctx.path(PICK), csrf: &csrf, tiles,
                                syncing, resync_url, empty, stocks_url,
                                chosen, held, remove_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/remove"), remove_title: ctx.t("bot.dca_multi_asset.remove_asset"),
                                next_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/advance"), next_label: ctx.t("button.next") }.render()?;

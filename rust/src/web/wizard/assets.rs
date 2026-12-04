@@ -63,10 +63,8 @@ fn eligible(c: &Connection, basket: &Basket) -> Result<Vec<crate::web::bot::Exch
 /// Whether some venue could take the selection: one carrying every asset of `basket` (narrowed to its venue), and, with
 /// indexes held (`rows`), admitting them too (grouped::eligible). What Next asks, and what the step warns about before.
 fn common_venue(c: &Connection, app: &App, basket: &Basket, rows: &[i64]) -> Result<bool, WebError> {
-    for venue in eligible(c, basket)? {
-        if rows.is_empty() || grouped::eligible(c, app, venue.id, None, &basket.base_asset_ids, rows)? { return Ok(true) }
-    }
-    Ok(false)
+    if !rows.is_empty() { return Ok(!grouped::admitting(c, app, basket.exchange_id, None, &basket.base_asset_ids, rows, false)?.is_empty()) }
+    Ok(!eligible(c, basket)?.is_empty())
 }
 
 /// The step's warning: a selection holding something that no venue could take as a whole.
@@ -95,6 +93,8 @@ struct New<'a> {
     remove_url: String,
     remove_title: String,
     no_common_exchange: Option<String>,
+    /// Why the list is empty when nothing can join the selection.
+    narrowed: Option<String>,
     max_reached: Option<String>,
     search_url: String,
     create_url: String,
@@ -114,19 +114,24 @@ fn page(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>, partial_al
     let full = chosen.chips.len() + held.len() >= MAX_ASSETS;
     let scope = chosen.scope();
     let params = &ctx.params;
+    // With an index held, only the assets Next would take beside it (grouped::Room), on the venues it would run on.
+    let joinable = if held.is_empty() || full { None } else { grouped::room(c, app, config)?.map(|room| room.assets(c, &chosen.ids)).transpose()? };
     let (rows, offset, next) = if full {
         // The lazy renderer expects an offset even though the capped list has no search page.
         (vec![], 0, None)
     } else {
         let offset = params.query("offset").map_or(0, search::to_i);
-        let all = search::filtered_rows(c, &scope, Side::Base, params.query("query"))?;
+        let all = match &joinable {
+            Some(joinable) => search::ranked_rows(c, "id IN (SELECT value FROM json_each(?1))", vec![json!(joinable.keys().collect::<Vec<_>>()).to_string().into()], params.query("query"))?,
+            None => search::filtered_rows(c, &scope, Side::Base, params.query("query"))?,
+        };
         let next_offset = offset.saturating_add(search::PAGE_SIZE as i64);
         let next = (all.len() as i64 > next_offset).then(|| {
             let query = params.fullpath.split_once('?').map_or("", |(_, query)| query);
             (format!("assets-page-{next_offset}"), format!("{}?{}", params.full_path, search::next_page_query(query, next_offset)))
         });
         let mut rows = search::page_of(all, offset);
-        search::attach_exchanges(c, &scope, Side::Base, &mut rows)?;
+        match &joinable { Some(joinable) => search::attach_listed(c, joinable, &mut rows)?, None => search::attach_exchanges(c, &scope, Side::Base, &mut rows)? }
         (rows, offset, next)
     };
     let items = search::items(rows)?;
@@ -135,17 +140,22 @@ fn page(c: &Connection, app: &App, ctx: &Ctx, config: Option<&Value>, partial_al
     }
     let csrf = ctx.csrf_token();
     let no_common_exchange = no_common_warning(c, app, ctx, config)?;
-    let syncing = (items.is_empty() && chosen.chips.is_empty() && chosen.venue.is_some() && params.query("query").is_none_or(crate::v2::blank))
+    let syncing = (items.is_empty() && chosen.chips.is_empty() && held.is_empty() && chosen.venue.is_some() && params.query("query").is_none_or(crate::v2::blank))
         .then(|| ctx.t("bot.setup.assets_syncing"));
-    let order = StepOrder::new(BotType::Single, chosen.variant);
     let exchange = super::exchange_name(c, chosen.venue)?;
+    // Nothing can join what is held: say so, and how to get more.
+    let narrowed = joinable.as_ref().filter(|joinable| joinable.is_empty()).map(|_| match exchange.as_deref() {
+        Some(name) => i18n::t(ctx.locale, "bot.setup.join.no_asset_on", &[("exchange", i18n::Arg::Text(name))]),
+        None => ctx.t("bot.setup.join.no_asset"),
+    });
+    let order = StepOrder::new(BotType::Single, chosen.variant);
     let stacks = grouped::stacks(c, ctx, config)?;
     let steered = steer(ctx, &csrf, SentenceOf { order: &order, step: Step::Currencies, multi: !chosen.chips.is_empty() || !stacks.is_empty(), chips: chips(c, &chosen.ids)?, stacks, exchange }, true)?;
     let body = New {
         v: ctx, csrf: &csrf, search: steered.search, switch: super::kind_switch(ctx, false)?,
         next_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/advance"), next_label: ctx.t("button.next"), more_label: ctx.t("bot.setup.add_more_assets"),
         remove_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset/remove"), remove_title: ctx.t("bot.dca_multi_asset.remove_asset"),
-        no_common_exchange,
+        no_common_exchange, narrowed,
         max_reached: full.then(|| i18n::t(ctx.locale, "bot.dca_multi_asset.max_assets_reached", &[("max", i18n::Arg::Text("100"))])),
         search_url: ctx.path(NEW), create_url: ctx.path("/bots/dca_single_assets/pick_buyable_asset"), syncing, field_name: FIELD, items, next,
         chosen: chosen.chips, held,
@@ -194,7 +204,11 @@ pub async fn create(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> R
         let chosen = chosen(c, Some(&config))?;
         // D-INDEX-JOINS-BASKET: the indexes held stay beside the assets, and count toward the hundred.
         let rows = grouped::held_rows(c, &inner, Some(&config))?;
-        if !chosen.ids.contains(&id) && chosen.ids.len() + rows.len() < MAX_ASSETS && search::offers(c, &chosen.scope(), Side::Base, id)? {
+        if chosen.ids.contains(&id) || chosen.ids.len() + rows.len() >= MAX_ASSETS { return Ok(()) }
+        // With an index held, the list's own rule (grouped::Room); else the search scope's.
+        let offered = if rows.is_empty() { search::offers(c, &chosen.scope(), Side::Base, id)? }
+                      else { grouped::room(c, &inner, Some(&config))?.map(|room| room.assets(c, &chosen.ids)).transpose()?.is_some_and(|joinable| joinable.contains_key(&id)) };
+        if offered {
             let mut data = session.lock();
             let config = data.bot_config.get_or_insert_with(|| json!({}));
             // Read before the index settings go: the first asset after an index keeps the venue.
@@ -254,15 +268,17 @@ pub async fn advance(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> 
         if empty { return Ok(Exit::To(NEW)) }
         // `basket`: the session's venue as it is, fresh start or not.
         let basket = Basket { exchange_id: exchange_id(config.as_ref()), quote_asset_id: None, base_asset_ids: chosen.ids.clone() };
-        let admitted = |c: &Connection, venue: i64| -> Result<bool, WebError> { Ok(rows.is_empty() || grouped::eligible(c, &inner, venue, None, &chosen.ids, &rows)?) };
         if !common_venue(c, &inner, &basket, &rows)? { return Ok(Exit::NoCommonExchange) }
         let mut config = config.unwrap_or_else(|| json!({}));
         grouped::write_selection(c, &mut config, &chosen.ids, &rows)?;
         session.lock().bot_config = Some(config.clone());
         if chosen.variant == Variant::AssetFirst && stock_basket(c, &chosen.ids)? {
             let usd = super::usd_asset(c)?;
+            // A mixed selection: the brokers `admitting` finds (the lists' rule); else every broker listing the stocks.
             let mut brokers = vec![];
-            for broker in stock_brokers(c, &basket, usd)? { if admitted(c, broker)? { brokers.push(broker); } }
+            if rows.is_empty() { brokers = stock_brokers(c, &basket, usd)? } else {
+                for market in grouped::admitting(c, &inner, None, None, &chosen.ids, &rows, true)? { if !brokers.contains(&market.exchange) { brokers.push(market.exchange); } }
+            }
             if !basket.exchange_id.is_some_and(|id| brokers.contains(&id)) {
                 return Ok(match brokers.as_slice() {
                     // #710 7a §2: the shortcut only while the broker has one usable account (its tile then names it, if numbered).
@@ -302,7 +318,7 @@ pub async fn advance(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> 
 }
 
 /// `chosen_assets.any? { |asset| asset.category == 'Stock' }`.
-fn stock_basket(c: &Connection, ids: &[i64]) -> Result<bool, WebError> {
+pub(super) fn stock_basket(c: &Connection, ids: &[i64]) -> Result<bool, WebError> {
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM assets WHERE category = 'Stock' AND id IN (SELECT value FROM json_each(?1)))", [json!(ids).to_string()], |r| r.get(0))?)
 }
 

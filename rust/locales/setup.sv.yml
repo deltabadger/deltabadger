@@ -17,6 +17,11 @@ sv:
                 all_held_on: "Du har lagt till alla index som finns på %{exchange}."
                 none: "Inget index är tillgängligt."
                 none_on: "Inget index är tillgängligt på %{exchange}."
+            join:
+                no_index: "Inget index kan läggas till i det här urvalet. Ta bort något ur det för att se fler."
+                no_index_on: "Inget index från %{exchange} kan läggas till i det här urvalet. Ta bort något ur det för att se fler."
+                no_asset: "Ingen tillgång kan läggas till i det här urvalet. Ta bort något ur det för att se fler."
+                no_asset_on: "Ingen tillgång från %{exchange} kan läggas till i det här urvalet. Ta bort något ur det för att se fler."
             stocks_ask_admin: "Be din administratör att aktivera aktiehandel."
             stocks_activate_cta: "Aktivera aktiehandel i inställningarna"
             add_more_assets: "Lägg till fler tillgångar"
