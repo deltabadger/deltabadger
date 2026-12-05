@@ -320,3 +320,18 @@ pub mod coinbase_key {
         }
     }
 }
+
+/// Every table of the database, Rust's own included, each row as its values (sorted): a refused write leaves this equal.
+#[allow(dead_code)]
+pub fn whole_database(c: &rusqlite::Connection) -> Vec<(String, Vec<String>)> {
+    let names: Vec<String> = c.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").unwrap()
+        .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    names.into_iter().map(|name| {
+        let mut statement = c.prepare(&format!("SELECT * FROM \"{name}\"")).unwrap();
+        let width = statement.column_count();
+        let mut rows: Vec<String> = statement.query_map([], |r| Ok(format!("{:?}", (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>()?)))
+            .unwrap().collect::<Result<_, _>>().unwrap();
+        rows.sort();
+        (name, rows)
+    }).collect()
+}

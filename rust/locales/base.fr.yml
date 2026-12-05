@@ -527,8 +527,8 @@ fr:
             instructions_body: 'Créez une clé API avec autorisation de retrait sur %{exchange} et collez les identifiants ici.'
     tracker:
         price_source:
-            ours: "Notre propre cours pour ce jour-là. Saisis un cours pour le remplacer."
-            stated: "Ton propre cours. Vide le champ pour revenir au nôtre."
+            ours: "Notre propre cours pour ce jour-là."
+            stated: "Ton propre cours. Nous n'en avons aucun pour ce jour-là."
             none: "Nous n'avons pas pu valoriser cette ligne. Saisis ce que valait une unité."
         welcome:
             connect_and_track: "Suis ton portefeuille."

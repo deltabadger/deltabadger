@@ -5,7 +5,8 @@ use axum::{extract::{Extension,State,Path},http::{header,HeaderMap,StatusCode},r
 use rusqlite::{Connection,OptionalExtension};
 use serde_json::Value;
 
-fn prepared(status:StatusCode)->Prepared {Prepared{response:(status,[(header::CONTENT_TYPE,"text/vnd.turbo-stream.html")],"").into_response(),jobs:vec![]}}
+/// A refused price (invalid, or not one that can be typed): an empty answer, nothing committed or woken.
+fn prepared(status:StatusCode)->Prepared {let mut response=(status,[(header::CONTENT_TYPE,"text/vnd.turbo-stream.html")],"").into_response();response.extensions_mut().insert(super::Refused);Prepared{response,jobs:vec![]}}
 #[allow(clippy::manual_ok_err)] // Input refusal is a value; SQL and stored-data errors never use this path.
 pub(super) fn plain(text:&str)->Option<Dec>{
     let text=crate::web::bot::mcp_input::strip(text);let (whole,part)=text.split_once('.').map_or((text,None),|(a,b)|(a,Some(b)));
@@ -95,9 +96,8 @@ fn price(c:&Connection,ctx:&Ctx,owner:i64,now:&str,id:i64,params:&Value,fx:&supe
         let usd=number(value.div(&rate))?;
         // The service validates the converted plain decimal too (not only the input).
         let Some(usd)=plain(&usd.to_s_f())else{return Ok(prepared(StatusCode::UNPROCESSABLE_ENTITY))};
-        if row.counterpart(c,super::row::labels(c,owner)?.as_ref())?.is_some(){return Ok(prepared(StatusCode::UNPROCESSABLE_ENTITY))}
-        // D-PRICE-WAITING: our own price for the row's day can still come; a stated one waits until the day is over.
-        if matches!(row::source(c,&row,ctx.app.now().date_naive(),row::labels(c,owner)?.as_ref())?,row::Source::Waiting){return Ok(prepared(StatusCode::UNPROCESSABLE_ENTITY))}
+        // Venue-priced, waiting for our own price (D-PRICE-WAITING), or already priced (D-KNOWN-PRICE-READ-ONLY).
+        if row::typed_price_refusal(c,&row,ctx.app.now().date_naive(),row::labels(c,owner)?.as_ref())?.is_some(){return Ok(prepared(StatusCode::UNPROCESSABLE_ENTITY))}
         Some(usd)
     };
     store_price(c,owner,now,&row,usd.map(|usd|usd.to_s_f()))?;

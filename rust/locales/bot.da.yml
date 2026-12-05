@@ -66,7 +66,7 @@ da:
             num_assets: "Aktiver i indeks"
             asset_breakdown: "Aktivopdeling"
             realised_pnl: "Realiseret gevinst/tab"
-            realised_pnl_note: "Fra salg af aktiver. Rebalancering tæller ikke med."
+            realised_pnl_note: "Fra salg af aktiver."
             out_of_the_index: "Uden for indekset"
             warning:
                 intro: "Nogle ordrer (%{skipped_count}) var under %{exchange_name}s minimumsordrestørrelse. Sådan håndterer botten det:"

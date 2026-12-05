@@ -536,8 +536,8 @@ cs:
             instructions_body: 'Vytvořte API klíč s oprávněním pro výběr na %{exchange} a vložte přihlašovací údaje sem.'
     tracker:
         price_source:
-            ours: "Naše vlastní cena pro ten den. Zadej cenu, která ji nahradí."
-            stated: "Tvoje vlastní cena. Vymaž pole a vrátí se naše."
+            ours: "Naše vlastní cena pro ten den."
+            stated: "Tvoje vlastní cena. Pro ten den žádnou nemáme."
             none: "Tenhle řádek jsme nedokázali ocenit. Zadej, kolik stála jedna jednotka."
         welcome:
             connect_and_track: "Sleduj své portfolio."

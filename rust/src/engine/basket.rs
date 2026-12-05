@@ -18,13 +18,9 @@ fn data(e: impl std::fmt::Debug) -> EngineError { EngineError::Data(format!("{e:
 /// The transaction types 2.x writes; eligibility names any other.
 const KINDS: [&str; 4] = ["REGULAR", "REBALANCE", "LIQUIDATION", "REDEPLOY"];
 
-/// Normalized REGULAR history: holdings, lifetime contribution, uninvested proceeds, and the last
-/// split that moved a held position. Amounts and books use checked decimal arithmetic.
-#[derive(Debug)]
-pub struct Walk { pub amounts: HashMap<i64, BigDec>, pub restated_at_us: Option<i64>, pub contributed: BigDec, pub cash: BigDec }
-impl Default for Walk {
-    fn default() -> Self { Self { amounts: HashMap::new(), restated_at_us: None, contributed: BigDec::zero(), cash: BigDec::zero() } }
-}
+/// Normalized REGULAR history: holdings and the last split that moved a held position. Amounts and books use checked decimal arithmetic.
+#[derive(Debug, Default)]
+pub struct Walk { pub amounts: HashMap<i64, BigDec>, pub restated_at_us: Option<i64> }
 
 /// Base amount held, by asset id: `metrics(force: true)[:asset_breakdown][key_for(asset_id)][:amount]`, splits applied. For
 /// callers without a tick clock (2c's ledger vectors); a tick calls `walk` with its own.
@@ -72,8 +68,6 @@ fn walk_bounded(c: &Connection, bot: &Bot, events: &[SplitEvent]) -> Result<Walk
     for (key, entry) in ledger.0 {
         w.amounts.insert(key.parse().map_err(data)?, BigDec::parse(&entry.amount.to_d().map_err(data)?.to_s_f()).map_err(data)?);
     }
-    w.contributed = BigDec::parse(&books.contributed.to_d().map_err(data)?.to_s_f()).map_err(data)?;
-    w.cash = BigDec::parse(&books.uninvested_cash().map_err(data)?.to_d().map_err(data)?.to_s_f()).map_err(data)?;
     Ok(w)
 }
 

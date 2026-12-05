@@ -529,8 +529,8 @@ en:
             instructions_body: 'Create a withdrawal-enabled API key on %{exchange} and paste the credentials here.'
     tracker:
         price_source:
-            ours: "Our own price for that day. Type a price to replace it."
-            stated: "Your own price. Clear the box to use ours again."
+            ours: "Our own price for that day."
+            stated: "Your own price. We have none for that day."
             none: "We could not price this one. Type what one unit was worth."
         welcome:
             connect_and_track: "Track portfolio."

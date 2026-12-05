@@ -529,8 +529,8 @@ sv:
             instructions_body: 'Skapa en uttagsaktiverad API-nyckel på %{exchange} och klistra in uppgifterna här.'
     tracker:
         price_source:
-            ours: "Vårt eget pris för den dagen. Skriv ett pris för att ersätta det."
-            stated: "Ditt eget pris. Töm fältet för att använda vårt igen."
+            ours: "Vårt eget pris för den dagen."
+            stated: "Ditt eget pris. Vi har inget för den dagen."
             none: "Vi kunde inte prissätta den här. Skriv vad en enhet var värd."
         welcome:
             connect_and_track: "Följ din portfölj."

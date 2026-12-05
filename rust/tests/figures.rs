@@ -21,6 +21,80 @@ const SCENARIOS: usize = 183;
 /// `a_security_split_never_restates_the_coin`.
 const DIVERGENT: [&str; 4] = ["pair_row_requested_fallback", "pair_row_zero_price", "pair_row_null_price_reported", "crypto_security_split_nameonly"];
 
+/// D-REBALANCE-REALISES: a rebalance sale realises its P/L and the bought asset costs what the sale fetched (2.x
+/// carried the sold asset's cost over and realised nothing). In these scenarios only the cells it moves (`moved`) may
+/// differ, and chart points only from the first rebalance sale on; every other cell, and the shape of every figure, stays
+/// exact. That they do move is asserted in `rebalance_sales_realise_their_pnl`.
+const REALISES: [&str; 24] = ["never_bought", "random_1", "random_10", "random_12", "random_13", "random_14", "random_15", "random_16", "random_17",
+    "random_18", "random_19", "random_2", "random_20", "random_21", "random_22", "random_23", "random_24", "random_3", "random_4", "random_5",
+    "random_7", "random_8", "random_9", "swaps"];
+/// Of those, where what went in or the value moves too: a sale beyond the holding (its excess is money that came in) or a
+/// later unpriced liquidation of the bought asset (estimated at what it was paid).
+const REALISES_TOTALS: [&str; 7] = ["random_10", "random_12", "random_18", "random_19", "random_2", "random_3", "random_9"];
+
+/// Every leaf of a figure by its path (the figures inside a text read as JSON).
+fn leaves(path: &[String], v: &Value, out: &mut Vec<(Vec<String>, Value)>) {
+    let text = v.as_str().filter(|s| s.starts_with(['{', '['])).and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let at = |k: String| [path, &[k]].concat();
+    match text.as_ref().unwrap_or(v) {
+        Value::Object(o) if !o.is_empty() => for (k, x) in o { leaves(&at(k.clone()), x, out) },
+        Value::Array(a) if !a.is_empty() => for (i, x) in a.iter().enumerate() { leaves(&at(i.to_string()), x, out) },
+        other => out.push((path.to_vec(), other.clone())),
+    }
+}
+
+/// Whether D-REBALANCE-REALISES moves the cell at `path` of a picked figure: None when it does not; else the chart point
+/// it belongs to, when it is one, as the path of its labels in the scenario's document and its index. The marked chart
+/// keeps the walk's own cost and cash series, at the walk's points (the metrics' labels), as 2.x's does.
+fn moved(path: &[String], totals: bool) -> Option<Option<(Vec<String>, usize)>> {
+    let p: Vec<&str> = path.iter().map(String::as_str).collect();
+    let point = |labels: &[&str], i: &str| Some(Some((labels.iter().map(|s| s.to_string()).collect(), i.parse().ok()?)));
+    let walked = |f: &str| if f == "marked" { "metrics" } else { f }.to_string();
+    // A bot's figure: [bot, figure, ...]; the account's: [figure, ...].
+    match p.as_slice() {
+        [_, _, "realised_pnl"] | [_, _, "asset_breakdown", _, "quote_invested"] | [_, _, "asset_values", _, "quote_invested" | "avg_price" | "pnl_percentage"] => Some(None),
+        [b, f, "chart", "invested_series", i, _] => point(&["bots", b, &walked(f), "chart", "labels"], i),
+        [b, "chart", "assets", _, "invested", i] => point(&["bots", b, "chart", "labels"], i),
+        [b, f, "chart", "assets", _, "invested", i] => point(&["bots", b, f, "chart", "labels"], i),
+        _ if !totals => None,
+        [_, _, "pnl" | "total_quote_amount_invested" | "rebalance_cash" | "estimated_proceeds" | "total_amount_value_in_quote"] => Some(None),
+        [b, f, "chart", "series", _, i] => point(&["bots", b, f, "chart", "labels"], i),
+        [b, f, "chart", "cash_series", i] => point(&["bots", b, &walked(f), "chart", "labels"], i),
+        [b, "chart", "series", _, i] | [b, "chart", "pnl", i] => point(&["bots", b, "chart", "labels"], i),
+        ["profit_in_usd", ..] | ["global_pnl", ..] | ["global_pnl_snapshot", "result", _] => Some(None),
+        ["pnl_history", "result", "percent" | "profit_usd", i] => point(&["pnl_history", "result", "at"], i),
+        _ => None,
+    }
+}
+
+/// `difference` for a D-REBALANCE-REALISES scenario: the same leaves on both sides, equal but where `moved` allows, and a
+/// chart point only from `first` (the first rebalance sale) on. `doc`: the scenario's 2.x document, for the labels.
+fn realised_difference(name: &str, doc: &Value, v2: &Value, rust: &Value, first: chrono::DateTime<chrono::Utc>, totals: bool, out: &mut Vec<String>) {
+    let (mut a, mut b, mut labelled) = (vec![], vec![], vec![]);
+    leaves(&[], doc, &mut labelled);
+    leaves(&[], v2, &mut a);
+    leaves(&[], rust, &mut b);
+    if a.iter().map(|(p, _)| p).ne(b.iter().map(|(p, _)| p)) { out.push(format!("{name}: the figures' shape differs from 2.x's")); return; }
+    // A point past the walk's last (the marked chart's series run on to now) is later than every fill.
+    let time = |labels: &[String], i: usize| -> Option<chrono::DateTime<chrono::Utc>> {
+        let points: Vec<&Value> = labelled.iter().filter(|(p, _)| p.len() == labels.len() + 1 && p.starts_with(labels)).map(|(_, v)| v).collect();
+        match *points.get(i.min(points.len().checked_sub(1)?))? {
+            Value::String(t) => chrono::DateTime::parse_from_rfc3339(t).ok().map(|t| t.to_utc()),
+            Value::Number(n) => chrono::DateTime::from_timestamp(n.as_i64()?, 0),
+            _ => None,
+        }
+    };
+    for ((path, x), (_, y)) in a.iter().zip(&b) {
+        if x == y { continue; }
+        let allowed = match moved(path, totals) {
+            None => false,
+            Some(None) => true,
+            Some(Some((labels, i))) => time(&labels, i).is_some_and(|t| t >= first),
+        };
+        if !allowed { out.push(format!("{name} {} (point {:?}, first sale {first})\n  2.x: {x}\n  rust:  {y}", path.join("."), moved(path, totals).flatten().map(|(l, i)| (l.join("."), i, time(&l, i))))); }
+    }
+}
+
 fn sha(path: &Path) -> String { hex::encode(Sha256::digest(std::fs::read(path).unwrap())) }
 
 /// Every row of every table, in order: what "the database did not change" means, row for row.
@@ -53,6 +127,8 @@ struct Scenario {
     logged: u64,
     /// How long this library took over the scenario.
     took: std::time::Duration,
+    /// When its first rebalance sale (any sell `Fill::of` books as one) was made.
+    first_rebalance_sale: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 struct Grid { scenarios: Vec<Scenario> }
@@ -81,7 +157,10 @@ fn grid() -> &'static Grid {
             let took = started.elapsed();
             // Reading a database in WAL mode creates its -wal and -shm files; a write would put bytes in the first.
             let logged = std::fs::metadata(copy.join("production.sqlite3-wal")).map_or(0, |log| log.len());
-            Scenario { normalized: serde_json::from_str(&std::fs::read_to_string(dir.join("normalized.json")).unwrap()).unwrap(), v2: serde_json::from_str(&std::fs::read_to_string(dir.join("expected.json")).unwrap()).unwrap(), rust, before, after: state(), logged, took, name }
+            let first_rebalance_sale = rusqlite::Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+                .query_row("SELECT MIN(created_at) FROM transactions WHERE side = 1 AND transaction_type NOT IN ('REGULAR', 'LIQUIDATION')", [], |r| r.get::<_, Option<String>>(0)).unwrap()
+                .map(|t| chrono::NaiveDateTime::parse_from_str(&t, "%Y-%m-%d %H:%M:%S%.f").unwrap().and_utc());
+            Scenario { normalized: serde_json::from_str(&std::fs::read_to_string(dir.join("normalized.json")).unwrap()).unwrap(), v2: serde_json::from_str(&std::fs::read_to_string(dir.join("expected.json")).unwrap()).unwrap(), rust, before, after: state(), logged, took, name, first_rebalance_sale }
         }).collect();
         Grid { scenarios } // rust_root is dropped here, and its directory removed
     })
@@ -127,7 +206,12 @@ fn compare(what: &str, pick: impl Fn(&Value) -> Value) {
                         expected[field]=control.normalized[field].clone();
                     }
                 }
-                difference(&scenario.name, "", &pick(&expected), &pick(rust), &mut out);
+                if REALISES.contains(&scenario.name.as_str()) {
+                    let first = scenario.first_rebalance_sale.unwrap_or_else(|| panic!("{}: no rebalance sale", scenario.name));
+                    realised_difference(&scenario.name, &expected, &pick(&expected), &pick(rust), first, REALISES_TOTALS.contains(&scenario.name.as_str()), &mut out);
+                } else {
+                    difference(&scenario.name, "", &pick(&expected), &pick(rust), &mut out);
+                }
             },
             Err(error) => out.push(format!("{}: {error}", scenario.name)),
         }
@@ -671,4 +755,39 @@ async fn coingecko_accounts_convert() {
         let theirs: Vec<&str> = v2["requests"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         for request in asked.iter().filter(|k| !k.contains("/ping")) { assert!(theirs.contains(&request.as_str()), "{name}: 2.x never asked {request}: {theirs:?}"); }
     }
+}
+
+/// D-REBALANCE-REALISES (`REALISES`): in every listed scenario the cells it moves do move, 2.x's evidence and this
+/// library's are pinned for `swaps`, and the totals move only where a sale beyond the holding or an unpriced
+/// liquidation of a bought asset says they must.
+#[test]
+fn rebalance_sales_realise_their_pnl() {
+    let of = |name: &str| grid().scenarios.iter().find(|s| s.name == name).unwrap();
+    let metrics = |v: &Value| serde_json::from_str::<Value>(v["bots"]["1"]["metrics"].as_str().unwrap()).unwrap();
+    let d = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string).parse::<f64>().unwrap();
+    for name in REALISES {
+        let s = of(name);
+        let (v2, rust) = (metrics(&s.normalized), metrics(s.rust.as_ref().unwrap()));
+        let cost = |m: &Value| (m["realised_pnl"].clone(), m["chart"]["invested_series"].clone(),
+            m["asset_breakdown"].as_object().unwrap().iter().map(|(k, e)| (k.clone(), e["quote_invested"].clone())).collect::<Vec<_>>());
+        assert_ne!(cost(&v2), cost(&rust), "{name}: realised P/L or a holding's cost, now or along the way, moves");
+        assert_eq!(v2["asset_breakdown"].as_object().unwrap().keys().collect::<Vec<_>>(), rust["asset_breakdown"].as_object().unwrap().keys().collect::<Vec<_>>(), "{name}");
+        if REALISES_TOTALS.contains(&name) {
+            assert_ne!(v2["pnl"], rust["pnl"], "{name}: the total moves");
+            let (was, now) = (d(&v2["total_quote_amount_invested"]), d(&rust["total_quote_amount_invested"]));
+            let (was_estimate, now_estimate) = (d(&v2["estimated_proceeds"]), d(&rust["estimated_proceeds"]));
+            // The excess of a sale beyond the holding is money that came in; an unpriced liquidation of a bought asset
+            // is estimated at what it was paid, not at the cost carried over.
+            assert!(now > was || now_estimate != was_estimate, "{name}: contributed {was} -> {now}, estimated {was_estimate} -> {now_estimate}");
+        }
+    }
+    let s = of("swaps");
+    let (v2, rust) = (metrics(&s.v2), metrics(s.rust.as_ref().unwrap()));
+    let cost = |m: &Value| ["realised_pnl", "AAA", "BBB"].map(|k| m.get(k).unwrap_or(&m["asset_breakdown"][k]["quote_invested"]).to_string());
+    // 2.x: the swaps realise nothing, and BBB carries AAA's old cost.
+    assert_eq!(cost(&v2), ["0", "\"179.1035623747160009382142960823275291971930482013218122157713364242158246515998959437647358961042542687665188\"",
+        "\"120.6964376163239990617857039176724708028069517986781877842286635757841753484001040562352641038957457312334812\""]);
+    // Rust: the swaps realise their gain and BBB costs what it was bought for; cost less realised is 2.x's 299.8 to the digit.
+    assert_eq!(cost(&rust), ["\"0.706961267662527682\"", "\"179.106961226522527682\"", "\"121.40000003218\""]);
+    assert_eq!(v2["pnl"], rust["pnl"], "swaps: the total stands");
 }

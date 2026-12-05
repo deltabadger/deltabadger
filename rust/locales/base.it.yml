@@ -527,8 +527,8 @@ it:
             instructions_body: 'Crea una chiave API con autorizzazione al prelievo su %{exchange} e incolla le credenziali qui.'
     tracker:
         price_source:
-            ours: "Il nostro prezzo per quel giorno. Inserisci un prezzo per sostituirlo."
-            stated: "Il tuo prezzo. Svuota il campo per tornare al nostro."
+            ours: "Il nostro prezzo per quel giorno."
+            stated: "Il tuo prezzo. Per quel giorno non ne abbiamo uno nostro."
             none: "Non siamo riusciti a valutare questa riga. Inserisci quanto valeva un'unità."
         welcome:
             connect_and_track: "Segui il tuo portafoglio."

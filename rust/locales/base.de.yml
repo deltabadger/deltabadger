@@ -527,8 +527,8 @@ de:
             instructions_body: 'Erstellen Sie einen API-Schlüssel mit Auszahlungsberechtigung auf %{exchange} und fügen Sie die Zugangsdaten hier ein.'
     tracker:
         price_source:
-            ours: "Unser eigener Kurs für diesen Tag. Gib einen Kurs ein, um ihn zu ersetzen."
-            stated: "Dein eigener Kurs. Leere das Feld, um wieder unseren zu nutzen."
+            ours: "Unser eigener Kurs für diesen Tag."
+            stated: "Dein eigener Kurs. Für diesen Tag haben wir keinen."
             none: "Diesen Eintrag konnten wir nicht bewerten. Gib ein, was eine Einheit wert war."
         welcome:
             connect_and_track: "Portfolio tracken."

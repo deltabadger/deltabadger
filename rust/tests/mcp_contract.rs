@@ -81,11 +81,17 @@ fn the_rule_kinds_overlay_is_the_only_change_to_the_recorded_schemas(){
     assert_eq!(recorded["tools"][r]["inputSchema"]["properties"]["stablecoin_as_fiat"]["description"],"Treat stablecoins as fiat (relevant for AT)");
     assert_eq!(ours["tools"][o]["inputSchema"]["properties"]["stablecoin_as_fiat"]["description"],protocol::TAX_STABLECOIN);
     recorded["tools"][r]["inputSchema"]["properties"]["stablecoin_as_fiat"]["description"]=protocol::TAX_STABLECOIN.into();
+    // D-KNOWN-PRICE-READ-ONLY: set_transaction_price says only a missing price can be set.
+    let price=|v:&Value|v["tools"].as_array().unwrap().iter().position(|t|t["name"]=="set_transaction_price").unwrap();
+    let (rp,op)=(price(&recorded),price(&ours));
+    assert_eq!(recorded["tools"][rp]["description"],"State the USD price of one account transaction the venue did not value (a deposit, a gift, an airdrop). Empty clears it. Tiles, chart and tax reports use it.");
+    assert_eq!(ours["tools"][op]["description"],protocol::SET_TRANSACTION_PRICE);
+    recorded["tools"][rp]["description"]=protocol::SET_TRANSACTION_PRICE.into();
     // D-TAX-PL-DECLARED-CARRY: the web form's PL field, optional, after the recorded properties.
     let carry=ours["tools"][o]["inputSchema"]["properties"].as_object_mut().unwrap().remove("pl_carried_costs").unwrap();
     assert_eq!(carry,serde_json::json!({"type":["string","number","null"],"description":protocol::TAX_PL_CARRY}));
     assert!(!ours["tools"][o]["inputSchema"]["required"].as_array().unwrap().contains(&"pl_carried_costs".into()));
-    assert_eq!(recorded,ours,"only descriptions of update_bot_settings and generate_tax_report's stablecoin flag change");
+    assert_eq!(recorded,ours,"only descriptions of update_bot_settings, set_transaction_price and generate_tax_report's stablecoin flag change");
     assert_eq!(changed, [
         "quote_amount_limited", "quote_amount_limit",
         "price_limited", "price_limit_mode", "price_limit_value_condition", "price_limit", "price_limit_range_lower_bound", "price_limit_range_upper_bound", "price_limit_in_ticker_id",

@@ -338,7 +338,11 @@ impl Dec {
     }
 
     /// BigDecimal#round(places), half away from zero; a zero that was rounded from below keeps its sign.
-    pub fn round(&self, places: i64) -> Result<Dec, NumError> {
+    pub fn round(&self, places: i64) -> Result<Dec, NumError> { self.cut(places, true) }
+    /// `round` toward zero: the digits past `places` dropped.
+    pub fn truncate(&self, places: i64) -> Result<Dec, NumError> { self.cut(places, false) }
+
+    fn cut(&self, places: i64, half_up: bool) -> Result<Dec, NumError> {
         crate::v2::scale(places).map_err(|_| NumError::OutOfRange)?;
         if -self.mag.exp * FIG as i64 <= places { return Ok(self.clone()); }
         budget::charge(self.mag.len(), self.mag.len())?;
@@ -346,7 +350,7 @@ impl Dec {
         if scale <= places { return Ok(self.clone()); }
         let cut = digits.len() as i64 - (scale - places);
         let head = if cut > 0 { &digits[..cut as usize] } else { "0" };
-        let up = cut >= 0 && digits.as_bytes()[cut as usize] >= b'5';
+        let up = half_up && cut >= 0 && digits.as_bytes()[cut as usize] >= b'5';
         let rounded = if up { incremented(head) } else { head.to_string() };
         Dec::computed(Mag::from_digits(rounded.trim_start_matches('0'), places), self.negative)
     }

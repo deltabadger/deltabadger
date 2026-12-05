@@ -319,12 +319,31 @@ async fn figures_fragments_match_the_v2_page_partials() {
     let scratch = tempfile::tempdir().unwrap();
     record(&scratch, "figures");
     let (mut currencies, mut pairs) = (0, 0);
+    let mut noted = BTreeSet::new();
     for entry in std::fs::read_dir(scratch.path()).unwrap() {
         let dir = entry.unwrap().path();
         let name = dir.file_name().unwrap().to_str().unwrap();
         if name == "boundaries" { boundaries(&dir); currencies += 100; continue; }
         let sc: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("scenario.json")).unwrap()).unwrap();
         let mut expected: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("expected.json")).unwrap()).unwrap();
+        // D-REBALANCE-REALISES: the realised P/L tile counts rebalance sales, so its note drops 2.x's "Rebalancing is not
+        // counted."; every other byte of these fragments and broadcasts stays 2.x's.
+        if realised_note(&mut expected) > 0 { noted.insert(name.to_string()); }
+        if name == "index_specials" {
+            // D-REBALANCE-REALISES: its rebalance sale realises a gain, and DDD, bought with the proceeds, costs what they
+            // fetched. 2.x's cells as evidence, in the metrics fragment and its broadcast, then this build's.
+            let cells = [("<div class=\"data-grid__item__value text-success\">\n              +0.13 <small>", "+0.13", "+0.30"),
+                ("<td>0.278957</td>\n        <td>90.08 <small>", "90.08", "90.69"), ("<b>+1.8%</b>", "+1.8%", "+1.1%")];
+            for path in ["/bots/1/metrics", "/broadcasts/1/1"] {
+                let html = expected.pointer_mut(path).unwrap();
+                let mut text = html.as_str().unwrap().to_string();
+                for (cell, v2, rust) in cells {
+                    assert_eq!(text.matches(cell).count(), 1, "{name}: 2.x's {v2}");
+                    text = text.replace(cell, &cell.replace(v2, rust));
+                }
+                *html = json!(text);
+            }
+        }
         if name == "crypto_security_split_nameonly" {
             // D-SPLIT-NEVER-A-COIN: 2.x's name fallback restates the coin by the security's split; this page is 2.x's own
             // rendering of the twin whose report recorded the security.
@@ -1087,8 +1106,21 @@ async fn figures_fragments_match_the_v2_page_partials() {
             }
         }
     }
+    assert_eq!(noted, ["index_specials", "liquidations", "locked_sold", "locked_sold_gb", "old_rows", "redeploy_halt", "sold_out", "tax_lots"].map(String::from).into(),
+               "the scenarios whose realised P/L note 2.x rendered");
     assert_eq!(currencies, 109, "the display-currency scenarios and the sign boundaries (page_figures.rb)");
     assert_eq!(pairs, 28, "the pair scenarios (page_figures.rb PAIRS and its variants)");
+}
+
+/// D-REBALANCE-REALISES: 2.x's realised P/L note in every rendered text, rewritten to this build's; how many it rewrote.
+fn realised_note(v: &mut Value) -> usize {
+    const V2: &str = "From selling assets. Rebalancing is not counted.";
+    match v {
+        Value::String(s) if s.contains(V2) => { let n = s.matches(V2).count(); *s = s.replace(V2, "From selling assets."); n }
+        Value::Array(a) => a.iter_mut().map(realised_note).sum(),
+        Value::Object(o) => o.values_mut().map(realised_note).sum(),
+        _ => 0,
+    }
 }
 
 /// Pair scenarios whose prices are stale (D3), and those whose every order is a sell (D4).

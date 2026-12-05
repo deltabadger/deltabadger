@@ -1422,6 +1422,21 @@ fn the_ingredients_manual_edits_are_undone_exactly() {
     assert!(without_ingredients_manual(&v2).is_err(), "an edit that is gone is an error");
 }
 
+/// D-KNOWN-PRICE-READ-ONLY: the manual's edits for the price a row already has, each (ours, 2.x's).
+const KNOWN_PRICE_MANUAL: [(&str, &str); 2] = [
+    ("`venue_valued`, `price_pending`, `price_known`, `price_unresolved`, ", "`venue_valued`, `price_pending`, "),
+    (" never waits. Only a missing price can be typed: a row the tracker already prices (cash, a fee's trades, the cash of the trade it belongs to, our daily close) refuses one with `price_known`, and a price typed there before stays until cleared. While the tracker cannot read the account's history, which coin a row is cannot be told and a price is refused with `price_unresolved` |", " never waits |"),
+];
+fn without_known_price_manual(text: &str) -> Result<String, String> {
+    let mut out = text.to_string();
+    for (ours, theirs) in KNOWN_PRICE_MANUAL {
+        let at = out.find(ours).ok_or_else(|| format!("D-KNOWN-PRICE-READ-ONLY: the manual no longer has {ours:?}"))?;
+        if out[at + 1..].contains(ours) { return Err(format!("D-KNOWN-PRICE-READ-ONLY: the manual has {ours:?} twice")); }
+        out.replace_range(at..at + ours.len(), theirs);
+    }
+    Ok(out)
+}
+
 fn without_import_manual(text: &str) -> Result<String, String> {
     let mut out = text.to_string();
     for (ours, theirs) in IMPORT_MANUAL {
@@ -3581,6 +3596,7 @@ fn a20_divergences(name: &str, v2: &mut Value, rust: &mut Value) -> Result<(), S
                 .replace("`missing_required_parameter`, `account_required`, ", "`missing_required_parameter`, ");
             // D-IMPORT-API: its manual edits, exactly.
             let reverted = without_import_manual(&reverted)?;
+            let reverted = without_known_price_manual(&reverted)?;
             if text(&step["body"]) != reverted { return Err("D-API-ACCOUNT-ID: 2.x's manual is not this build's without the account section".into()); }
             step["body"] = mine["body"].clone();
         }

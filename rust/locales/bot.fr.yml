@@ -67,7 +67,7 @@ fr:
             num_assets: "Actifs dans l'indice"
             asset_breakdown: "Ventilation des Actifs"
             realised_pnl: "P/P réalisé"
-            realised_pnl_note: "Issu de la vente d’actifs. Le rééquilibrage n’est pas compté."
+            realised_pnl_note: "Issu de la vente d’actifs."
             out_of_the_index: "Hors de l’indice"
             warning:
                 intro: "Certaines ordres (%{skipped_count}) étaient en dessous de la taille minimale de commande de %{exchange_name}. Voici comment le bot le gère :"

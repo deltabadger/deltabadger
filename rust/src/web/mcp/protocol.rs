@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 pub fn metadata() -> &'static Value {
     static DATA: OnceLock<Value> = OnceLock::new();
-    DATA.get_or_init(|| { let mut data = recorded(); rule_kinds(&mut data); tax_stablecoin(&mut data); withdrawal_rules(&mut data); split_bots(&mut data); unrecorded_orders(&mut data); import_transactions(&mut data); account_ids(&mut data); ingredients(&mut data); data })
+    DATA.get_or_init(|| { let mut data = recorded(); rule_kinds(&mut data); tax_stablecoin(&mut data); known_price(&mut data); withdrawal_rules(&mut data); split_bots(&mut data); unrecorded_orders(&mut data); import_transactions(&mut data); account_ids(&mut data); ingredients(&mut data); data })
 }
 /// A1 listed additions. 2.x's six rule tools, extended with W2's one-matrix fields.
 /// The 2.x definitions remain source-pinned by withdrawal_vectors.json.
@@ -164,6 +164,12 @@ fn tax_stablecoin(data: &mut Value) {
     let Some(tool) = data["tools"].as_array_mut().and_then(|tools| tools.iter_mut().find(|t| t["name"] == "generate_tax_report")) else { return };
     tool["inputSchema"]["properties"]["stablecoin_as_fiat"]["description"] = json!(TAX_STABLECOIN);
     tool["inputSchema"]["properties"]["pl_carried_costs"] = json!({"type": ["string", "number", "null"], "description": TAX_PL_CARRY});
+}
+/// D-KNOWN-PRICE-READ-ONLY: a price can be set only where the tracker has none (`price_known` otherwise).
+pub const SET_TRANSACTION_PRICE: &str = "State the USD price of one account transaction the tracker could not price (a deposit, a gift, an airdrop with no price for its day). Only a missing price can be set; a row the tracker already prices is refused. Empty clears a stated price. Tiles, chart and tax reports use it.";
+fn known_price(data: &mut Value) {
+    let Some(tool) = data["tools"].as_array_mut().and_then(|tools| tools.iter_mut().find(|t| t["name"] == "set_transaction_price")) else { return };
+    tool["description"] = json!(SET_TRANSACTION_PRICE);
 }
 /// The schemas as recorded from 2.x, before the description overlay and listed additions.
 pub fn recorded() -> Value { serde_json::from_str(include_str!("metadata.json")).unwrap_or(Value::Null) }

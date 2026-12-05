@@ -35,26 +35,46 @@ impl Row {
         if self.quoted.is_some() && self.quote.as_deref().is_some_and(|q|cash(self.id,Side::Quote,q)) {
             return Ok(self.quoted.clone().zip(self.quote.clone()));
         }
-        let Some(group)=self.group.as_deref().filter(|s|!s.trim().is_empty()) else{return Ok(None)};
-        // #710: the legs of this row's own account (another account's legs of one group id never price it).
+        let legs=self.legs(c,labels)?;
+        let opposite=legs.iter().rfind(|l|l.id!=self.id && l.cash && ((matches!(self.kind,0|2) && matches!(l.kind,1|3)) || (matches!(self.kind,1|3) && matches!(l.kind,0|2))));
+        Ok(if legs.len()==2 {opposite.and_then(|l|l.amount.clone().map(|d|(d,l.currency.clone())))}else{None})
+    }
+    /// The legs of this row's group in its own account (#710: another account's legs of one group id never price it).
+    fn legs(&self,c:&Connection,labels:Option<&crate::tracker::spellings::Spellings>)->Result<Vec<Leg>,WebError>{
+        use crate::tracker::resolver::Side;
+        let Some(group)=self.group.as_deref().filter(|s|!s.trim().is_empty()) else{return Ok(vec![])};
         let any=crate::venue_ids::Scope::install(c)?;
-        let mut s=c.prepare(&format!("SELECT id,entry_type,base_currency,base_amount FROM account_transactions a WHERE user_id=?1 AND exchange_id=?2 AND group_id=?3 \
+        let mut s=c.prepare(&format!("SELECT id,entry_type,base_currency,base_amount,quote_amount IS NOT NULL FROM account_transactions a WHERE user_id=?1 AND exchange_id=?2 AND group_id=?3 \
                                       AND {m} IS (SELECT {m2} FROM account_transactions x WHERE x.id=?4)",m=any.member_sql("a"),m2=any.member_sql("x")))?;
         let mut q=s.query((self.owner,self.exchange,group,self.id))?;
-        let mut count=0; let mut opposite=None;
+        let mut legs=vec![];
         while let Some(r)=q.next()? {
-            count+=1;
-            let (id,kind,currency):(i64,i64,String)=(r.get(0)?,r.get(1)?,r.get(2)?);
-            if id!=self.id && cash(id,Side::Base,&currency) && ((matches!(self.kind,0|2) && matches!(kind,1|3)) || (matches!(self.kind,1|3) && matches!(kind,0|2))) {
-                opposite=number(Dec::from_sql(r.get_ref(3)?))?.map(|d|(d,currency));
-            }
+            let (id,kind,currency,quoted):(i64,i64,String,bool)=(r.get(0)?,r.get(1)?,r.get(2)?,r.get(4)?);
+            let cash=labels.and_then(|l|l.label(id,Side::Base)).map_or(crate::tracker::cash(&currency),|l|l.is_cash());
+            legs.push(Leg{id,kind,cash,quoted,amount:number(Dec::from_sql(r.get_ref(3)?))?,currency});
         }
-        Ok(if count==2 {opposite}else{None})
+        Ok(legs)
     }
+    /// `cash_leg_context`, as the walk values a grouped coin leg: an unquoted buy beside cash paid out, or an unquoted sale
+    /// beside cash received, takes its value from that cash (any number of legs), unless the group both receives cash
+    /// and buys a coin (then no leg is valued so). Two legs are the counterpart's.
+    fn priced_by_trade(&self,c:&Connection,labels:Option<&crate::tracker::spellings::Spellings>)->Result<bool,WebError>{
+        if self.quoted.is_some() || !matches!(self.kind,0..=3) {return Ok(false)}
+        let legs=self.legs(c,labels)?;
+        if legs.len()<2 {return Ok(false)}
+        let (cash_in,cash_out)=(legs.iter().any(|l|l.cash && matches!(l.kind,0|2)),legs.iter().any(|l|l.cash && matches!(l.kind,1|3)));
+        let ins=legs.iter().any(|l|!l.cash && !l.quoted && matches!(l.kind,0|2));
+        Ok(!(cash_in && ins) && if matches!(self.kind,0|2) {cash_out} else {cash_in})
+    }
+}
+struct Leg { id:i64, kind:i64, cash:bool, quoted:bool, amount:Option<Dec>, currency:String }
+impl Row {
 }
 
 /// Where a row's price comes from, in USD or the venue's own unit; display conversion is the caller's.
-pub enum Source { Cash, Exchange((Dec,String)), Stated(Dec), Fills(Dec), Ours(Dec), Waiting, None }
+/// `Fills` in the unit its fills were traded in; `Trade`: valued by the cash its group paid or received (the walk's
+/// allocation over three or more legs), a figure this page does not compute.
+pub enum Source { Cash, Exchange((Dec,String)), Trade, Stated(Dec), Fills(Dec,String), Ours(Dec), Waiting, None }
 /// The price precedence: cash, then a zero amount (unpriced), the venue's counterpart, the owner's stated price, an
 /// Alpaca CFEE's own price in dollars where it was timed (D-TAX-CFEE-MATCHED-FILL), else its fills' price in dollars
 /// (D-TAX-CFEE-PREVIOUS-DAY; the walk values both so too), our stored daily USD price
@@ -67,19 +87,48 @@ pub fn labels(c:&Connection,owner:i64)->Result<Option<crate::tracker::spellings:
     // A history the walk cannot read (a row 2.x did not write) leaves the page by spelling, as before the map.
     match crate::tracker::rows::load_all_mapped(c,owner) {Ok((_,s))=>Ok(Some(s)),Err(crate::figures::FiguresError::Sqlite(e))=>Err(e.into()),Err(_)=>Ok(None)}
 }
-pub fn source(c:&Connection,row:&Row,today:chrono::NaiveDate,labels:Option<&crate::tracker::spellings::Spellings>)->Result<Source,WebError>{
+pub fn source(c:&Connection,row:&Row,today:chrono::NaiveDate,labels:Option<&crate::tracker::spellings::Spellings>)->Result<Source,WebError>{ resolve(c,row,today,labels,true) }
+/// D-KNOWN-PRICE-READ-ONLY: `source` without the owner's stated price, in the same order (a price stated on cash, a zero
+/// amount or a venue-priced row stays ignored): what the app knows of the row's price by itself.
+pub fn known(c:&Connection,row:&Row,today:chrono::NaiveDate,labels:Option<&crate::tracker::spellings::Spellings>)->Result<Source,WebError>{ resolve(c,row,today,labels,false) }
+/// Why a typed (non-blank) price is refused, for every writer; a blank one (clearing) never is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal { VenueValued, PricePending, PriceKnown, Unresolved }
+/// The venue priced the row (checked first, so a quoted zero-amount row keeps its refusal); our own price can still come
+/// today (D-PRICE-WAITING); or the app already has a price for it, cash, its fills' or our daily close
+/// (D-KNOWN-PRICE-READ-ONLY: only a missing price can be typed).
+/// `labels`: the owner's map; none (a history the walk cannot read) leaves which coin the row is unknown, so whether the app
+/// has its price is too: `Unresolved`, refused until the history reads.
+pub fn typed_price_refusal(c:&Connection,row:&Row,today:chrono::NaiveDate,labels:Option<&crate::tracker::spellings::Spellings>)->Result<Option<Refusal>,WebError>{
+    if row.counterpart(c,labels)?.is_some(){return Ok(Some(Refusal::VenueValued))}
+    if labels.is_none(){return Ok(Some(Refusal::Unresolved))}
+    Ok(match known(c,row,today,labels)? {
+        Source::Waiting=>Some(Refusal::PricePending),
+        Source::Cash|Source::Trade|Source::Fills(..)|Source::Ours(_)=>Some(Refusal::PriceKnown),
+        Source::Exchange(_)|Source::Stated(_)|Source::None=>None,
+    })
+}
+fn resolve(c:&Connection,row:&Row,today:chrono::NaiveDate,labels:Option<&crate::tracker::spellings::Spellings>,stated:bool)->Result<Source,WebError>{
     // Cash by the leg's label where the map has one (a PLN recorded for PLEARN is the coin), else by its spelling.
-    if labels.and_then(|l|l.label(row.id,crate::tracker::resolver::Side::Base)).map_or(crate::tracker::cash(&row.base),|l|l.is_cash()){return Ok(Source::Cash)}
+    let base=labels.and_then(|l|l.label(row.id,crate::tracker::resolver::Side::Base));
+    if base.map_or(crate::tracker::cash(&row.base),|l|l.is_cash()){
+        // The walk values unquoted stablecoins (not fiat) at a price typed on them before this build: shown as it counts.
+        let fiat=base.map_or(crate::tracker::fiat(&row.base),|l|l.is_fiat());
+        let quoted=row.quote.is_some() && row.quoted.is_some();
+        if let Some(price)=row.manual.get("price").filter(|v|stated && !fiat && !quoted && !super::blank(v)){return Ok(Source::Stated(number(Dec::to_d(price))?))}
+        return Ok(Source::Cash)
+    }
     if row.amount.is_zero(){return Ok(Source::None)}
     if let Some(counterpart)=row.counterpart(c,labels)?{return Ok(Source::Exchange(counterpart))}
-    if let Some(stated)=row.manual.get("price").filter(|v|!super::blank(v)){return Ok(Source::Stated(number(Dec::to_d(stated))?))}
+    if row.priced_by_trade(c,labels)?{return Ok(Source::Trade)}
+    if let Some(stated)=row.manual.get("price").filter(|v|stated && !super::blank(v)){return Ok(Source::Stated(number(Dec::to_d(stated))?))}
     if row.kind==10 && crate::tracker::rows::charged(&row.raw).is_some() {
-        if let Some(usd)=crate::tracker::rows::raw_price(&row.base,&row.raw){return Ok(Source::Fills(usd))}
+        if let Some(usd)=crate::tracker::rows::raw_price(&row.base,&row.raw){return Ok(Source::Fills(usd,"USD".into()))}
         // Charged as another coin than its booking day's (D-TAX-CFEE-MATCHED-FILL): that day's close is not its coin's.
         if crate::tracker::rows::charged(&row.raw).is_some_and(|at|crate::tracker::rows::charged_as_another_coin(&row.base,&crate::tracker::rows::name_id(&row.venue),row.exchange,at,row.at.date_naive())){return Ok(Source::None)}
     } else if row.kind==10 {
         let fills=crate::tracker::rows::cfee_price(c,row.owner,row.id).map_err(|e|match e{crate::figures::FiguresError::Sqlite(e)=>WebError::from(e),_=>invalid()})?;
-        if let Some((usd,_))=fills.filter(|(_,unit)|unit=="USD"){return Ok(Source::Fills(usd))}
+        if let Some((price,unit))=fills{return Ok(Source::Fills(price,unit))}
     }
     // `tracker_price_key`: the key the figures stored this row's price under; none for a name still both a security and a coin.
     let day=row.at.date_naive();
@@ -189,15 +238,25 @@ pub fn render(c:&Connection,ctx:&Ctx,row:&Row,d:&Denomination,labels:Option<&cra
     let absolute=if row.amount.is_negative(){row.amount.neg()}else{row.amount.clone()};
     let counterpart=row.counterpart(c,labels)?;
     let today=ctx.app.now().date_naive();
-    let (price,source,exchange_price)=match source(c,row,today,labels)? {
+    let resolved=source(c,row,today,labels)?;
+    // D-KNOWN-PRICE-READ-ONLY: what a stated price stands over; where the app has (or awaits) one, the stated figure can
+    // only be cleared.
+    let clear_only=matches!(resolved,Source::Stated(_)) && matches!(known(c,row,today,labels)?,Source::Cash|Source::Fills(..)|Source::Ours(_)|Source::Waiting);
+    // Fills in another unit than dollars: in the display currency where a rate converts them, else in their own unit.
+    let mut own_unit=None;
+    let (price,source,exchange_price)=match resolved {
         Source::Cash=>(in_display(c,&Dec::one(),&row.base,row.at.date_naive(),d)?,"cash",None),
         Source::Exchange((amount,currency))=>(None,"exchange",Some(figure(&number(amount.div(&absolute))?,&currency)?)),
         Source::Stated(usd)=>(Some(number(&usd * &d.rate)?),"stated",None),
-        Source::Fills(usd)=>(Some(number(&usd * &d.rate)?),"fills",None),
+        Source::Fills(usd,unit) if unit=="USD"=>(Some(number(&usd * &d.rate)?),"fills",None),
+        Source::Fills(price,unit)=>{let shown=in_display(c,&price,&unit,row.at.date_naive(),d)?;if shown.is_none(){own_unit=Some(figure(&price,&unit)?);}(shown,"fills",None)},
+        Source::Trade=>(None,"trade",None),
         Source::Ours(usd)=>(Some(number(&usd * &d.rate)?),"ours",None),
         Source::Waiting=>(None,"waiting",None),
         Source::None=>(None,"none",None),
     };
+    // A venue-priced zero amount has no unit price to show, nor one to type.
+    let source=if source=="none" && row.amount.is_zero() && counterpart.is_some() {"trade"} else {source};
     let value=if source=="exchange"{match &counterpart{Some((n,currency))=>in_display(c,n,currency,row.at.date_naive(),d)?,None=>None}}else{price.as_ref().map(|p|number(p * &row.amount)).transpose()?};
     let value=value.map(|v|number(v.round(2))).transpose()?;
     let kind=TYPES.get(usize::try_from(row.kind).map_err(|_|invalid())?).ok_or_else(invalid)?;
@@ -209,15 +268,27 @@ pub fn render(c:&Connection,ctx:&Ctx,row:&Row,d:&Denomination,labels:Option<&cra
     if matches!(row.kind,4|5){
         action=format!("      <form class=\"tracker-row__action\" method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><button type=\"submit\">{}</button><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" />{}</form>\n",path("/toggle_transfer"),ctx.t(if linked{"tracker.transfer_unlink"}else{"tracker.transfer_link"}),escape(&ctx.csrf_token()),unit_field(d));
     }
-    let price_cell=if let Some(exchange)=exchange_price{format!("      {exchange}\n")}else if source=="cash"{format!("      {}\n",price.as_ref().map(|p|formatted(p,d)).transpose()?.unwrap_or(NO_VALUE.into()))}else{
-        let unit=format!("<small>{}</small>",escape(unit(d)));
-        let suffix=matches!(d.currency.as_str(),"CHF"|"PLN");
+    let unit_small=format!("<small>{}</small>",escape(unit(d)));
+    let suffix=matches!(d.currency.as_str(),"CHF"|"PLN");
+    // A price the app knows, shown as the input showed it (every digit), with its source as the tooltip.
+    let shown=|title:&str|->Result<String,WebError>{
+        let value=price.as_ref().map(Dec::to_s_f).ok_or_else(invalid)?;
+        Ok(format!("      <span class=\"tracker-row__price__known\" title=\"{title}\">{}{value}{}</span>\n",if suffix{""}else{&unit_small},if suffix{format!(" {unit_small}")}else{String::new()}))
+    };
+    let price_cell=if let Some(exchange)=exchange_price{format!("      {exchange}\n")}else if source=="cash"{format!("      {}\n",price.as_ref().map(|p|formatted(p,d)).transpose()?.unwrap_or(NO_VALUE.into()))}
+    else if let Some(own)=&own_unit{format!("      <span class=\"tracker-row__price__known\" title=\"{}\">{own}</span>\n",ctx.t("tracker.price_source.fills"))}
+    else if matches!(source,"ours"|"fills"){shown(&ctx.t(&format!("tracker.price_source.{source}")))?}
+    else if source=="trade"{format!("      <span class=\"tracker-row__price__known\" title=\"{}\">{NO_VALUE}</span>\n",ctx.t("tracker.price_source.trade"))}
+    else if clear_only{
+        format!("{}      <form class=\"tracker-row__price__clear\" action=\"{}\" accept-charset=\"UTF-8\" method=\"post\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" />{}<input type=\"hidden\" name=\"price\" value=\"\" /><button type=\"submit\" class=\"rbutton rbutton--small\">{}</button></form>\n",
+            shown(&ctx.t("tracker.price_source.stated_known"))?,path("/price"),escape(&ctx.csrf_token()),unit_field(d),ctx.t("tracker.price_clear"))
+    }else{
         let title=ctx.t(&format!("tracker.price_source.{source}"));
         let value=if source=="stated"{format!(" value=\"{}\"",price.as_ref().map(Dec::to_s_f).ok_or_else(invalid)?)}else{String::new()};
-        let placeholder=match source{"ours"|"fills"=>price.as_ref().map(Dec::to_s_f).ok_or_else(invalid)?,"waiting"=>ctx.t("tracker.price_waiting"),_=>"—".into()};
+        let placeholder=match source{"waiting"=>ctx.t("tracker.price_waiting"),_=>"—".into()};
         let disabled=if source=="waiting"{" disabled"}else{""};
         let info=if matches!(source,"none"|"waiting"){format!("          <span class=\"tracker-row__info\" role=\"button\" tabindex=\"0\" aria-label=\"{title}\"\n                data-controller=\"tooltip\" data-tooltip-fixed-value=\"true\"\n                data-action=\"click->tooltip#toggle keydown.enter->tooltip#toggle keydown.space->tooltip#toggle:prevent focus->tooltip#showTooltip blur->tooltip#hideTooltip mouseenter->tooltip#showTooltip mouseleave->tooltip#hideTooltip\">\n            {}\n            <div class=\"tooltip tooltip--hint\">{title}</div>\n          </span>\n",include_str!("../../../templates/svg/_24x24_info.html"))}else{String::new()};
-        format!("      <form data-controller=\"form--submit\" action=\"{}\" accept-charset=\"UTF-8\" method=\"post\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" />{}\n        {}\n        <input type=\"number\" name=\"price\" id=\"price\"{value} step=\"any\" min=\"0\"{disabled} placeholder=\"{placeholder}\" title=\"{title}\" class=\"tracker-row__price__input\" data-action=\"change-&gt;form--submit#submit\" />\n        {}\n{info}</form>",path("/price"),escape(&ctx.csrf_token()),unit_field(d),if suffix{""}else{&unit},if suffix{&unit}else{""})
+        format!("      <form data-controller=\"form--submit\" action=\"{}\" accept-charset=\"UTF-8\" method=\"post\"><input type=\"hidden\" name=\"_method\" value=\"patch\" /><input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" />{}\n        {}\n        <input type=\"number\" name=\"price\" id=\"price\"{value} step=\"any\" min=\"0\"{disabled} placeholder=\"{placeholder}\" title=\"{title}\" class=\"tracker-row__price__input\" data-action=\"change-&gt;form--submit#submit\" />\n        {}\n{info}</form>",path("/price"),escape(&ctx.csrf_token()),unit_field(d),if suffix{""}else{&unit_small},if suffix{&unit_small}else{""})
     };
     let amount_cell=if user.hide_balances{String::new()}else{format!("<td>{}</td>",amount_as(&row.amount,labels.and_then(|l|l.label(row.id,crate::tracker::resolver::Side::Base)).map_or(crate::tracker::cash(&row.base),|l|l.is_cash()))?)};
     let money=if user.hide_balances{String::new()}else{format!("    <td class=\"tracker-row__value\">{}</td>\n    <td class=\"tracker-row__fee\">{}</td>\n",value.as_ref().map(|v|amount(v,&d.currency)).transpose()?.unwrap_or(NO_VALUE.into()),row.fee.as_ref().map(|f|figure(f,row.fee_currency.as_deref().unwrap_or(""))).transpose()?.unwrap_or(NO_VALUE.into()))};
