@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Undo only 2.x's sub-millisecond floating-point timestamp rounding. Canonical
 /// source evidence keeps integer milliseconds; ledger timestamps remain unchanged.
@@ -121,24 +121,40 @@ fn validate(b: &Bucket) -> Result<(),SyncError> {
         if !a.event.legacy(&a.raw,a.at).is_ok_and(|e|e.equivalent(&a.event)) {return Err(refused("unreadable retained identity evidence"))}}
     Ok(())
 }
-fn buckets(c: &Connection, key: &Key) -> Result<Vec<Bucket>,SyncError> {
+/// Every retained bucket of `key`'s account, in key order, each decoded, checked and handed to `f` in turn, then dropped
+/// (#1118: what is held is what `f` keeps). Every row is read before a bucket's refusal is returned, so a later SQL
+/// error still wins over it, and the first refusal in key order wins among refusals.
+fn for_each_bucket(c: &Connection, key: &Key, mut f: impl FnMut(Bucket)) -> Result<(),SyncError> {
     let mut stmt=c.prepare("SELECT key,value FROM app_configs WHERE key>=?1 AND key<?2 ORDER BY key")?;
-    let prefix=namespace(key);let texts=stmt.query_map(params![prefix,format!("{prefix}\u{7f}")],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
-    texts.into_iter().map(|(name,text)| {let b:Bucket=serde_json::from_str(&text).map_err(|_|refused("unreadable identity metadata"))?;
-        if name!=format!("{prefix}{}",hash(&b.legacy)) {return Err(refused("conflicting bucket digest"))}validate(&b)?;Ok(b)}).collect()
+    let prefix=namespace(key);let mut rows=stmt.query(params![prefix,format!("{prefix}\u{7f}")])?;
+    let mut pending=None;
+    while let Some(r)=rows.next()? {
+        let (name,text)=(r.get::<_,String>(0)?,r.get::<_,String>(1)?);
+        if pending.is_some() {continue}
+        let read=|| -> Result<Bucket,SyncError> {let b:Bucket=serde_json::from_str(&text).map_err(|_|refused("unreadable identity metadata"))?;
+            if name!=format!("{prefix}{}",hash(&b.legacy)) {return Err(refused("conflicting bucket digest"))}validate(&b)?;Ok(b)};
+        match read() {Ok(b)=>f(b),Err(e)=>pending=Some(e)}
+    }
+    pending.map_or(Ok(()),Err)
 }
 
 /// All rows, aliases, journal after-images, the marker and invalidation share the caller's fence.
 /// Existing rows are only read. Suppressions are checked before legacy matching or insertion.
 pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Input], now: DateTime<Utc>) -> Result<Outcome,SyncError> {
     ownership(c,cipher,key)?;
-    let retained=buckets(c,key)?;
+    // #1118: of the retained bindings, only those an input's identity names (and where), and every file twin's claim.
+    let wanted:HashSet<_>=input.iter().filter_map(|i|i.event.key().map(|k|k.digest())).collect();
+    let (mut moved_from,mut twins)=(vec![],vec![]);
+    for_each_bucket(c,key,|b| {
+        for a in &b.bindings {if let Some(d)=a.event.key().map(|k|k.digest()).filter(|d|wanted.contains(d)) {moved_from.push((d,b.legacy.clone()));}}
+        twins.extend(b.file_twins.into_iter().map(|t|(t.group,t.event.pair_key().map(|p|p.tuple().to_string()))));
+    })?;
     let mut groups:BTreeMap<String,(usize,Vec<&Input>)>=BTreeMap::new();
     for (n,i) in input.iter().enumerate() {if i.event.key().is_none() {return Err(refused("missing stable identity"))}
         let at=i.entry.transacted_at.ok_or_else(||refused("missing time"))?;
         if !i.event.legacy(&i.entry.raw.value,identity_ms(at)).is_ok_and(|e|e.equivalent(&i.event)) {return Err(refused("input context disagrees with raw identity"))}
         let legacy=bucket_id(&i.entry)?;
-        if retained.iter().any(|b|b.legacy!=legacy && b.bindings.iter().any(|a|a.event.key().is_some_and(|k|k.digest()==i.event.key().unwrap().digest()))) {
+        if moved_from.iter().any(|(d,l)|l!=&legacy && *d==i.event.key().unwrap().digest()) {
             return Err(refused("canonical identity moved to another legacy bucket"));
         }
         groups.entry(legacy).or_insert_with(||(n,vec![])).1.push(i);}
@@ -147,9 +163,9 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
     // conversions of one coin's same amount a second apart cannot both happen (the first empties the balance), and the
     // second's bucket is still refused, so nothing wrong is published.
     let mut claims:std::collections::HashMap<String,String>=std::collections::HashMap::new();
-    for t in retained.iter().flat_map(|b|&b.file_twins) {
-        let pair=t.event.pair_key().ok_or_else(||refused("unreadable identity metadata"))?.tuple().to_string();
-        if claims.insert(t.group.clone(),pair.clone()).is_some_and(|q|q!=pair) {return Err(refused("possible nil-ID/CSV twin"))}
+    for (group,pair) in twins {
+        let pair=pair.ok_or_else(||refused("unreadable identity metadata"))?;
+        if claims.insert(group,pair.clone()).is_some_and(|q|q!=pair) {return Err(refused("possible nil-ID/CSV twin"))}
     }
     let mut out=Outcome::default();
     let mut groups:Vec<_>=groups.into_iter().collect();groups.sort_by_key(|(_, (n,_))|*n);
@@ -334,7 +350,33 @@ pub fn warned(error: &SyncError) -> Option<Vec<String>> {
 #[allow(clippy::too_many_arguments)]
 pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries: &[Entry], unit: &str, origin: &'static str, accept: bool, now: DateTime<Utc>) -> Result<(Outcome,Vec<String>),SyncError> {
     ownership(c,cipher,key)?;
-    let bindings:Vec<_>=buckets(c,key)?.into_iter().flat_map(|b|b.bindings).collect();
+    // #1118: only the retained bindings some file row could reach, a superset of every use below (stream order kept):
+    // its id; an id-less row of a compatible kind and its coin, timed in its window (`fits`); or, for a suppressed
+    // binding, any row of a compatible kind its coin and time do not rule out (the suppressed-overlap check).
+    let class=|kind:i64|if kind==7 {6} else {kind};
+    let ids:HashSet<&str>=entries.iter().filter_map(|e|e.tx_id.as_deref()).collect();
+    let mut free:HashMap<(i64,&str),Vec<i64>>=HashMap::new();let mut all:HashMap<(i64,&str),Vec<i64>>=HashMap::new();let mut loose=vec![];
+    for e in entries {match (e.base_currency.as_deref(),e.transacted_at) {
+        (Some(coin),Some(t))=>{let (k,t)=((class(e.entry_type),coin),t.timestamp_millis());all.entry(k).or_default().push(t);if e.tx_id.is_none() {free.entry(k).or_default().push(t);}}
+        (coin,t)=>loose.push((class(e.entry_type),coin,t.map(|t|t.timestamp_millis()))),
+    }}
+    for times in free.values_mut().chain(all.values_mut()) {times.sort_unstable()}
+    let reach=|a:&Binding| -> bool {
+        if ids.contains(a.tx_id.as_str()) {return true}
+        // `window`'s bounds: Ok(None) when it has none; Err on an overflow `window` itself would not survive, which
+        // any row that would evaluate it reaches.
+        let span:Result<Option<(i64,i64)>,()>=if a.kind==5 {match a.raw["completeTime"].as_str().and_then(|t|chrono::NaiveDateTime::parse_from_str(t,"%Y-%m-%d %H:%M:%S").ok()) {
+                None=>Ok(None),Some(t)=>{let at=t.and_utc().timestamp_millis();at.checked_sub(1000).zip(at.checked_add(1000)).map(Some).ok_or(())}}}
+            else if a.kind==4 {a.at.checked_add(600_000).map(|to|Some((a.at,to))).ok_or(())}
+            else {a.at.checked_sub(1000).zip(a.at.checked_add(1000)).map(Some).ok_or(())};
+        let inside=|t:i64|match span {Ok(Some((from,to)))=>t>=from && t<=to,_=>true};
+        let met=|v:&Vec<i64>,windowless:bool|match span {Ok(Some((from,_)))=>v.get(v.partition_point(|t|*t<from)).is_some_and(|t|inside(*t)),Ok(None)=>windowless,Err(())=>true};
+        let k=(class(a.kind),a.coin.as_str());
+        free.get(&k).is_some_and(|v|met(v,false)) || a.suppressed && (all.get(&k).is_some_and(|v|met(v,true))
+            || loose.iter().any(|(kind,coin,t)|*kind==k.0 && coin.is_none_or(|c|c==a.coin) && t.is_none_or(inside)))
+    };
+    let mut bindings=vec![];
+    for_each_bucket(c,key,|b|bindings.extend(b.bindings.into_iter().filter(|a|reach(a))))?;
     let mut units:BTreeMap<crate::sync::activities::Text,(usize,Vec<&Entry>)>=BTreeMap::new();
     for (n,e) in entries.iter().enumerate(){units.entry(e.group_id.clone().unwrap_or_else(||format!("row:{n}").into())).or_insert_with(||(n,vec![])).1.push(e);}
     let mut out=Outcome::default();let mut used=HashSet::new();let mut fallback=vec![];
