@@ -6,6 +6,10 @@ import { morphElements } from "@hotwired/turbo";
 // one answering the preview on screen, of the same visit and the same bot. Every other render —
 // another page, a refresh, a first visit, Back — is Turbo's own replace.
 //
+// The page that answers a display-currency change morphs too: only its figures changed, and a replace
+// would move the open settings menu (turbo-permanent) into the new body, which replays its zoom-in and
+// measures the currency chip mid-zoom.
+//
 // Inside the morph, an element whose behaviour is set when it connects (a Stimulus controller, a
 // frame that still has to load, a stream subscription) is either kept, when the server sent it
 // exactly as it stands, or swapped whole for the new one, as a replace would. So no controller has
@@ -16,6 +20,12 @@ let visits = 0;
 // by any other visit — a navigation that overtakes the preview must not morph into it.
 let preview = null;
 let swaps = null;
+// The visit that follows an accepted display-currency change: true until it starts, then its number.
+let currency = null;
+
+addEventListener("turbo:submit-end", (event) => {
+  if (event.detail.success && event.target.action?.endsWith("/settings/update_display_currency")) currency = true;
+});
 
 // The bot a body shows, by the id of its columns (dom_id(bot, :columns)); null off a bot page.
 const botOf = (body) => body.querySelector("turbo-frame#bot .columns[id]")?.id ?? null;
@@ -23,6 +33,7 @@ const botOf = (body) => body.querySelector("turbo-frame#bot .columns[id]")?.id ?
 addEventListener("turbo:visit", () => {
   visits += 1;
   preview = null;
+  currency = currency === true ? visits : null;
 });
 
 addEventListener("turbo:render", () => {
@@ -35,7 +46,8 @@ addEventListener("turbo:before-render", (event) => {
   preview = null;
   // Turbo marks <html> for an incoming preview before this event: a preview never morphs.
   if (document.documentElement.hasAttribute("data-turbo-preview")) return;
-  if (!eligible || eligible.visit !== visits || botOf(event.detail.newBody) !== eligible.bot) return;
+  const revisit = eligible && eligible.visit === visits && botOf(event.detail.newBody) === eligible.bot;
+  if (!revisit && currency !== visits) return;
 
   // The renderer still runs Bardo around `render`, and Bardo moving permanent nodes behind a morph
   // leaves a clone beside the original. With their twins unmarked its map is empty; the morph itself
