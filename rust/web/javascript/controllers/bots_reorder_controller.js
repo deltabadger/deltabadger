@@ -16,6 +16,24 @@ export default class extends Controller {
 
   connect() {
     this.savedOrder = this.ids
+    // Bound here, not in data-action: the grid's markup is 2.x's, pinned by the page tests.
+    this.open = this.open.bind(this)
+    this.element.addEventListener("click", this.open)
+  }
+
+  disconnect() {
+    this.element.removeEventListener("click", this.open)
+  }
+
+  // A row is one link but for its controls: the tile's <a> holds only the figures, and the pills, the name, the venue and
+  // the status sit beside it. A click anywhere else in the tile follows that link; a modified click opens it in a new tab.
+  // The merge mode's click, in the capture phase, stops before this.
+  open(event) {
+    if (event.defaultPrevented || event.target.closest("a, button, form, input, select, label, .dropdown-wrapper")) return
+    const link = event.target.closest(".bot-tile")?.querySelector(":scope > a[href]")
+    if (!link) return
+    if (event.metaKey || event.ctrlKey || event.shiftKey) window.open(link.href, "_blank")
+    else link.click()
   }
 
   // dragstart is dispatched at the *source node* — the tile — so `event.target` there is useless

@@ -99,6 +99,11 @@ sv:
         mode_system: 'System'
         mode_light: 'Ljust'
         mode_dark: 'Mörkt'
+        screen_saver: 'Skärmsläckare'
+        screen_saver_never: 'Aldrig'
+        screen_saver_1: '1 min'
+        screen_saver_5: '5 min'
+        screen_saver_15: '15 min'
         show_balances: 'Visa saldon'
         about: Om
         telegram: 'Telegram'

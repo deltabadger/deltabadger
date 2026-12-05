@@ -102,6 +102,7 @@ it:
             archived: "Archiviato"
             next_try: "Prossimo tentativo in"
             waiting: "In attesa che tutte le condizioni siano soddisfatte"
+            data_stale: "In attesa di dati di mercato aggiornati"
             listening: "In ascolto"
             market_opens_in: "Il mercato apre tra"
             market_closed: "Il mercato è chiuso al momento."

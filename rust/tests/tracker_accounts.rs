@@ -244,7 +244,8 @@ async fn get(app: &deltabadger::web::App, c: &Connection, owner: i64, path: &str
 }
 /// The chip of the switch whose `data-value` is `value`, as rendered.
 fn chip<'a>(body: &'a str, value: &str) -> Option<&'a str> {
-    let at = body.find(&format!("data-value=\"{value}\""))?;
+    // The scope chips only: the settings menu's segmented options carry data-values too (the screen saver's "1").
+    let at = body.find(&format!("data-value=\"{value}\" data-turbo-frame=\"tracker_scope\""))?;
     let start = body[..at].rfind("<a ")?;
     Some(&body[start..start + body[start..].find("</a>")?])
 }

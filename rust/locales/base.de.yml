@@ -99,6 +99,11 @@ de:
         mode_system: 'System'
         mode_light: 'Hell'
         mode_dark: 'Dunkel'
+        screen_saver: 'Bildschirmschoner'
+        screen_saver_never: 'Nie'
+        screen_saver_1: '1 Min.'
+        screen_saver_5: '5 Min.'
+        screen_saver_15: '15 Min.'
         show_balances: 'Guthaben einblenden'
         about: Über
         telegram: Telegram

@@ -102,6 +102,7 @@ cs:
             archived: "Archivováno"
             next_try: "Další pokus za"
             waiting: "Čekání na splnění všech podmínek"
+            data_stale: "Čekání na aktuální tržní data"
             listening: "Naslouchám"
             market_opens_in: "Trh se otevírá za"
             market_closed: "Trh je momentálně uzavřen."

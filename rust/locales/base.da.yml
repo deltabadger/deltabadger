@@ -99,6 +99,11 @@ da:
         mode_system: 'System'
         mode_light: 'Lyst'
         mode_dark: 'Mørkt'
+        screen_saver: 'Pauseskærm'
+        screen_saver_never: 'Aldrig'
+        screen_saver_1: '1 min.'
+        screen_saver_5: '5 min.'
+        screen_saver_15: '15 min.'
         show_balances: 'Vis saldi'
         about: Om
         telegram: 'Telegram'

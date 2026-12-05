@@ -102,6 +102,7 @@ da:
             archived: "Arkiveret"
             next_try: "Næste forsøg om"
             waiting: "Venter på, at alle betingelser opfyldes"
+            data_stale: "Venter på opdaterede markedsdata"
             listening: "Lytter"
             market_opens_in: "Markedet åbner om"
             market_closed: "Markedet er lukket nu."

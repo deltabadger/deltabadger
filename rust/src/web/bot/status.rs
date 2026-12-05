@@ -326,6 +326,12 @@ pub fn low_funds(c: &Connection, bot: &Bot) -> Result<bool, WebError> {
     Ok(free < buffer)
 }
 
+/// Whether the engine's tick would refuse this bot for stale reference data or a stale ledger (tick.rs, staleness::stale).
+fn held_stale(c: &Connection, id: i64, now: DateTime<Utc>) -> Result<bool, WebError> {
+    let bot = crate::engine::model::load_bot(c, id).map_err(|e| super::data(format!("{e:?}")))?;
+    Ok(crate::engine::staleness::stale(c, &bot, now).map_err(|e| super::data(format!("{e:?}")))?.is_some())
+}
+
 pub struct Status {
     pub bar: String,
     pub progress: String,
@@ -389,22 +395,28 @@ pub fn render_unsaved(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, stored: 
         BotStatus::Scheduled | BotStatus::Retrying => {
             let scheduled = bot.status == BotStatus::Scheduled;
             let end = match &scheduled_timing { Some((_, end)) => *end, None => timing()?.1 };
-            let failure = bot.last_order.as_ref().filter(|order| order.failed).and_then(|order| humanized_error(bot, &order.error_messages, ctx.locale));
-            let prefix = if !scheduled {
-                Some(match failure {
-                    Some(error) => format!("{} - {}", i18n::text(ctx.locale, "bot.messages.failed_status_bar_explanation", &[("error_message", i18n::Arg::Text(&error))]), t("bot.status.next_try")),
-                    None => t("bot.status.next_try"),
-                })
+            // Past due and not placed: the engine refuses a tick on stale reference data (staleness::stale) and keeps the
+            // bot scheduled, so the countdown would sit at 0s with no reason. Asked only when overdue, which is rare.
+            if end.is_some_and(|end| end <= ctx.now) && held_stale(c, bot.id, ctx.now)? {
+                (text, dots) = (Some(t("bot.status.data_stale")), true);
             } else {
-                let closed = bot.transient.get("waiting_for_market_open").filter(|flag| !flag.is_null() && **flag != serde_json::Value::Bool(false)).map(|_| t("bot.status.market_closed"));
-                low = low_funds(c, bot)?;
-                match (closed, low) {
-                    (Some(closed), true) => Some(format!("{closed} · {}", t("bot.status.low_funds"))),
-                    (None, true) => Some(t("bot.status.low_funds")),
-                    (closed, false) => closed,
-                }
-            };
-            countdown = Some(Countdown { scheduled: scheduled && !low, end: end.map(iso8601), prefix });
+                let failure = bot.last_order.as_ref().filter(|order| order.failed).and_then(|order| humanized_error(bot, &order.error_messages, ctx.locale));
+                let prefix = if !scheduled {
+                    Some(match failure {
+                        Some(error) => format!("{} - {}", i18n::text(ctx.locale, "bot.messages.failed_status_bar_explanation", &[("error_message", i18n::Arg::Text(&error))]), t("bot.status.next_try")),
+                        None => t("bot.status.next_try"),
+                    })
+                } else {
+                    let closed = bot.transient.get("waiting_for_market_open").filter(|flag| !flag.is_null() && **flag != serde_json::Value::Bool(false)).map(|_| t("bot.status.market_closed"));
+                    low = low_funds(c, bot)?;
+                    match (closed, low) {
+                        (Some(closed), true) => Some(format!("{closed} · {}", t("bot.status.low_funds"))),
+                        (None, true) => Some(t("bot.status.low_funds")),
+                        (closed, false) => closed,
+                    }
+                };
+                countdown = Some(Countdown { scheduled: scheduled && !low, end: end.map(iso8601), prefix });
+            }
         }
         BotStatus::Created | BotStatus::Deleted => {}
     }

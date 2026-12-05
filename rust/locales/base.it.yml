@@ -99,6 +99,11 @@ it:
         mode_system: 'Sistema'
         mode_light: 'Chiaro'
         mode_dark: 'Scuro'
+        screen_saver: 'Salvaschermo'
+        screen_saver_never: 'Mai'
+        screen_saver_1: '1 min'
+        screen_saver_5: '5 min'
+        screen_saver_15: '15 min'
         show_balances: 'Mostra saldi'
         about: Chi siamo
         telegram: 'Telegram'

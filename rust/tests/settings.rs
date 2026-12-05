@@ -4721,3 +4721,23 @@ async fn the_web_key_walkthrough_has_no_stable_ip_note() {
     assert!(answer.body.contains("sheet__prose"), "the walkthrough's pane");
     assert!(!answer.body.contains("data-turbo-frame=\"_top\">Get a stable IP"), "{}", answer.body);
 }
+
+/// D-SCREEN-SAVER: the menu's choice is the browser's cookie, answered by an empty stream (the page and its open menu
+/// stay as they are); nothing is written to the database, and a value the menu does not offer is refused.
+#[tokio::test(flavor = "current_thread")]
+async fn screen_saver_choice_is_a_cookie_and_writes_no_row() {
+    let server = MockServer::start().await;
+    let mut h = Harness::new(server.uri()).await;
+    let before = h.snapshot();
+    let saved = h.submit("PATCH", "/settings/update_screen_saver", &[("screen_saver", "15")], Csrf::Header).await;
+    assert_eq!(saved.status, 200);
+    assert_eq!(saved.body, "");
+    assert!(saved.headers.iter().any(|(n, v)| n == "content-type" && v.starts_with("text/vnd.turbo-stream.html")));
+    assert!(saved.headers.iter().any(|(n, v)| n == "set-cookie" && v == "screen_saver=15; path=/; max-age=31536000; samesite=lax"));
+    for refused in ["7", "", "never; path=/x"] {
+        let answer = h.submit("PATCH", "/settings/update_screen_saver", &[("screen_saver", refused)], Csrf::Header).await;
+        assert_eq!(answer.status, 400, "{refused:?}");
+        assert!(!answer.headers.iter().any(|(n, v)| n == "set-cookie" && v.starts_with("screen_saver=")), "{refused:?}");
+    }
+    assert_eq!(h.snapshot(), before);
+}

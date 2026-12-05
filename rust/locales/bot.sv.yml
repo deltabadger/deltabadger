@@ -102,6 +102,7 @@ sv:
             archived: "Arkiverad"
             next_try: "Nästa försök om"
             waiting: "Väntar på att alla villkor ska uppfyllas"
+            data_stale: "Väntar på aktuella marknadsdata"
             listening: "Lyssnar"
             market_opens_in: "Marknaden öppnar om"
             market_closed: "Marknaden är stängd nu."
