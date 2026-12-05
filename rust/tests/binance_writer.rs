@@ -1343,9 +1343,11 @@ fn a_deleted_retained_dust_leg_gives_one_refusal_in_either_leg_order() {
         let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
         write(c,&key,&pair("p1","BTC")).unwrap();
         c.execute("DELETE FROM account_transactions WHERE entry_type=?1",[gone]).unwrap();
-        let mut lines:Vec<String>=dust_file(&["BTC"]).lines().map(str::to_string).collect();if flip {lines.swap(1,2);}
-        let file=lines.join("\n")+"\n";let before=state(c);
-        let answer=import(c,&key,"binance",&file);
+        // A Deltabadger CSV keeps the file's leg order (the Binance reader always puts the outgoing leg first).
+        let (out,inn)=("2026-08-17T10:00:00Z,swap_out,BTC,1,,,,,binance,,dust_x,","2026-08-17T10:00:00Z,swap_in,BNB,0.09,,,,,binance,,dust_x,");
+        let file=format!("{}\n{}\n{}\n",deltabadger::web::tracker::CSV_HEADERS.join(","),if flip {inn} else {out},if flip {out} else {inn});
+        let before=state(c);
+        let answer=import(c,&key,"deltabadger",&file);
         assert!(matches!(&answer,Ok(Answer::Refused(r)) if r=="CSV alias points to deleted row"),"gone {gone}, flipped {flip}: {answer:?}");
         assert_eq!(state(c),before);
     }}
@@ -1366,4 +1368,6 @@ fn a_dust_pair_naming_a_held_or_shared_id_is_the_files_refusal_not_a_database_er
     assert!(matches!(answer,Ok(Answer::Written{imported:2,..})),"{answer:?}");
     let before=state(c);let answer=import(c,&key,"deltabadger",&file("2","o1","i1"));
     assert!(refused(&answer),"a held id, its amount changed: {answer:?}");assert_eq!(state(c),before);
+    let answer=import(c,&key,"deltabadger",&file("3","o2","i1"));
+    assert!(refused(&answer),"a held incoming id beside a fresh outgoing one: {answer:?}");assert_eq!(state(c),before);
 }
