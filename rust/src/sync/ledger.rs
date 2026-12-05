@@ -879,12 +879,22 @@ struct Stored { id: i64, tx_id: Option<String>, entry_type: i64, base_currency: 
 
 /// The stored rows `tail` (conditions on `account_transactions`, then an order) selects, in its order.
 fn stored_rows(c: &Connection, scope: &crate::venue_ids::Scope, tail: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<Stored>, SyncError> {
+    stored_rows_where(c, scope, tail, p, |_| true)
+}
+
+/// #1118: `stored_rows`, keeping only the rows `keep` accepts, each decoded and judged as it is read: what is held
+/// grows with the rows kept, not with the rows read.
+fn stored_rows_where(c: &Connection, scope: &crate::venue_ids::Scope, tail: &str, p: &[&dyn rusqlite::ToSql], keep: impl Fn(&Stored) -> bool) -> Result<Vec<Stored>, SyncError> {
     let mut s = c.prepare(&format!("SELECT id, {}, entry_type, base_currency, group_id, transacted_at, raw_data FROM account_transactions {tail}", scope.row_id("account_transactions")))?;
-    let rows = s.query_map(p, |r| Ok((Stored { id: r.get(0)?, tx_id: r.get(1)?, entry_type: r.get(2)?, base_currency: r.get(3)?, group_id: r.get(4)?, at: None, raw: Value::Null },
-                                      r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?)))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(rows.into_iter().map(|(row, at, raw)| Stored {
-        at: at.and_then(|t| parse_time(&t).ok()), raw: raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or(Value::Null), ..row
-    }).collect())
+    let mut rows = s.query(p)?;
+    let mut kept = Vec::new();
+    while let Some(r) = rows.next()? {
+        let row = Stored { id: r.get(0)?, tx_id: r.get(1)?, entry_type: r.get(2)?, base_currency: r.get(3)?, group_id: r.get(4)?,
+                           at: r.get::<_, Option<String>>(5)?.and_then(|t| parse_time(&t).ok()),
+                           raw: r.get::<_, Option<String>>(6)?.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or(Value::Null) };
+        if keep(&row) { kept.push(row) }
+    }
+    Ok(kept)
 }
 
 /// #same_events: the stored rows of `scope` (more conditions) of the entry's currency and amount and of `entry_type`,
@@ -1092,10 +1102,9 @@ fn api_rows_for(c: &Connection, key: &Key, e: &Entry) -> Result<Vec<Stored>, Syn
         let to = at.checked_add_signed(Duration::seconds(1)).ok_or_else(|| SyncError("a time at the end of the calendar".into()))?;
         format!("transacted_at < '{}'", sql_time(to))
     };
-    let rows = stored_rows(c, &key.scope, &format!("WHERE user_id = ?1 AND exchange_id = ?2 AND {} AND {} AND entry_type = ?3 AND base_currency IS ?4 AND {window} ORDER BY id",
-                                       key.scope.rows("account_transactions"), key.scope.has_id("account_transactions")),
-                           params![key.user_id, key.exchange_id, e.entry_type, e.base_currency])?;
-    Ok(rows.into_iter().filter(|r| api_transfer_row(r) && pairs(r, e)).collect())
+    stored_rows_where(c, &key.scope, &format!("WHERE user_id = ?1 AND exchange_id = ?2 AND {} AND {} AND entry_type = ?3 AND base_currency IS ?4 AND {window} ORDER BY id",
+                                              key.scope.rows("account_transactions"), key.scope.has_id("account_transactions")),
+                      params![key.user_id, key.exchange_id, e.entry_type, e.base_currency], |r| api_transfer_row(r) && pairs(r, e))
 }
 
 /// #file_twin_at: the export row's date a stored API row was stamped with, if it reads as one.

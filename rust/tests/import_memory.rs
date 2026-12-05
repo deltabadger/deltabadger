@@ -276,3 +276,43 @@ fn a_long_coin_held_on_another_account_is_named_once_in_the_evidence() {
     // The account question, each account's held rows under its option.
     assert!(matches!(&answer, run::Answer::Ambiguous(choices) if choices.iter().any(|c| c.notes.iter().any(|w| matches!(w, run::Warning::Existing(per) if per[0].1 == legs)))), "{answer:?}");
 }
+
+/// #1118: a file withdrawal against `history` earlier API withdrawals of its coin (half without `completeTime`, half
+/// completed days before, each of the twin's amount and about 1 KiB of raw) and one API withdrawal requested days earlier that completed at
+/// the file row's time: the twin is stamped and the row is a duplicate, holding what grows with the rows that pair, not
+/// with the history read.
+fn file_withdrawal_against(history: usize) -> usize {
+    let (b, _lock) = binance();
+    let c = &b.o.primary;
+    let insert = |tx_id: &str, at: &str, raw: &serde_json::Value| -> i64 {
+        c.execute("INSERT INTO account_transactions (user_id, api_key_id, exchange_id, entry_type, base_currency, base_amount, tx_id, transacted_at, raw_data, \
+                   manual_values, transfer_link_rejected, created_at, updated_at) VALUES (?1, ?2, ?3, 5, 'BTC', 1, ?4, ?5, ?6, '{}', 0, ?5, ?5)",
+                  rusqlite::params![b.key.user_id, b.key.id, b.key.exchange_id, tx_id, at, raw.to_string()]).unwrap();
+        c.last_insert_rowid()
+    };
+    let pad = "p".repeat(1024);
+    for n in 0..history {
+        let mut raw = json!({"id": format!("w{n}"), "coin": "BTC", "amount": "1", "transactionFee": "0.01", "applyTime": "2026-08-10 10:00:00", "pad": pad});
+        if n % 2 == 0 { raw["completeTime"] = json!("2026-08-10 11:00:00"); }
+        insert(&format!("hash-w{n}"), "2026-08-10 10:00:00", &raw);
+    }
+    let twin = insert("hash-twin", "2026-08-12 10:00:00", &json!({"id": "twin", "coin": "BTC", "amount": "1", "transactionFee": "0.01",
+                                                                  "applyTime": "2026-08-12 10:00:00", "completeTime": "2026-08-17 10:00:00"}));
+    let entry = Entry { entry_type: 5, base_currency: Some("BTC".into()), base_amount: deltabadger::v2::BigDec::parse("1.01").unwrap(), quote_currency: None,
+                        quote_amount: None, fee_currency: None, fee_amount: None, tx_id: None, group_id: None, description: None,
+                        transacted_at: Some("2026-08-17T10:00:00Z".parse().unwrap()), raw: Raw::from_value(json!({"operation": "Withdraw"})) };
+    let tx = model::immediate(c).unwrap();
+    let fenced = model::fence_versions(&tx, &[]).unwrap();
+    let (out, held) = peak(|| sync::ledger::store_file(&fenced, &b.key, vec![entry], "binance", now()).unwrap());
+    assert_eq!((out.imported, out.duplicates), (0, 1), "the file row is the twin's export copy");
+    let stamped: Vec<(i64, String)> = fenced.prepare("SELECT id, json_extract(raw_data, '$.file_twin_at') FROM account_transactions WHERE json_extract(raw_data, '$.file_twin_at') IS NOT NULL")
+        .unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(stamped, [(twin, "2026-08-17T10:00:00.000000Z".to_string())]);
+    held
+}
+
+#[test]
+fn a_file_withdrawal_holds_no_withdrawal_history() {
+    let (few, many) = (file_withdrawal_against(50), file_withdrawal_against(5000));
+    assert!(many < few + 256 * 1024, "50 stored withdrawals held {few} bytes, 5000 held {many}");
+}
