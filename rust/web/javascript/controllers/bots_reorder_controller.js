@@ -16,6 +16,13 @@ export default class extends Controller {
 
   connect() {
     this.savedOrder = this.ids
+    // Bound here, not in data-action: the grid's markup is 2.x's, pinned by the page tests.
+    this.open = this.open.bind(this)
+    this.element.addEventListener("click", this.open)
+  }
+
+  disconnect() {
+    this.element.removeEventListener("click", this.open)
   }
 
   // A row is one link but for its controls: the tile's <a> holds only the figures, and the pills, the name, the venue and
