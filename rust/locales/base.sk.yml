@@ -100,6 +100,11 @@ sk:
         mode_system: 'Systém'
         mode_light: 'Svetlý'
         mode_dark: 'Tmavý'
+        screen_saver: 'Šetrič obrazovky'
+        screen_saver_never: 'Nikdy'
+        screen_saver_1: '1 min'
+        screen_saver_5: '5 min'
+        screen_saver_15: '15 min'
         show_balances: 'Zobraziť zostatky'
         about: O nás
         telegram: 'Telegram'

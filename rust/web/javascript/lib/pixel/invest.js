@@ -29,7 +29,8 @@ const STOCK_HUES = [45, 140, 355, 268, 188, 24, 325, 215];
 export function createInvestAnimation(canvas, opts = {}) {
   // Deltabadger: the frame is 64 rows tall in the layout, but the canvas reaches up to the window's top edge, so the
   // plants grow on above it (`fit`): H and GROUND follow.
-  const W = 160, ROWS = 64;
+  // Deltabadger: the screen saver (D-SCREEN-SAVER) passes `width`, the window's width in logical pixels.
+  const W = opts.width || 160, ROWS = 64;
   let H = ROWS, GROUND = H - 1;
   const SPEED = 24;       // hero walk speed, logical px / s
   const GROWTH = opts.growth || 0.12;   // average stem growth, logical px / s
@@ -107,10 +108,13 @@ export function createInvestAnimation(canvas, opts = {}) {
   }
   setup(canvas);
 
-  let clip = false;
+  // Deltabadger: leaving, the garden dithers out: a 4x4 ordered-dither mask takes away more of its pixels each frame.
+  const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  let clip = false, dither = 0;
   function px(x, y, c) {
     x = Math.floor(x); y = Math.floor(y);
     if (clip && y >= GROUND) return;
+    if (dither && (BAYER[(y & 3) * 4 + (x & 3)] + 0.5) / 16 < dither) return;
     ctx.fillStyle = c;
     ctx.fillRect(x, y, 1, 1);
   }
@@ -158,7 +162,7 @@ export function createInvestAnimation(canvas, opts = {}) {
 
   // ---------- state ----------
   const rng = mulberry32(opts.seed ?? (Date.now() & 0xffffff));
-  let plants = [], particles = [], phase, phaseT, hero, coin, spot;
+  let plants = [], particles = [], phase, phaseT, hero, coin, spot, gone, fade = 0;
   let clock = 0;
 
   // The free spot nearest the middle at the widest spacing that still fits, so the garden spreads from the centre out
@@ -265,6 +269,13 @@ export function createInvestAnimation(canvas, opts = {}) {
       case 'turn': // a beat with the new coin before setting out
         if (phaseT > 0.5) startWalk();
         break;
+      case 'leave': { // Deltabadger: off the nearest edge, in two seconds at most, while the garden dithers out
+        const exit = hero.dir < 0 ? -10 : W + 2;
+        hero.x += hero.dir * Math.max(SPEED * 3, Math.abs(exit - hero.x) / Math.max(0.1, 2 - phaseT)) * dt;
+        fade = Math.min(1, fade + dt / 0.5);
+        if ((hero.x - exit) * hero.dir >= 0 && fade >= 1) { destroy(); gone(); }
+        break;
+      }
     }
 
     plants = plants.filter(p => clock - p.t0 < p.dieAt + WILT + SHRINK);
@@ -373,7 +384,7 @@ export function createInvestAnimation(canvas, opts = {}) {
   }
 
   function drawHero() {
-    const walking = phase === 'walkIn' || phase === 'walkOut';
+    const walking = phase === 'walkIn' || phase === 'walkOut' || phase === 'leave';
     const crouch = phase === 'kneel' || (phase === 'drop' && phaseT < 0.25) ? 1 : 0;
     const hop = phase === 'cheer'
       ? -Math.round(Math.abs(Math.sin(phaseT / 0.8 * 2 * Math.PI)) * 3) : 0;
@@ -389,30 +400,32 @@ export function createInvestAnimation(canvas, opts = {}) {
   function render() {
     ctx.clearRect(0, 0, W, H);
     clip = false;
+    dither = fade;
     drawGround();
     plants.slice().sort((a, b) => a.depth - b.depth).forEach(drawPlant); // back to front
+    for (const p of particles) px(p.x, p.y, C.dust);
     clip = true;
     if (coin) {
       const f = coin.landed ? 0 : SPIN[Math.floor(clock * 14) % 4];
       drawCoin(coin.x, Math.round(coin.y + coin.sink), f, hero.coin);
     }
+    dither = 0;
     drawHero();
     clip = false;
-    for (const p of particles) px(p.x, p.y, C.dust);
   }
 
   // ---------- loop ----------
-  hero = { x: EDGE[1], dir: -1 }; // from the right edge, facing left
+  hero = { x: opts.enter ? W : EDGE[1], dir: -1 }; // from the right edge (or, entering, just past it), facing left
   newCoin();
   startWalk();
-  let last = performance.now(), raf;
+  let last = performance.now(), raf, stopped = false;
   function frame(now) {
     const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
     fit();
     for (let i = 0; i < (opts.timeScale || 1); i++) update(dt);
     last = now;
     render();
-    raf = requestAnimationFrame(frame);
+    if (!stopped) raf = requestAnimationFrame(frame);
   }
   function start() { cancelAnimationFrame(raf); last = performance.now(); raf = requestAnimationFrame(frame); }
   start();
@@ -429,12 +442,25 @@ export function createInvestAnimation(canvas, opts = {}) {
     }
   }
 
+  function destroy() { stopped = true; cancelAnimationFrame(raf); }
+  // Deltabadger: the screen saver ends: the hero turns to the nearer edge and walks off, the garden dithers out, then
+  // the loop stops and `done` is called. Called again while leaving, it changes nothing.
+  function leave(done) {
+    if (phase === 'leave') return;
+    gone = done;
+    hero.dir = hero.x + 4 < W / 2 ? -1 : 1;
+    if (hero.pose === 'cheer') hero.pose = 'free';
+    coin = null;
+    go('leave');
+  }
+
   return {
     recolor,
+    leave,
     // Deltabadger: paused, the scene keeps its state and its clock stands still; attached again, it draws on.
     pause() { cancelAnimationFrame(raf); },
     attach(canvas) { setup(canvas); start(); },
-    destroy() { cancelAnimationFrame(raf); },
+    destroy,
   };
 }
 

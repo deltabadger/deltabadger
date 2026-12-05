@@ -34,6 +34,9 @@ pub struct Ctx {
     pub scheme: &'static str,
     /// D-MODE-SWITCH: "light" or "dark" when the `mode` cookie names one, "" for System (the OS decides). On `<html data-mode>`.
     pub mode: &'static str,
+    /// D-SCREEN-SAVER: the bots list's screen saver, after "1", "5" or "15" idle minutes or "never", as the
+    /// `screen_saver` cookie names it; "" when it names none (one minute).
+    pub screen_saver: &'static str,
 }
 
 /// The `scheme` cookie's value when it is one this build draws; anything else is the default.
@@ -51,6 +54,14 @@ pub fn mode(headers: &HeaderMap) -> &'static str {
 pub fn bots_grid(headers: &HeaderMap) -> bool {
     cookie(headers, "bots_view=", &["grid"]) == "grid"
 }
+
+/// The `screen_saver` cookie's value when it is one the Settings menu offers; anything else is the default.
+pub fn screen_saver(headers: &HeaderMap) -> &'static str {
+    cookie(headers, "screen_saver=", &SCREEN_SAVER)
+}
+
+/// D-SCREEN-SAVER: the Settings menu's choices, in its order.
+pub const SCREEN_SAVER: [&str; 4] = ["never", "1", "5", "15"];
 
 fn cookie(headers: &HeaderMap, prefix: &str, known: &[&'static str]) -> &'static str {
     headers.get_all(header::COOKIE).iter()
@@ -79,12 +90,18 @@ impl Ctx {
         let turbo_frame = turbo::frame(request.headers()).map(str::to_string);
         let stream = turbo::accepts_stream(request.headers());
         let (scheme, mode) = (scheme(request.headers()), mode(request.headers()));
-        Self { app, params, session, current, method: request.method().clone(), locale, nonce, now, turbo_frame, stream, scheme, mode }
+        let screen_saver = screen_saver(request.headers());
+        Self { app, params, session, current, method: request.method().clone(), locale, nonce, now, turbo_frame, stream, scheme, mode, screen_saver }
     }
 
     /// The Settings menu's chosen System/Light/Dark option (D-MODE-SWITCH).
     pub fn mode_option(&self) -> &'static str {
         if self.mode.is_empty() { "system" } else { self.mode }
+    }
+
+    /// The Settings menu's chosen screen saver option (D-SCREEN-SAVER).
+    pub fn screen_saver_option(&self) -> &'static str {
+        if self.screen_saver.is_empty() { "1" } else { self.screen_saver }
     }
 
     pub fn user(&self) -> Option<&User> {

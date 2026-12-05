@@ -99,6 +99,11 @@ el:
         mode_system: 'Σύστημα'
         mode_light: 'Φωτεινό'
         mode_dark: 'Σκοτεινό'
+        screen_saver: 'Προφύλαξη οθόνης'
+        screen_saver_never: 'Ποτέ'
+        screen_saver_1: '1 λεπ.'
+        screen_saver_5: '5 λεπ.'
+        screen_saver_15: '15 λεπ.'
         show_balances: 'Εμφάνιση υπολοίπων'
         about: Σχετικά
         telegram: 'Telegram'

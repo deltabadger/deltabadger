@@ -1,6 +1,6 @@
 //! The preference writes of SettingsController: the menu's display currency
 //! and balance switch, the tracker's cash switch, the account page's advanced-bots switch, and the admin's registration
-//! and email-notification settings.
+//! and email-notification settings; and the menu's screen saver (a cookie, D-SCREEN-SAVER).
 use super::view;
 use crate::{
     codec::format_time,
@@ -20,7 +20,7 @@ use axum::{
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// The PATCH actions this module answers.
-pub const ACTIONS: [&str; 7] = [
+pub const ACTIONS: [&str; 8] = [
     "update_display_currency",
     "update_hide_balances",
     "update_show_cash",
@@ -28,6 +28,7 @@ pub const ACTIONS: [&str; 7] = [
     "update_email_alerts",
     "update_registration",
     "update_email_notifications",
+    "update_screen_saver",
 ];
 
 /// SettingsController::REDACTED: a stored secret as the page shows it; submitted back, it keeps what is stored.
@@ -82,6 +83,7 @@ pub async fn write(app: App, ctx: Ctx, headers: HeaderMap) -> Result<Response, W
         "update_advanced_bots" => advanced_bots(app, ctx, user).await,
         "update_email_alerts" => email_alerts(app, ctx, user).await,
         "update_registration" => registration(app, ctx).await,
+        "update_screen_saver" => Ok(screen_saver(&ctx)),
         _ => email_notifications(app, ctx).await,
     }
 }
@@ -154,6 +156,17 @@ async fn hide_balances(app: App, ctx: Ctx, headers: HeaderMap, user: User) -> Re
         &format!("<turbo-stream{request_id} action=\"refresh\"></turbo-stream>"),
     );
     Ok(back(&app, &ctx, &headers, "/bots"))
+}
+
+/// D-SCREEN-SAVER: after how many idle minutes the bots list's screen saver starts, or "never". The browser's own choice,
+/// like the colour scheme: a `screen_saver` cookie, read by the page's script and by the menu that shows it. Answered by
+/// an empty stream, so nothing on the page is drawn again and the menu stays open; anything not offered is a 400.
+fn screen_saver(ctx: &Ctx) -> Response {
+    let Some(value) = ctx.params.form("screen_saver").filter(|v| layout::SCREEN_SAVER.contains(v)) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let cookie = format!("screen_saver={value}; path=/; max-age=31536000; samesite=lax");
+    ([(header::CONTENT_TYPE, turbo::CONTENT_TYPE.to_string()), (header::SET_COOKIE, cookie)], "").into_response()
 }
 
 /// `tracker_settings` merged with `show_cash` as submitted; back to the tracker.

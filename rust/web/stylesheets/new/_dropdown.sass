@@ -161,6 +161,9 @@
             align-items: center
             justify-content: space-between
             gap: 2rem
+            // D-SCREEN-SAVER: its label stays on one line; a picker that no longer fits beside it folds (segmented).
+            > span
+                white-space: nowrap
         // A row that holds a CONTROL rather than a label: the track brings its own inset and its
         // own hit areas, so the row gives it the width instead of a reading margin, and takes no
         // hover of its own — the thing being pointed at is inside it.

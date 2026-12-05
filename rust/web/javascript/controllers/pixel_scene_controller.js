@@ -12,7 +12,7 @@ import { createWithdrawAnimation } from "../lib/pixel/withdraw"
 // A colour is a variable, or [a, b, t]: t of the way from variable a to variable b.
 // The plants sit back: every tone a step toward the page, and the nearest ones no lighter than that (depthFront 0).
 const PLANTS = { bg: "--paper", stem: ["--concrete", "--paper", 0.25], leaf: ["--stone", "--paper", 0.25], leafL: ["--ash", "--paper", 0.35] }
-const SCENES = {
+export const SCENES = {
   invest: {
     create: createInvestAnimation,
     keep: true,
@@ -66,7 +66,7 @@ const light = (hex) => { const [r, g, b] = rgb(hex); return 0.2126 * r + 0.7152 
 
 // The libraries mix colours as #rrggbb; a variable in any other form keeps the library's own colour. A source starting
 // with # is a colour as it is.
-function themed(scene) {
+export function themed(scene) {
   const style = getComputedStyle(document.documentElement)
   const read = (name) => long(name.startsWith("#") ? name : style.getPropertyValue(name).trim())
   const paper = read("--paper")
