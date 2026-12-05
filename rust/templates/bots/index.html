@@ -28,7 +28,7 @@
     <span class="bots-table__num bots-table__money">{{ v.t("bot.table.invested")|safe }}</span><span class="bots-table__num bots-table__money">{{ v.t("bot.table.value")|safe }}</span>
     <span class="bots-table__num">{{ v.t("data_labels.pnl")|safe }}</span><span></span><span></span><span></span>
   </div>
-  <div class="itiles{% if !grid %} itiles--table{% endif %}" data-controller="bots-reorder{% if refresh.is_some() %} broadcast--on-connect{% endif %}" data-bots-reorder-url-value="{{ v.path("/bots/reorder") }}" data-action="pointerdown->bots-reorder#pointerdown dragstart->bots-reorder#dragstart drag->bots-reorder#drag dragover->bots-reorder#dragover drop->bots-reorder#drop dragend->bots-reorder#dragend"{% if let Some(args) = refresh %} data-broadcast--on-connect-method-value="pnl_update" data-broadcast--on-connect-method-args-value="{{ args }}"{% endif %}>
+  <div class="itiles{% if !grid %} itiles--table{% endif %}" data-controller="bots-reorder{% if refresh.is_some() %} broadcast--on-connect{% endif %}" data-bots-reorder-url-value="{{ v.path("/bots/reorder") }}" data-action="click->bots-reorder#open pointerdown->bots-reorder#pointerdown dragstart->bots-reorder#dragstart drag->bots-reorder#drag dragover->bots-reorder#dragover drop->bots-reorder#drop dragend->bots-reorder#dragend"{% if let Some(args) = refresh %} data-broadcast--on-connect-method-value="pnl_update" data-broadcast--on-connect-method-args-value="{{ args }}"{% endif %}>
 {% for tile in tiles %}
     {% include "bots/_tile.html" %}
 {% endfor %}
