@@ -39,10 +39,15 @@ $line: 1px solid color-mix(in srgb, var(--concrete) 22%, transparent)
         box-shadow: none
         border-radius: 0
         border-top: $line
-        // Every cell's text as the status's ("Paused"): one size, one weight.
+        // Every cell's text in the other tables' type (.table): one size, one weight, the unit lighter.
         font-size: 1.75rem
-        font-weight: 600
+        font-weight: 500
         line-height: 3rem
+        small
+            color: var(--stone)
+        // The tile's own weights (its P/L, its status) give way to the row's.
+        .bot-tile__pnl, .bot-tile__pnl *, .bot-control__status, .bot-control__status__text
+            font-weight: inherit
         &:hover
             background: color-mix(in srgb, var(--concrete) 6%, transparent)
         > a, .bot-tile__header, .bot-tile__hgroup, .bot-control, .bot-control__row
