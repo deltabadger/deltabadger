@@ -408,6 +408,9 @@ pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries:
                 let mut raw:Value=serde_json::from_str(row["raw_data"].as_str().ok_or_else(||refused("missing CSV candidate raw data"))?).map_err(|_|refused("unreadable CSV candidate raw data"))?;
                 if let Some(raw)=raw.as_object_mut(){raw.remove("file_twin_at");}
                 if !a.event.legacy(&raw,a.at).is_ok_and(|e|e.equivalent(&a.event)) {return Err(refused("CSV candidate identity changed"))}
+            }
+            // #1110: every alias row is read before any group is counted, so a deleted leg is one refusal in either leg order.
+            for a in pair {
                 if dust && c.query_row(&format!("SELECT count(*) FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND group_id=?3",mine(key)),params![key.user_id,key.exchange_id,a.group],|r|r.get::<_,i64>(0))?!=2 {return Err(refused("CSV candidate is not one whole pair"))}
             }
             out.duplicates+=rows.len();continue;
@@ -511,6 +514,11 @@ fn csv_dust_from(c:&FencedTransaction<'_>, key:&Key, rows:&[&Entry], used:&mut H
     let group=format!("dustcsv_a12_v1_{}",hash(&tuple));
     let occupied:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND group_id=?3)",mine(key)),params![key.user_id,key.exchange_id,group],|r|r.get(0))?;
     if occupied {return Err(refused("CSV group is already occupied"));}
+    // #1110: a leg naming an id the account holds, or both legs one id, is the file's statement, not a UNIQUE error.
+    let ids:Vec<&str>=rows.iter().filter_map(|e|e.tx_id.as_deref()).collect();
+    if ids.len()==2 && ids[0]==ids[1] || ids.iter().try_fold(false,|held,id|Ok::<_,rusqlite::Error>(held || crate::venue_ids::known(c,&key.scope,id)?))? {
+        return Err(refused("CSV dust identity has no proven whole-pair match"));
+    }
     for e in rows {let mut e=(*e).clone();e.group_id=Some(group.as_str().into());used.insert(insert_from(c,key,&e,origin,now)?);}
     Ok(true)
 }
