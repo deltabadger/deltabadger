@@ -54,13 +54,13 @@
 {% call reset("settings.ibkr.start_over", "rbutton--secondary") %}{% endcall %}
 {% when State::Downloads %}
   <section class="set-api__instructions">
-    <h3 class="set-api__eyebrow">{{ v.t("settings.ibkr.download_intro")|safe }}</h3>
+    <p class="set-api__eyebrow">{{ v.t("settings.ibkr.download_intro")|safe }}</p>
     <div class="set-api__actions">
       <a data-turbo="false" class="rbutton rbutton--secondary" href="{{ path }}/download?artifact=signing{{ also|safe }}">{{ v.t("settings.ibkr.signing_key")|safe }}</a>
       <a data-turbo="false" class="rbutton rbutton--secondary" href="{{ path }}/download?artifact=encryption{{ also|safe }}">{{ v.t("settings.ibkr.encryption_key")|safe }}</a>
       <a data-turbo="false" class="rbutton rbutton--secondary" href="{{ path }}/download?artifact=dhparam{{ also|safe }}">{{ v.t("settings.ibkr.dh_param")|safe }}</a>
     </div>
-    <h3 class="set-api__eyebrow">{{ v.t("settings.ibkr.portal_intro")|safe }}</h3>
+    <p class="set-api__eyebrow">{{ v.t("settings.ibkr.portal_intro")|safe }}</p>
     <ol>
       <li>{{ v.t("settings.ibkr.portal_step_private_window")|safe }}</li>
       <li>{{ check_address|safe }}</li>
@@ -72,7 +72,7 @@
     </div>
     <p>{{ v.t("settings.ibkr.portal_error_501")|safe }}</p>
     <p class="sform__error">{{ v.t("settings.ibkr.single_key_warning")|safe }}</p>
-    <h3 class="set-api__eyebrow">{{ v.t("settings.ibkr.paste_intro")|safe }}</h3>
+    <p class="set-api__eyebrow">{{ v.t("settings.ibkr.paste_intro")|safe }}</p>
   </section>
 {% call credentials() %}{% endcall %}
 {% call reset("settings.ibkr.start_over", "rbutton--secondary") %}{% endcall %}

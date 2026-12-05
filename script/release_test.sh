@@ -163,9 +163,8 @@ reset_state
 echo '{"jobs":[{"name":"linux-x86_64","conclusion":"success"},{"name":"macos-arm64","conclusion":"skipped"}]}' > "$STATE/jobs.json"; refused "a skipped platform job" "no rust.yml runs" patch
 echo '[{"databaseId":7,"event":"push","conclusion":"success"}]' > "$STATE/rust_runs.json"
 echo '{"jobs":[{"name":"linux-x86_64","conclusion":"success"},{"name":"linux-arm64","conclusion":"success"},{"name":"windows-x86_64 build","conclusion":"success"},{"name":"windows-x86_64 (1/3)","conclusion":"success"},{"name":"windows-x86_64 (2/3)","conclusion":"success"},{"name":"windows-x86_64 (3/3)","conclusion":"success"}]}' > "$STATE/jobs.json"
-refused "a full push run alone (no macOS)" "no rust.yml runs" patch
-# A push run (no macOS) plus a macOS-only run by hand on the same commit. A job its `if` skips shows once under its
-# unexpanded matrix name, as GitHub reports it.
+ANSWER=n refused "a full push run alone passes the CI check (no macOS while 3.0 ships without it)" "aborted" patch
+# A job its `if` skips shows once under its unexpanded matrix name, as GitHub reports it.
 two_runs() { # <push jobs> <dispatch jobs>
   echo '[{"databaseId":7,"event":"push","conclusion":"success"},{"databaseId":8,"event":"workflow_dispatch","conclusion":"success"}]' > "$STATE/rust_runs.json"
   echo "{\"jobs\":$1}" > "$STATE/jobs_7.json"; echo "{\"jobs\":$2}" > "$STATE/jobs_8.json"
@@ -173,22 +172,17 @@ two_runs() { # <push jobs> <dispatch jobs>
 legs='{"name":"linux-x86_64","conclusion":"success"},{"name":"linux-arm64","conclusion":"success"},{"name":"windows-x86_64 build","conclusion":"success"},{"name":"windows-x86_64 (1/3)","conclusion":"success"},{"name":"windows-x86_64 (2/3)","conclusion":"success"},{"name":"windows-x86_64 (3/3)","conclusion":"success"}'
 push_ok="[$legs,{\"name\":\"image-amd64\",\"conclusion\":\"success\"}]"
 mac() { echo "[{\"name\":\"macos-arm64\",\"conclusion\":\"$1\"},{\"name\":\"image-\${{ matrix.arch }}\",\"conclusion\":\"skipped\"}]"; }
-two_runs "$push_ok" "$(mac success)"
-echo '[{"databaseId":7,"event":"push","conclusion":"success"},{"databaseId":8,"event":"workflow_dispatch","conclusion":"failure"}]' > "$STATE/rust_runs.json"
-refused "a red macOS-only run beside a passed push run" "no rust.yml runs" patch
-two_runs "$push_ok" "$(mac skipped)"; refused "macOS skipped beside a passed push run" "no rust.yml runs" patch
 two_runs "[$legs,{\"name\":\"image-amd64\",\"conclusion\":\"skipped\"}]" "$(mac success)"
-refused "a push run with a skipped job beside macOS" "no rust.yml runs" patch
+refused "a push run with a skipped job" "no rust.yml runs" patch
 two_runs "[{\"name\":\"linux-x86_64\",\"conclusion\":\"success\"},{\"name\":\"image-amd64\",\"conclusion\":\"success\"}]" "$(mac success)"
-refused "a push run missing a platform leg beside macOS" "no rust.yml runs" patch
+refused "a push run missing a platform leg" "no rust.yml runs" patch
 echo '[{"databaseId":8,"event":"workflow_dispatch","conclusion":"success"}]' > "$STATE/rust_runs.json"
 refused "a macOS-only run without a passed push run" "no rust.yml runs" patch
-two_runs "$push_ok" "$(mac success)"
-echo '[{"databaseId":7,"event":"push","conclusion":"success"},{"databaseId":8,"event":"workflow_dispatch","conclusion":"success"},{"databaseId":9,"event":"workflow_dispatch","conclusion":"success"}]' > "$STATE/rust_runs.json"
+two_runs "$push_ok" "$(mac failure)"
+ANSWER=n refused "a red macOS-only run does not hold a passed push run back" "aborted" patch
+echo '[{"databaseId":7,"event":"push","conclusion":"success"},{"databaseId":9,"event":"workflow_dispatch","conclusion":"success"}]' > "$STATE/rust_runs.json"
 echo 'not json' > "$STATE/jobs_9.json"
-ANSWER=n refused "an unreadable run beside a passing pair doesn't block it" "aborted" patch
-two_runs "$push_ok" "$(mac success)"
-ANSWER=n refused "a push run plus a macOS-only run by hand passes the CI check (reaches the question)" "aborted" patch
+ANSWER=n refused "an unreadable run beside a passing one doesn't block it" "aborted" patch
 reset_state
 for st in queued in_progress waiting pending requested; do
   echo '[{"status":"completed","event":"push"},{"status":"'$st'","event":"pull_request"},{"status":"'$st'","event":"push"}]' > "$STATE/release_runs.json"

@@ -48,7 +48,7 @@ FILES=(Deltabadger_darwin-aarch64.dmg Deltabadger_linux-x86_64.deb Deltabadger_d
 TAG=v3.1.0
 BASE=https://github.com/deltabadger/deltabadger/releases/download/$TAG
 assets() { # a complete signed release in $work/a
-  rm -rf "$work/a"; mkdir "$work/a"
+  local f; rm -rf "$work/a"; mkdir "$work/a"
   for f in "${FILES[@]}"; do echo "$f bytes" > "$work/a/$f"; done
   for f in "${FILES[@]:2}"; do sign "$work/a/$f" "$work/test.key"; done
   v feed "$work/a" "$TAG" "${1:-false}" "$BASE" > /dev/null
@@ -65,16 +65,29 @@ for f in "${FILES[@]:2}"; do assets; : > "$work/a/$f.sig"; refuses "empty $f.sig
 assets; echo tampered >> "$work/a/Deltabadger_linux-x86_64.AppImage"; refuses "a tampered package fails" "does not verify" check
 assets; sign "$work/a/Deltabadger_windows-x86_64-setup.exe" "$work/other.key"; refuses "a wrong-key signature fails" "does not verify" check
 assets; jq 'del(.platforms["linux-x86_64-appimage"])' "$work/a/latest.json" > "$work/j" && mv "$work/j" "$work/a/latest.json"
-refuses "latest.json with two platforms fails" "three platforms" check
+refuses "latest.json with two platforms fails" "is not the platforms" check
 assets; jq '.platforms["linux-x86_64"] = .platforms["linux-x86_64-appimage"]' "$work/a/latest.json" > "$work/j" && mv "$work/j" "$work/a/latest.json"
-refuses "latest.json with four platforms fails" "three platforms" check
+refuses "latest.json with four platforms fails" "is not the platforms" check
 assets; jq '.version = "3.0.9"' "$work/a/latest.json" > "$work/j" && mv "$work/j" "$work/a/latest.json"
-refuses "latest.json of another version fails" "three platforms of version 3.1.0" check
+refuses "latest.json of another version fails" "of version 3.1.0" check
 assets; jq '.platforms["windows-x86_64"].url |= sub("setup.exe"; "x.exe")' "$work/a/latest.json" > "$work/j" && mv "$work/j" "$work/a/latest.json"
 refuses "a url to another file fails" "does not point at" check
 assets; rm "$work/a/latest.json"; refuses "no latest.json fails" "missing latest.json" check
 refuses "a stable tag without signing fails" "a stable release needs B13" v check "$work/a" v3.1.0 unsigned ""
 passes "a prerelease without signing passes, image-only" v check "$work/a" v3.1.0-beta.1 unsigned ""
+
+# ---- without Apple signing (MAC=false): Windows + Linux only, and no Mac file may ride along
+mac_less() { # the signed release of `assets` without the Mac files, its feed written MAC=false
+  assets; rm "$work/a"/Deltabadger_darwin-aarch64.*
+  MAC=false v feed "$work/a" "$TAG" false "$BASE" > /dev/null
+}
+mac_less; passes "a release without Mac passes MAC=false" env MAC=false bash "$tree/script/release/validate.sh" check "$work/a" "$TAG" signed "$pubkey"
+passes "its latest.json has two platforms" jq -e '.platforms | keys == ["linux-x86_64-appimage","windows-x86_64"]' "$work/a/latest.json"
+refuses "it fails the full check" "missing Deltabadger_darwin-aarch64" check
+mac_less; echo x > "$work/a/Deltabadger_darwin-aarch64.dmg"
+refuses "an unsigned Mac dmg alongside fails" "without Apple signing" env MAC=false bash "$tree/script/release/validate.sh" check "$work/a" "$TAG" signed "$pubkey"
+assets; rm "$work/a"/Deltabadger_darwin-aarch64.*
+refuses "a three-platform feed fails MAC=false" "is not the platforms" env MAC=false bash "$tree/script/release/validate.sh" check "$work/a" "$TAG" signed "$pubkey"
 
 # ---- image tags (rust.yml's former publish-tags cases, then the never-backward rule)
 says "beta, LATEST_MAJOR=2" "3.0.0-beta.1" v tags v3.0.0-beta.1 2 v3.0.0-beta.1

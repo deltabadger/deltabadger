@@ -1,8 +1,8 @@
 name: Release
 
-# PLAN-B8 §1.2 + r1–r3: one `v*` tag → the Docker image (amd64 + arm64) and the three desktop apps, published together or
-# not at all. The release stays a draft and no image tag moves until every leg has built and script/release/validate.sh
-# has passed. Replaces docker-publish.yml and desktop-release.yml.
+# PLAN-B8 §1.2 + r1–r3: one `v*` tag → the Docker image (amd64 + arm64) and the desktop apps (Windows, Linux; macOS once
+# Apple signing is set up, Jan 12-05), published together or not at all. The release stays a draft and no image tag
+# moves until every leg has built and script/release/validate.sh has passed. Replaces docker-publish.yml and desktop-release.yml.
 #
 # - tag push (`script/release.sh` pushes it): the release.
 # - pull_request / workflow_dispatch mode=dry: every leg builds at version 3.0.0-test.<run id>, publish validates
@@ -74,6 +74,8 @@ jobs:
       apple_ready: ${{ steps.m.outputs.apple_ready }}
       windows_ready: ${{ steps.m.outputs.windows_ready }}
       windows_sign: ${{ steps.m.outputs.windows_sign }}
+      mac: ${{ steps.m.outputs.mac }}
+      desktop_legs: ${{ steps.m.outputs.desktop_legs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: m
@@ -86,6 +88,9 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
@@ -107,9 +112,11 @@ jobs:
           pubkey=$(jq -r '.plugins.updater.pubkey // empty' src-tauri/tauri.conf.json)
           updater_ready=false apple_ready=false
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$pubkey" ] && [ "$pubkey" != REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY ] && updater_ready=true
-          [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && apple_ready=true
+          # All six, so a half-configured Apple account never makes the Mac leg (and its notarisation) part of a release.
+          [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_PASSWORD" ] \
+            && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ] && apple_ready=true
           [ "$updater_ready" = true ] || echo "::notice::updater signing not configured (tauri signer generate; pubkey in tauri.conf.json, TAURI_SIGNING_PRIVATE_KEY in secrets)"
-          [ "$apple_ready" = true ] || echo "::notice::Apple signing not configured (APPLE_CERTIFICATE, APPLE_ID, APPLE_TEAM_ID secrets)"
+          [ "$apple_ready" = true ] || echo "::notice::Apple signing not configured (APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID secrets)"
           # B13: Windows signing is Azure Artifact Signing over OIDC (no client secret), from the release environment.
           windows_ready=false
           [ -n "$AZURE_CLIENT_ID" ] && [ -n "$AZURE_TENANT_ID" ] && [ -n "$AZURE_SUBSCRIPTION_ID" ] && windows_ready=true
@@ -122,9 +129,14 @@ jobs:
             [ "$windows_ready" = true ] || { echo "::error::sign_windows: the release environment has no Azure IDs"; exit 1; }
             windows_sign=true
           fi
+          # 3.0 ships without Mac until Apple signing is set up (Jan, 12-05): a release then has no macOS leg at all, and
+          # Mac joins the first release after the secrets exist. Dry runs keep the leg, so the Mac path stays tested.
+          [ "$dry" = true ] || [ "$apple_ready" = true ] && mac=true || mac=false
+          legs='[{"name":"windows-x86_64","os":"windows-2025","bundles":"nsis"},{"name":"linux-x86_64","os":"ubuntu-24.04","bundles":"appimage,deb"}]'
+          [ "$mac" = true ] && legs=$(jq -c '[{name:"macos-aarch64",os:"macos-15",bundles:"app,dmg"}] + .' <<< "$legs")
           printf '%s\n' "dry=$dry" "tag=$tag" "version=$version" "prerelease=$prerelease" \
             "updater_ready=$updater_ready" "apple_ready=$apple_ready" "windows_ready=$windows_ready" \
-            "windows_sign=$windows_sign" | tee -a "$GITHUB_OUTPUT"
+            "windows_sign=$windows_sign" "mac=$mac" "desktop_legs=$legs" | tee -a "$GITHUB_OUTPUT"
 
   # The catalogue snapshot as of this release, attached to the draft and handed to every build; the seed snapshot is the
   # tagged one, attached beside it. A re-run reuses the draft's copies, so it builds the same bytes (r1.7).
@@ -314,10 +326,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macos-aarch64, os: macos-15, bundles: 'app,dmg' }
-          - { name: windows-x86_64, os: windows-2025, bundles: nsis }
-          - { name: linux-x86_64, os: ubuntu-24.04, bundles: 'appimage,deb' }
+        # meta's legs: macos-aarch64 (only when meta's `mac`), windows-x86_64, linux-x86_64.
+        include: ${{ fromJSON(needs.meta.outputs.desktop_legs) }}
     env:
       DRY: ${{ needs.meta.outputs.dry }}
       # Not SIGN: linuxdeploy's AppImage plugin reads $SIGN as "GPG-sign the AppImage" and fails without a GPG key.
@@ -511,9 +521,11 @@ jobs:
       TAG: ${{ needs.meta.outputs.tag }}
       DRY: ${{ needs.meta.outputs.dry }}
       PRERELEASE: ${{ needs.meta.outputs.prerelease }}
-      # r1.10: a release carries desktop assets only when every signing is configured; dry runs use the throwaway key.
-      # B13: drop `&& windows_ready` to ship Windows unsigned (the 11-25 fallback).
-      SIGNED: ${{ needs.meta.outputs.dry == 'true' || (needs.meta.outputs.updater_ready == 'true' && needs.meta.outputs.apple_ready == 'true' && needs.meta.outputs.windows_ready == 'true') }}
+      # r1.10: a release carries desktop assets only when the updater key and Windows signing are configured; dry runs use
+      # the throwaway key. B13: drop `&& windows_ready` to ship Windows unsigned (the 11-25 fallback).
+      SIGNED: ${{ needs.meta.outputs.dry == 'true' || (needs.meta.outputs.updater_ready == 'true' && needs.meta.outputs.windows_ready == 'true') }}
+      # Mac joins once Apple signing is configured (Jan, 12-05); validate.sh reads MAC. An unsigned Mac app is never attached.
+      MAC: ${{ needs.meta.outputs.mac }}
       LATEST_MAJOR: ${{ vars.LATEST_MAJOR }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

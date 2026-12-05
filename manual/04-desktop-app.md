@@ -8,10 +8,10 @@ Download the file for your computer from the [releases page](https://github.com/
 
 | Computer | File |
 |---|---|
-| Mac with Apple silicon | `Deltabadger_darwin-aarch64.dmg` |
 | Windows (64-bit) | `Deltabadger_windows-x86_64-setup.exe` |
 | Linux (x86-64) | `Deltabadger_linux-x86_64.AppImage` |
 | Debian or Ubuntu (x86-64) | `Deltabadger_linux-x86_64.deb` |
+| Mac with Apple silicon | `Deltabadger_darwin-aarch64.dmg`, coming soon. Until it is on the releases page, run Deltabadger with [Docker](02-quick-start.md). |
 
 On a Mac, open the `.dmg` and drag Deltabadger into **Applications**, then open it from there. An app opened straight from the disk image can't update itself (see [Updating](07-updating.md#desktop-app)).
 

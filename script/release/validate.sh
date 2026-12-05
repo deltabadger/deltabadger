@@ -8,6 +8,7 @@
 #   validate.sh same-version <tag>              fail unless both version files say <tag> without its `v`
 #   validate.sh feed <dir> <tag> <critical> <base url>   write <dir>/latest.json from the three updater packages
 #   validate.sh check <dir> <tag> <signed|unsigned> <pubkey>   the desktop assets a release publishes, or why not
+#   (feed and check: MAC=false leaves macOS out: 3.0 ships Windows + Linux, Mac joins once Apple signing is set up)
 #   validate.sh highest <series> <tag> <tag>...  `true` when <tag> is the highest stable tag of <series> (e.g. v3, v3.1)
 #   validate.sh tags <tag> <latest_major> <tag>...   the image tags to publish, one per line
 #   validate.sh seed <file>                     fail unless <file> is a seed bundle a fresh install can start from
@@ -17,11 +18,16 @@ cd "$(dirname "$0")/../.."
 
 fail() { echo "::error::$*" >&2; exit 1; }
 
-# The eight files a signed release attaches (PLAN-B7 §7, r1.15) and the three updater packages latest.json points at.
-INSTALLERS=(Deltabadger_darwin-aarch64.dmg Deltabadger_linux-x86_64.deb)
-PACKAGES=(darwin-aarch64:Deltabadger_darwin-aarch64.app.tar.gz
-          windows-x86_64:Deltabadger_windows-x86_64-setup.exe
+# The files a signed release attaches (PLAN-B7 §7, r1.15) and the updater packages latest.json points at.
+INSTALLERS=(Deltabadger_linux-x86_64.deb)
+PACKAGES=(windows-x86_64:Deltabadger_windows-x86_64-setup.exe
           linux-x86_64-appimage:Deltabadger_linux-x86_64.AppImage)
+MAC_FILES=(Deltabadger_darwin-aarch64.dmg Deltabadger_darwin-aarch64.app.tar.gz)
+if [ "${MAC:-true}" = true ]; then
+  INSTALLERS+=(Deltabadger_darwin-aarch64.dmg)
+  PACKAGES+=(darwin-aarch64:Deltabadger_darwin-aarch64.app.tar.gz)
+fi
+PLATFORMS=$(printf '%s\n' "${PACKAGES[@]%%:*}" | jq -R . | jq -sc sort)
 
 # The 13 exchanges with a ticker file in the seed bundle (rust/src/store.rs EXCHANGES without Alpaca and IBKR, r2.5).
 SEED_EXCHANGES=(binance binance_us bingx bitget bitrue bitvavo bybit coinbase gemini hyperliquid kraken kucoin mexc)
@@ -90,11 +96,13 @@ case $cmd in
   check)
     dir=${1:?} tag=${2:?} mode=${3:?} pubkey=${4:-}
     if [ "$mode" != signed ]; then
-      stable "$tag" && fail "desktop signing not configured: a stable release needs B13 (updater key and Apple signing)"
+      stable "$tag" && fail "desktop signing not configured: a stable release needs B13 (updater key and Windows signing)"
       echo "prerelease $tag without desktop assets (signing not configured)"; exit 0
     fi
     [ -n "$pubkey" ] || fail "no updater public key to verify the packages with"
     for file in "${INSTALLERS[@]}"; do [ -s "$dir/$file" ] || fail "missing $file"; done
+    # An unsigned Mac app opens nowhere: without Apple signing none is attached.
+    if [ "${MAC:-true}" != true ]; then for file in "${MAC_FILES[@]}"; do [ ! -e "$dir/$file" ] || fail "$file without Apple signing"; done; fi
     for entry in "${PACKAGES[@]}"; do
       file=${entry#*:}
       [ -s "$dir/$file" ] || fail "missing $file"
@@ -103,12 +111,12 @@ case $cmd in
     done
     feed="$dir/latest.json"
     [ -s "$feed" ] || fail "missing latest.json"
-    jq -e --arg v "${tag#v}" '
+    jq -e --arg v "${tag#v}" --argjson keys "$PLATFORMS" '
       .version == $v
-      and (.platforms | keys == ["darwin-aarch64", "linux-x86_64-appimage", "windows-x86_64"])
+      and (.platforms | keys == $keys)
       and ([.platforms[] | (.url | length > 0) and (.signature | length > 0)] | all)
       and ((has("critical") | not) or .critical == true)' "$feed" > /dev/null \
-      || fail "latest.json is not three platforms of version ${tag#v}: $(cat "$feed")"
+      || fail "latest.json is not the platforms $PLATFORMS of version ${tag#v}: $(cat "$feed")"
     for entry in "${PACKAGES[@]}"; do
       key=${entry%%:*} file=${entry#*:}
       [[ $(jq -r --arg k "$key" '.platforms[$k].url' "$feed") == https://*/releases/download/$tag/$file ]] \
