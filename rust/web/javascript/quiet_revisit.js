@@ -1,4 +1,4 @@
-import { morphElements } from "@hotwired/turbo";
+import { morphChildren, morphElements } from "@hotwired/turbo";
 
 // A revisit of a bot page renders twice: Turbo's cached copy first (the preview), then the page the
 // server answers with. Replacing the preview with that answer threw away everything the preview had
@@ -8,7 +8,9 @@ import { morphElements } from "@hotwired/turbo";
 //
 // The page that answers a display-currency change morphs too: only its figures changed, and a replace
 // would move the open settings menu (turbo-permanent) into the new body, which replays its zoom-in and
-// measures the currency chip mid-zoom.
+// measures the currency chip mid-zoom. There nearly every element differs, so swapping whatever differs
+// would rebuild the page under the reader: a wrapper is morphed into instead, and a frame that loads
+// itself is kept as it stands (see `settle`).
 //
 // Inside the morph, an element whose behaviour is set when it connects (a Stimulus controller, a
 // frame that still has to load, a stream subscription) is either kept, when the server sent it
@@ -20,6 +22,9 @@ let visits = 0;
 // by any other visit — a navigation that overtakes the preview must not morph into it.
 let preview = null;
 let swaps = null;
+// Only in a currency morph: wrappers whose children are morphed after it ([node, next]), their own
+// attributes left as the page set them.
+let wrappers = null;
 // The visit that follows an accepted display-currency change: true until it starts, then its number.
 let currency = null;
 
@@ -55,13 +60,17 @@ addEventListener("turbo:before-render", (event) => {
   for (const node of event.detail.newBody.querySelectorAll("[id][data-turbo-permanent]")) {
     if (document.getElementById(node.id)?.hasAttribute("data-turbo-permanent")) node.removeAttribute("data-turbo-permanent");
   }
+  const gentle = !revisit;
   event.detail.render = (current, next) => {
     swaps = [];
+    wrappers = gentle ? [] : null;
     try {
       morphElements(current, next);
+      // A wrapper's children may hold wrappers of their own: they join the queue as they are met.
+      for (let i = 0; wrappers && i < wrappers.length; i++) morphChildren(...wrappers[i]);
     } finally {
       const queued = swaps;
-      swaps = null;
+      swaps = wrappers = null;
       for (const [node, replacement] of queued) node.replaceWith(replacement);
     }
   };
@@ -74,15 +83,47 @@ addEventListener("turbo:before-morph-element", (event) => {
 
   const verdict = settle(node, next);
   if (verdict === "morph") return;
+  if (verdict === "hold") {
+    // The broadcast replaces it by id, which takes it out of the page; one that never comes gets the loader.
+    setTimeout(() => node.isConnected && node.replaceWith(next), 5000);
+  }
+  if (verdict === "children") {
+    adopt(node, next);
+    wrappers.push([node, next]);
+  }
 
   event.preventDefault();
   if (verdict === "swap") swaps.push([node, next]);
 });
 
 // "morph": an ordinary element. "keep": leave it as it stands. "swap": replace it after the morph.
+// Currency only: "children" keeps the element's own attributes and morphs what is inside it; "hold" keeps it
+// until a broadcast replaces it, or for five seconds.
 function settle(node, next) {
   // The root: morphed, so <body>'s own controllers stay connected (they only listen on the document).
   if (node === document.body) return "morph";
+  if (wrappers) {
+    // A frame that loads itself (the bot chart, a list's pager) shows nothing in the display currency: the
+    // chart is drawn in the bot's quote, the orders in theirs. A fresh copy would stand blank until it loaded,
+    // and a pager would deal its first page out again; kept, it carries on from where it stands.
+    if (node.localName === "turbo-frame" && next.hasAttribute("src")) return "keep";
+    // A figure the server has not worked out in the new currency yet comes as a loader, and the broadcast
+    // asked for on connect brings it a moment later. Until then the old one stands, in its own currency's
+    // sign, rather than blinking to a spinner and back.
+    if (node.id && isLoader(next) && !isLoader(node)) return "hold";
+    // A controller that draws itself and nothing else (the rules page's pixel scene): every attribute the server
+    // sent still stands, and the rest (its size) it set itself. Swapped, it would start its drawing over.
+    if (node.hasAttribute("data-controller") && !next.childElementCount && !node.childElementCount
+        && next.getAttributeNames().every((name) => name === "class" || name === "style" || node.getAttribute(name) === next.getAttribute(name))) return "keep";
+    // What the server sends empty and the page filled since (a list streamed in by id): kept, not emptied.
+    if (node.id && !next.childElementCount && node.childElementCount && !node.hasAttribute("data-controller")) return "keep";
+    // A wrapper (the bot grid, a bot's columns, a table with its pager): swapped, it would rebuild everything
+    // inside. It takes the server's attributes in place instead (Stimulus connects a controller added to it and
+    // hands changed values to the ones it has) and its children are morphed, each settled on its own.
+    if (node.hasAttribute("data-controller") && !node.isEqualNode(next) && node.querySelector("[data-controller], turbo-frame")) {
+      return "children";
+    }
+  }
   if (node.localName === "turbo-cable-stream-source") {
     // `connected` is the subscription's state, not its identity.
     return sameAttributes(node, next, ["connected"]) ? "keep" : "swap";
@@ -97,6 +138,18 @@ function settle(node, next) {
   }
   if (node.hasAttribute("data-controller")) return swapUnlessEqual(node, next);
   return "morph";
+}
+
+// Nothing in it but a spinner.
+const isLoader = (element) => element.childElementCount === 1 && /^loader(--small)?$/.test(element.firstElementChild.className);
+
+// The server's attributes onto an element kept in place, but for its class and style: those its controller set.
+function adopt(node, next) {
+  const own = (name) => name === "class" || name === "style";
+  for (const name of node.getAttributeNames()) if (!own(name) && !next.hasAttribute(name)) node.removeAttribute(name);
+  for (const name of next.getAttributeNames()) {
+    if (!own(name) && node.getAttribute(name) !== next.getAttribute(name)) node.setAttribute(name, next.getAttribute(name));
+  }
 }
 
 const swapUnlessEqual = (node, next) => (node.isEqualNode(next) ? "keep" : "swap");
