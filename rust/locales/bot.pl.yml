@@ -103,6 +103,7 @@ pl:
             archived: "Zarchiwizowany"
             next_try: "Następna próba za"
             waiting: "Oczekiwanie na spełnienie wszystkich warunków"
+            data_stale: "Oczekiwanie na aktualne dane rynkowe"
             listening: "Nasłuchiwanie"
             market_opens_in: "Otwarcie rynku za"
             market_closed: "Rynek jest teraz zamknięty."

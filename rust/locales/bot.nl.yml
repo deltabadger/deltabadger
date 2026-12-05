@@ -103,6 +103,7 @@ nl:
             archived: "Gearchiveerd"
             next_try: "Volgende poging in"
             waiting: "Wachten tot aan alle voorwaarden is voldaan"
+            data_stale: "Wachten op actuele marktgegevens"
             listening: "Luistert"
             market_opens_in: "Markt opent over"
             market_closed: "De markt is momenteel gesloten."
