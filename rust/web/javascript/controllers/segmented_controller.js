@@ -480,6 +480,11 @@ export default class extends Controller {
     // measurement of nothing, so the real one slides in from the left edge the moment the box
     // opens. Nothing is on screen to place, so there is nothing to do until there is.
     if (!rect.width) return;
+    // Rects are read after transforms and the chip is placed before them: measured inside a menu still
+    // zooming in (the settings menu's 0.96 → 1), unscaled it would land short and stay there.
+    const scale = this.#scale();
+    const left = (rect.left - track.left) / scale;
+    const width = rect.width / scale;
 
     // First placement must not slide in from the left edge — unless the page before left a chip
     // here mid-slide, which it starts from instead, so the slide carries on across the swap.
@@ -493,8 +498,8 @@ export default class extends Controller {
         this.thumbTarget.style.transition = "";
       }
     }
-    this.thumbTarget.style.left = `${rect.left - track.left}px`;
-    this.thumbTarget.style.width = `${rect.width}px`;
+    this.thumbTarget.style.left = `${left}px`;
+    this.thumbTarget.style.width = `${width}px`;
     if (!this.placed) {
       this.thumbTarget.offsetHeight; // flush, so the next move animates
       this.thumbTarget.style.transition = "";
