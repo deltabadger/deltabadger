@@ -107,14 +107,18 @@ function settle(node, next) {
     // chart is drawn in the bot's quote, the orders in theirs. A fresh copy would stand blank until it loaded,
     // and a pager would deal its first page out again; kept, it carries on from where it stands.
     if (node.localName === "turbo-frame" && next.hasAttribute("src")) return "keep";
-    // A figure the server has not worked out in the new currency yet comes as a loader, and the broadcast
-    // asked for on connect brings it a moment later. Until then the old one stands, in its own currency's
-    // sign, rather than blinking to a spinner and back.
-    if (node.id && isLoader(next) && !isLoader(node)) return "hold";
+    // Figures the server has not worked out in the new currency yet come as a loader (a tile's P/L, the
+    // headline's sweep) or not at all (a bot's assets table), and the broadcast asked for on connect brings them
+    // a moment later, replacing the element by its id. Until then the old ones stand, in their own currency's
+    // sign, rather than blinking out and back and moving the page under the reader.
+    if (node.id && unready(node, next)) return "hold";
     // A controller that draws itself and nothing else (the rules page's pixel scene): every attribute the server
     // sent still stands, and the rest (its size) it set itself. Swapped, it would start its drawing over.
     if (node.hasAttribute("data-controller") && !next.childElementCount && !node.childElementCount
         && next.getAttributeNames().every((name) => name === "class" || name === "style" || node.getAttribute(name) === next.getAttribute(name))) return "keep";
+    // Nothing to read differently: a controller whose text and attributes stand as they were (a rule's form, its
+    // CSRF token and the sections its controller opened aside) keeps the state the reader left it in.
+    if (node.hasAttribute("data-controller") && sameAttributes(node, next, ["class", "style"]) && text(node) === text(next)) return "keep";
     // What the server sends empty and the page filled since (a list streamed in by id): kept, not emptied.
     if (node.id && !next.childElementCount && node.childElementCount && !node.hasAttribute("data-controller")) return "keep";
     // A wrapper (the bot grid, a bot's columns, a table with its pager): swapped, it would rebuild everything
@@ -140,8 +144,19 @@ function settle(node, next) {
   return "morph";
 }
 
-// Nothing in it but a spinner.
-const isLoader = (element) => element.childElementCount === 1 && /^loader(--small)?$/.test(element.firstElementChild.className);
+const LOADER = ".loader, .loader--small, [class*='__loading']";
+const text = (element) => element.textContent.replace(/\s+/g, " ").trim();
+// The closest element with an id around `inner`, up to `root`.
+const owner = (inner, root) => inner.parentElement.closest("[id]") ?? root;
+
+// `next` is `node` before its figures are ready: a loader where the page has none, or something with an id the page
+// shows and the server left out. Only where `node` is the element with an id nearest to it, which is what the
+// broadcast that brings the figures replaces.
+function unready(node, next) {
+  const ownLoader = [...next.querySelectorAll(LOADER)].some((loader) => owner(loader, next) === next);
+  if (ownLoader && !node.querySelector(LOADER)) return true;
+  return [...node.querySelectorAll("[id]")].some((inner) => owner(inner, node) === node && !next.querySelector(`#${CSS.escape(inner.id)}`));
+}
 
 // The server's attributes onto an element kept in place, but for its class and style: those its controller set.
 function adopt(node, next) {
