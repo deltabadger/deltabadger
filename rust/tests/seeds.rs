@@ -123,11 +123,11 @@ fn a_rolled_back_seed_leaves_the_baseline_as_it_was() {
     assert_eq!(dump(&c), before);
 }
 
-/// PLAN-B8 r2.5's floors: the 13 exchanges with a ticker file (EXCHANGES without Alpaca and IBKR) each have one.
-const TICKER_FILES: [&str; 13] = ["binance", "binance_us", "kraken", "coinbase", "bitget", "kucoin", "bybit", "mexc", "gemini",
-                                  "bitvavo", "hyperliquid", "bingx", "bitrue"];
+/// PLAN-B8 r2.5's floors: the 14 exchanges with a ticker file (EXCHANGES without Alpaca and IBKR) each have one.
+const TICKER_FILES: [&str; 14] = ["binance", "binance_us", "kraken", "coinbase", "bitget", "kucoin", "bybit", "mexc", "gemini",
+                                  "bitvavo", "hyperliquid", "bingx", "bitrue", "okx"];
 
-/// The shipped bundle: assets.json and the 13 ticker files (no indices.json), each with rows, every ticker one the import
+/// The shipped bundle: assets.json and the 14 ticker files (no indices.json), each with rows, every ticker one the import
 /// keeps; no logo_url; and a fresh install seeds from it.
 #[test]
 fn the_shipped_bundle_has_its_shape_and_floors() {

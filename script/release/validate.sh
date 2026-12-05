@@ -23,8 +23,8 @@ PACKAGES=(darwin-aarch64:Deltabadger_darwin-aarch64.app.tar.gz
           windows-x86_64:Deltabadger_windows-x86_64-setup.exe
           linux-x86_64-appimage:Deltabadger_linux-x86_64.AppImage)
 
-# The 13 exchanges with a ticker file in the seed bundle (rust/src/store.rs EXCHANGES without Alpaca and IBKR, r2.5).
-SEED_EXCHANGES=(binance binance_us bingx bitget bitrue bitvavo bybit coinbase gemini hyperliquid kraken kucoin mexc)
+# The 14 exchanges with a ticker file in the seed bundle (rust/src/store.rs EXCHANGES without Alpaca and IBKR, r2.5).
+SEED_EXCHANGES=(binance binance_us bingx bitget bitrue bitvavo bybit coinbase gemini hyperliquid kraken kucoin mexc okx)
 
 version() { sed -n 's/^version = "\([^"]*\)"$/\1/p' src-tauri/Cargo.toml | head -1; }
 
