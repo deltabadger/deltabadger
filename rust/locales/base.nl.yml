@@ -176,6 +176,7 @@ nl:
             current_time_is: 'Deze tijdzone wordt gebruikt in de bot logs. Volgens deze is de huidige tijd'
             currency_updated: "Uw weergavevaluta is bijgewerkt."
             currency_needs_market_data: "Koppel een marktdata-aanbieder om wisselkoersen te krijgen."
+            currency_rate_unavailable: "De wisselkoers is nu niet beschikbaar. Probeer het later opnieuw."
             currency_is_used_for: "Winsten en portefeuilletotalen worden in deze valuta getoond. Bots blijven handelen in hun eigen quote-asset."
         two_fa:
             disabled: 'Twee-factor-authenticatie is uitgeschakeld.'

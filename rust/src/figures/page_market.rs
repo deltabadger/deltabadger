@@ -960,6 +960,8 @@ impl Cache {
     pub fn produced_by(&mut self, producer: Producer) { self.origin = Some(producer); }
     pub fn stamp(&self) -> Option<At> { self.stamp }
     pub fn with_fx(mut self, fx: Arc<FxStore>) -> Self { self.fx = Some(fx); self }
+    /// The install's held conversions this cache reads, when it was given them.
+    pub fn fx_store(&self) -> Option<&Arc<FxStore>> { self.fx.as_ref() }
     /// Whether the conversions kept figures read (`deps`) still hold at `now` for the provider configured now. Figures that
     /// read none hold without a store.
     pub fn fx_current(&self, deps: &FxDeps, identity: &str, now: i64) -> bool {
@@ -1061,7 +1063,7 @@ impl<'a> Reader<'a> {
     /// The conversions this reader was asked for and does not hold: (from, to).
     pub fn fx_demands(&self) -> Vec<(String, String)> { self.fx_demands.borrow().iter().cloned().collect() }
     /// The held conversions it answered with.
-    pub fn fx_deps(&self) -> FxDeps { FxDeps { identity: self.fx.as_ref().map(|fx| fx.identity.clone()).unwrap_or_default(), pairs: self.fx_used.borrow().clone() } }
+    pub fn fx_deps(&self) -> FxDeps { FxDeps { identity: self.fx.as_ref().map(|fx| fx.identity.clone()).unwrap_or_default(), pairs: self.fx_used.borrow().clone(), shown: None } }
     pub fn with_current(mut self,c:&'a rusqlite::Connection)->Self { self.current=Some(c);self }
     /// Whether this pass still waits on reads: market data or a conversion it asked for and does not hold. A settled failure
     /// (an error answer, a venue this reader cannot read) is not pending: it stays with its holding or bot, as 2.x rescues
@@ -1455,13 +1457,15 @@ pub struct FxSnapshot { identity: String, held: BTreeMap<(String, String), Held>
 /// The conversions a rendering read: the provider, and each pair's generation. It holds while each is still the one held
 /// and unexpired, for the provider now configured.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct FxDeps { pub identity: String, pub pairs: BTreeMap<String, u64> }
+pub struct FxDeps { pub identity: String, pub pairs: BTreeMap<String, u64>,
+    /// The display currency a publication's HTML is drawn in, checked again before it is replayed. Never stored.
+    pub shown: Option<String> }
 impl FxDeps {
     pub fn to_json(&self) -> Value { serde_json::json!({"identity": self.identity, "pairs": self.pairs}) }
     /// None: not a record this build wrote, which holds nothing.
     pub fn from_json(v: &Value) -> Option<FxDeps> {
         let pairs = v["pairs"].as_object()?.iter().map(|(k, g)| g.as_u64().map(|g| (k.clone(), g))).collect::<Option<_>>()?;
-        Some(FxDeps { identity: v["identity"].as_str()?.to_string(), pairs })
+        Some(FxDeps { identity: v["identity"].as_str()?.to_string(), pairs, shown: None })
     }
 }
 impl FxStore {

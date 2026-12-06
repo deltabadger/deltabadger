@@ -233,6 +233,8 @@ impl Service {
         state.latest.insert(user,(serial,complete,kept,fx));
         true
     }
+    /// Forgets this account's latest publication: its payloads were rendered in a display currency no longer chosen.
+    pub fn forget_latest(&self,user:i64) { self.state().latest.remove(&user); }
     /// This account's latest payloads on `stream`, only if all of that publication was kept and its figures are still
     /// fresh. `None` otherwise (incomplete, expired, written since, other credentials, evicted or never kept): nothing
     /// stale or partial is sent, and the caller asks for a publication instead (`loading::resubscribed`).

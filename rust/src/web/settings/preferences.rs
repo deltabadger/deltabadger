@@ -89,7 +89,8 @@ pub async fn write(app: App, ctx: Ctx, headers: HeaderMap) -> Result<Response, W
 }
 
 /// `current_user.update(params.require(:user).permit(:display_currency))`: blank is USD, the code is upcased, and it
-/// must be one of the five; then a notice and back to the page the menu was opened on.
+/// must be one of the five. 3.0: written only with its rate held, then 204 (no notice, no redirect): the page redraws its
+/// currency regions itself.
 async fn display_currency(app: App, ctx: Ctx, headers: HeaderMap, user: User) -> Result<Response, WebError> {
     if !ctx.params.form.iter().any(|(name, _)| name.starts_with("user[")) {
         return Ok(StatusCode::BAD_REQUEST.into_response());
@@ -99,15 +100,21 @@ async fn display_currency(app: App, ctx: Ctx, headers: HeaderMap, user: User) ->
         .params
         .form("user[display_currency]")
         .map(|value| if crate::v2::blank(value) { "USD".to_string() } else { value.to_uppercase() });
+    // A currency the picker offers is written only with its rate held (D-CURRENCY-RATE-FIRST, 3.0): asked now when it is
+    // not, so the page drawn next is in it. Without a provider, or without an answer, nothing is written.
+    let offered = code.as_deref().filter(|code| crate::web::shell::CURRENCIES.iter().any(|(c, _)| c == code)).map(str::to_string);
+    let rate = match &offered { Some(code) => Some(crate::web::tracker::fx::rate_now(&app, code, RATE_WAIT).await?), None => None };
+    use crate::web::tracker::fx::Rate;
+    let refusal = match &rate { Some(Rate::NoProvider) => Some(false), Some(Rate::Unavailable) => Some(true), _ => None };
+    let held_for = match &rate { Some(Rate::Held { identity }) => Some(identity.clone()), _ => None };
     let inner = app.clone();
-    // The candidate is written inside the save, so its inclusion is judged where the model judges it. A currency the
-    // picker offers but no market data can convert to (3.0) is not written: the user is still validated, unchanged.
     let (errors, refused) = app
         .db(move |c| {
-            let offered = code.as_deref().is_some_and(|code| code != "USD" && crate::web::shell::CURRENCIES.iter().any(|(c, _)| *c == code));
-            let refused = offered && !crate::web::bots::market_data(c, &inner)?.1;
+            // The provider the rate was held for must still be the one configured when the choice is written.
+            let moved = held_for.as_ref().is_some_and(|identity| crate::web::tracker::fx::provider(c).map(|(now, _)| now != *identity).unwrap_or(true));
+            let refused = refusal.or(moved.then_some(true));
             let errors = save(c, user.id, |tx| {
-                if let Some(code) = code.as_ref().filter(|_| !refused) {
+                if let Some(code) = code.as_ref().filter(|_| refused.is_none()) {
                     tx.execute(
                         "UPDATE users SET display_currency=?1,updated_at=?2 WHERE id=?3 AND display_currency IS NOT ?1",
                         (code, format_time(inner.now()), user.id),
@@ -127,16 +134,37 @@ async fn display_currency(app: App, ctx: Ctx, headers: HeaderMap, user: User) ->
         *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
         return Ok(response);
     }
-    if refused {
-        // D-CURRENCY-NEEDS-MARKET-DATA: the picker's chip goes back to the stored currency (form--segmented-field) and the
-        // toast says why, with the way to connect a provider.
-        let toast = flash::with_action("primary", &ctx.t("settings.language_and_timezone.currency_needs_market_data"), &ctx.t("button.connect"), &ctx.path("/tracker/connect_market_data"));
+    if let Some(unavailable) = refused {
+        // D-CURRENCY-NEEDS-MARKET-DATA: the picker's chip goes back to the stored currency and the toast says why: with
+        // the way to connect a provider, or (a provider that gave no rate) to try again later.
+        let toast = if unavailable {
+            let text = ctx.t("settings.language_and_timezone.currency_rate_unavailable");
+            flash::render(&flash::take(&ctx.session, &[(flash::ALERT, text)]))?.trim_end().to_string()
+        } else {
+            flash::with_action("primary", &ctx.t("settings.language_and_timezone.currency_needs_market_data"), &ctx.t("button.connect"), &ctx.path("/tracker/connect_market_data"))
+        };
         let mut response = stream(turbo::prepend_flash(&toast));
         *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
         return Ok(response);
     }
-    flash::set(&ctx.session, flash::NOTICE, ctx.t("settings.language_and_timezone.currency_updated"));
-    Ok(back(&app, &ctx, &headers, "/bots"))
+    // A reconnecting page must not be replayed figures drawn in the old currency.
+    app.figure_service.forget_latest(user.id);
+    // No notice and no redirect (3.0): the page asks for its own currency regions again (currency_switch.js); every
+    // other tab of the account redraws.
+    app.hub.broadcast(&format!("user_{}:preferences", user.id), &format!("<turbo-stream{} action=\"refresh\"></turbo-stream>", request_id(&headers)));
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// How long a currency switch waits for a rate the install does not hold yet.
+const RATE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `turbo_stream_refresh_tag(request_id: Turbo.current_request_id)`: the X-Turbo-Request-Id header, when present.
+fn request_id(headers: &HeaderMap) -> String {
+    headers
+        .get("x-turbo-request-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|id| !crate::v2::blank(id))
+        .map_or_else(String::new, |id| format!(" request-id=\"{}\"", escape(id)))
 }
 
 /// Stores the submitted state, then `broadcast_refresh_to("user_<id>", :preferences)` — with the submitting page's
@@ -145,15 +173,9 @@ async fn hide_balances(app: App, ctx: Ctx, headers: HeaderMap, user: User) -> Re
     let on = ctx.params.form("hide_balances") == Some("1");
     let inner = app.clone();
     app.db(move |c| update_bang(c, &inner, user.id, "hide_balances", &on)).await?;
-    // turbo_stream_refresh_tag(request_id: Turbo.current_request_id): the X-Turbo-Request-Id header, when present.
-    let request_id = headers
-        .get("x-turbo-request-id")
-        .and_then(|v| v.to_str().ok())
-        .filter(|id| !crate::v2::blank(id))
-        .map_or_else(String::new, |id| format!(" request-id=\"{}\"", escape(id)));
     app.hub.broadcast(
         &format!("user_{}:preferences", user.id),
-        &format!("<turbo-stream{request_id} action=\"refresh\"></turbo-stream>"),
+        &format!("<turbo-stream{} action=\"refresh\"></turbo-stream>", request_id(&headers)),
     );
     Ok(back(&app, &ctx, &headers, "/bots"))
 }

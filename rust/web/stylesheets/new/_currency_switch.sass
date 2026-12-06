@@ -1,0 +1,15 @@
+// A display-currency amount while its new value is on the way (currency_switch_controller.js): the old value stays,
+// pulsing, and stops as the new one lands.
+.is-converting
+  animation: currency-converting 1.2s ease-in-out infinite
+
+@keyframes currency-converting
+  0%, 100%
+    opacity: 1
+  50%
+    opacity: 0.35
+
+@media (prefers-reduced-motion: reduce)
+  .is-converting
+    animation: none
+    opacity: 0.5

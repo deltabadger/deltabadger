@@ -71,7 +71,7 @@ fn hash_value(value:rusqlite::types::ValueRef<'_>,hash:&mut impl std::hash::Hash
 // subqueries in the tickers' WHERE ran them once per listing of the venue, seconds on a real account.
 fn shape(c:&Connection,user:i64)->Result<Value,rusqlite::Error> {
     use std::hash::Hasher;
-    let unread=["updated_at","transient_data"];
+    let unread=["updated_at","transient_data","display_currency"];
     let mut account=std::hash::DefaultHasher::new();
     for sql in ["SELECT * FROM users WHERE id=?1","SELECT * FROM wash_sale_locks WHERE user_id=?1 ORDER BY id"] {
         let mut statement=c.prepare(sql)?;
@@ -203,10 +203,13 @@ pub fn revision(c:&Connection,user:i64,now:chrono::DateTime<chrono::Utc>)->Resul
         UNION SELECT base_asset_id FROM account_transactions WHERE user_id=?1 UNION SELECT asset_id FROM wash_sale_locks WHERE user_id=?1"))?;
     // A conversion reads an asset by its symbol alone, upper-cased (totals::exchange_rate, db::asset_by_symbol): any
     // asset under one of these symbols as stored or upper-cased, under USD (what the figures convert into), and under the
-    // currency the account is shown in. By the symbol index: assets has no index on its category.
+    // currency the account is shown in, as any of the offered ones: a switch between them is no new revision. By the
+    // symbol index: assets has no index on its category.
+    let offered:String=crate::web::tracker::fx::offered().map(|code|format!("UNION SELECT '{code}' ")).collect();
     let assets=format!("SELECT id FROM assets WHERE id IN ({assets}) UNION SELECT id FROM assets WHERE symbol IN (SELECT symbol FROM assets WHERE id IN ({assets}) \
-        UNION SELECT upper(symbol) FROM assets WHERE id IN ({assets}) UNION SELECT 'USD' UNION SELECT upper(display_currency) FROM users WHERE id=?1)");
-    let unread:&[&str]=&["updated_at","transient_data","ath","ath_updated_at","market_cap","market_cap_rank","circulating_supply"];
+        UNION SELECT upper(symbol) FROM assets WHERE id IN ({assets}) UNION SELECT 'USD' {offered})");
+    // The display currency is applied as the figures are shown (`render`), never part of them.
+    let unread:&[&str]=&["updated_at","transient_data","ath","ath_updated_at","market_cap","market_cap_rank","circulating_supply","display_currency"];
     // An install before #710's account tables has no memberships to read.
     let memberships=crate::engine::rules::table_exists(c,"exchange_account_transactions")?&&crate::engine::rules::table_exists(c,"exchange_account_bots")?;
     let sets=[
@@ -550,6 +553,12 @@ pub(crate) async fn fill_with(app:&App,user:i64,cache:&mut Cache,wire:&Wire,now:
 async fn fill_result<T:Send+'static>(app:&App,user:i64,cache:&mut Cache,wire:&Wire,now:At,admit:fn(&Connection,i64)->Result<bool,WebError>,work:impl Fn(&Connection,&Reader<'_>)->Result<T,crate::figures::FiguresError>+Clone+Send+'static)->Result<T,Option<&'static str>> {
     // What an earlier fill had no room for is asked for again (`Cache::admit`); within this fill it stays settled.
     cache.clear_refusals();
+    // The account's display rate, applied as the figures are shown (`render`): held by the time they are ready. A dollar
+    // account waits for nothing.
+    if let Ok(currency)=app.db(move|c|Ok(c.query_row("SELECT display_currency FROM users WHERE id=?1",[user],|r|r.get::<_,String>(0))?)).await {
+        let currency=crate::figures::totals::normalized_currency(&currency);
+        if currency!="USD" { let _=crate::web::tracker::fx::rate_now(app,&currency,DISPLAY_RATE_WAIT).await; } // allow-swallow: a failure is held; the figures show in USD until a rate holds
+    }
     for _ in 0..4 {
         // The held conversions as they stand now, of the provider configured now (read on App::db, which can read it).
         let Ok((identity,config))=app.db(crate::web::tracker::fx::provider).await else { return Err(None) };
@@ -770,6 +779,18 @@ fn with_token(figures:&Value,slots:&super::Slots,csrf:&str)->Value {
 /// Converts a terminal computation failure into absence at every dependent presentation target.
 /// `Ok(None)` while the figures are cold; an error only when the fallback cannot read the account's bots.
 pub fn render(c:&Connection,user:i64,snapshot:&Snapshot,locale:&str,csrf:&str,prefix:&str,clock:&dyn crate::engine::Clock)->Result<Option<Value>,WebError>{
+    let shown=render_kept(c,user,snapshot,locale,csrf,prefix,clock)?;
+    // The account's currency, applied as they are shown (`figure::denominate`): kept figures carry their amounts in USD.
+    let store=match snapshot { Snapshot::Ready(cache,..)|Snapshot::Stale(cache,..)=>cache.fx_store().cloned(), _=>None };
+    let Some(shown)=shown else { return Ok(None) };
+    // Formatting, not figure work: its own budget, so a page's read of kept figures stays free of figure steps.
+    budget::apart(||{
+        let den=match store { Some(store)=>crate::web::tracker::fx::shown_now(&store,c,user,clock.now().timestamp())?,
+                              None=>crate::figures::totals::Denomination{currency:"USD".into(),rate:crate::figures::dec::Dec::one()} };
+        super::denominate_value(&shown,&den).map(Some).map_err(|e|WebError::Task(format!("figure currency: {e:?}")))
+    })
+}
+fn render_kept(c:&Connection,user:i64,snapshot:&Snapshot,locale:&str,csrf:&str,prefix:&str,clock:&dyn crate::engine::Clock)->Result<Option<Value>,WebError>{
     match snapshot {
         Snapshot::Cold=>return Ok(None),
         // Whatever the failure, its figures are absent; the reason is the queue's, not the page's.
@@ -840,6 +861,12 @@ pub async fn publish(app:&App,user:i64)->Result<(),WebError>{
 }
 /// `true` once a publication went out; `false` when the account was left waiting (a fill runs, or the figures were
 /// overtaken), for the end of a fill, or the caller, to publish.
+/// A refresh of the offered display currencies' rates is running (`follow`).
+static OFFERED_RUNNING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+/// When the loop next looks at the offered rates: held for hours and renewed in their last hour, so once a minute is
+/// plenty (a switch asks for its own rate when it is not held).
+static OFFERED_NEXT:std::sync::atomic::AtomicI64=std::sync::atomic::AtomicI64::new(0);
+const OFFERED_EVERY:i64=60;
 async fn publish_with(app:App,user:i64)->Result<bool,WebError>{
     // Ready figures are held against the account as it is once rendered, just before delivery: a publication whose
     // figures expired, were written or were refilled meanwhile delivers nothing, and is tried once more, which finds them
@@ -855,7 +882,11 @@ async fn publish_with(app:App,user:i64)->Result<bool,WebError>{
             let key=own_key(c,user)?;
             let expired=matches!(&snapshot,Snapshot::Ready(..,until) if inner.now().timestamp()>=*until);
             // The conversions the figures published read: a replay holds only while they do (`resubscribed`).
-            let fx=match &snapshot { Snapshot::Ready(cache,at,revision,..)=>cache.kept(&kept_key(*revision,*at,&key.0,&key.1)).map(|kept|kept_fx(&kept)).unwrap_or_default(), _=>FxDeps::default() };
+            let mut fx=match &snapshot { Snapshot::Ready(cache,at,revision,..)=>cache.kept(&kept_key(*revision,*at,&key.0,&key.1)).map(|kept|kept_fx(&kept)).unwrap_or_default(), _=>FxDeps::default() };
+            // The published HTML is in the account's currency (`render`): it holds only while that rate does, though the
+            // kept figures do not read it.
+            display_rate(c,&inner,user,&mut fx)?;
+            fx.shown=Some(shown_currency(c,&inner,user)?);
             let (streams,unkept)=match render(c,user,&snapshot,&key.0,"",&key.1,&*inner.clock)? {
                 // A failure here fails the publication: nothing is recorded or delivered, and the caller's retry keeps the demand.
                 Some(rendered)=>(super::streams(c,user,&rendered).map_err(|e|WebError::Task(format!("figure streams: {e:?}")))?,None),
@@ -886,6 +917,24 @@ async fn publish_with(app:App,user:i64)->Result<bool,WebError>{
     Ok(false)
 }
 
+/// The currency the account's figures are drawn in now (`render`): its display currency while that rate holds, else USD.
+fn shown_currency(c:&Connection,app:&App,user:i64)->Result<String,WebError>{
+    Ok(crate::web::tracker::fx::shown_now(&app.fx_cache.store,c,user,app.now().timestamp())?.currency)
+}
+/// How long a fill waits for its account's display rate before it renders (in dollars, without one).
+const DISPLAY_RATE_WAIT:Duration=Duration::from_secs(3);
+/// Adds the display currency's held rate, as it stands now, to what a publication's HTML depends on. Dollars, or no held
+/// rate (the HTML is in dollars then), add nothing.
+fn display_rate(c:&Connection,app:&App,user:i64,fx:&mut FxDeps)->Result<(),WebError>{
+    let currency:String=c.query_row("SELECT display_currency FROM users WHERE id=?1",[user],|r|r.get(0))?;
+    let currency=crate::figures::totals::normalized_currency(&currency);
+    if currency=="USD" { return Ok(()); }
+    let Ok((identity,Some(_)))=crate::web::tracker::fx::provider(c) else { return Ok(()) };
+    let Some(held)=app.fx_cache.store.get(&identity,"USD",&currency,app.now().timestamp()) else { return Ok(()) };
+    if fx.pairs.is_empty() { fx.identity=identity.clone(); }
+    if fx.identity==identity { fx.pairs.insert(format!("USD->{currency}"),held.generation); }
+    Ok(())
+}
 /// Puts payloads on the hub. Each connection's mailbox keeps the latest payload of every target (`cable::Mailbox`), so
 /// a large account's publication neither waits on a slow connection nor pushes a healthy one off.
 pub async fn deliver(app:&App,streams:Vec<(String,String)>){
@@ -966,7 +1015,10 @@ pub async fn resubscribed(app:&App,user:i64,stream:&str)->Vec<std::sync::Arc<str
         // Rendered with conversions that no longer hold (a tracker request refreshed the display rate, one expired, the
         // provider changed): not replayed; a publication is asked for instead.
         let store=app.fx_cache.store.clone();let now=app.now().timestamp();
-        let holds=fx.pairs.is_empty() || app.db(move|c|Ok(crate::web::tracker::fx::provider(c).is_ok_and(|(identity,_)|store.current(&fx,&identity,now)))).await.unwrap_or(false);
+        // Drawn in a currency the account is no longer shown in (switched since, or a rate held since): not replayed.
+        let inner=app.clone();
+        let holds=app.db(move|c|Ok(fx.shown==Some(shown_currency(c,&inner,user)?)
+            && (fx.pairs.is_empty() || crate::web::tracker::fx::provider(c).is_ok_and(|(identity,_)|store.current(&fx,&identity,now))))).await.unwrap_or(false);
         if holds { return kept; }
     }
     let app=app.clone();
@@ -1012,6 +1064,18 @@ pub async fn follow(app:App,mut events:tokio::sync::mpsc::UnboundedReceiver<crat
             let wanted=service.take_fx();
             if !wanted.is_empty() {
                 if let Ok((identity,config))=app.db(crate::web::tracker::fx::provider).await { let _=crate::web::tracker::fx::fill(&app,&identity,config,wanted).await; } // allow-swallow: a failure is held for the page, and a page that finds none wants it again
+            }
+            // The offered display currencies' rates, held before anyone switches to one (fx::keep_offered).
+            // Beside the loop, one at a time: it reads the database and may wait on the provider, and marks and publications
+            // must not wait behind it.
+            let now=app.now().timestamp();
+            if now>=OFFERED_NEXT.load(std::sync::atomic::Ordering::Acquire) && !OFFERED_RUNNING.swap(true,std::sync::atomic::Ordering::AcqRel) {
+                OFFERED_NEXT.store(now.saturating_add(OFFERED_EVERY),std::sync::atomic::Ordering::Release);
+                let app=app.clone();
+                tokio::spawn(async move {
+                    let _=crate::web::tracker::fx::keep_offered(&app).await; // allow-swallow: a failure is held, and asked again on a later wake
+                    OFFERED_RUNNING.store(false,std::sync::atomic::Ordering::Release);
+                });
             }
             if service.marked()==0 && !service.has_owners() { continue; }
             tokio::time::sleep(COALESCE).await;
