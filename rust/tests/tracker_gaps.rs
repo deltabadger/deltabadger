@@ -669,7 +669,7 @@ fn the_step_has_one_caller() {
     assert!(refresh < jobs.find("derive_logged(").unwrap(), "today's refresh first");
 }
 
-/// The modal per venue: KuCoin's three causes, its steps and examples; Binance's export steps and no examples; Alpaca's
+/// The modal per venue: KuCoin's three causes and its export steps, no examples; Binance's export steps and no examples; Alpaca's
 /// Deltabadger CSV steps. The evidence is the stored notes in words, masked with balances hidden.
 #[tokio::test(flavor = "current_thread")]
 async fn the_modal_says_why_shows_the_evidence_and_the_steps_per_venue() {
@@ -682,12 +682,12 @@ async fn the_modal_says_why_shows_the_evidence_and_the_steps_per_venue() {
     let modal = |id: i64| { let (fx, app) = (&fx, &app); async move { get(fx, app, &format!("/tracker/history_gap?exchange_id={id}")).await.body } };
     let k = modal(kucoin).await;
     assert!(k.starts_with("<turbo-frame complete=\"\" id=\"modal\">") && k.contains("<h1 class=\"modal__title\">Complete your KuCoin history</h1>"), "{k}");
-    for key in ["why_kucoin_reach", "why_kucoin_hf_convert", "why_kucoin_transfers", "steps_kucoin_1", "steps_kucoin_2", "steps_kucoin_3", "csv_example_caption.swap", "template_hint"] {
+    for key in ["why_kucoin_reach", "why_kucoin_hf_convert", "why_kucoin_transfers", "steps_kucoin_1", "steps_kucoin_2", "steps_kucoin_3"] {
         assert!(k.contains(&deltabadger::web::i18n::t("en", &format!("tracker.history_gap.{key}"), &[])), "{key}");
     }
     assert!(!k.contains("HF trading account"), "HF trades are read now: only Convert stays unreadable");
     assert!(k.contains("<li>KuCoin reports 7.40 ETH; the history accounts for 0. The difference is taken as having arrived at its price ($14,800.00).</li>"), "{k}");
-    assert!(k.contains("2022-05-10T12:00:00Z,swap_out,BTC,0.5,,,,,kucoin,,kucoin-2022-05-10,"));
+    assert!(!k.contains("<pre"), "no hand-written rows: KuCoin's own export carries the history");
     assert!(k.contains("<a class=\"rbutton\" data-turbo-frame=\"modal\" href=\"/tracker/import/new\">Import a file</a>"));
     let b = modal(binance).await;
     assert!(b.contains(&deltabadger::web::i18n::t("en", "tracker.history_gap.why_binance", &[])) && b.contains(&deltabadger::web::i18n::t("en", "tracker.history_gap.steps_binance_2", &[])));

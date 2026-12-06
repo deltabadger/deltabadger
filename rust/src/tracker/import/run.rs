@@ -239,6 +239,8 @@ pub fn read(format: &str, bytes: &[u8], offset: Option<&str>) -> Result<Read, An
             Err(_) => return Err(Answer::Error("malformed")),
         },
         // KuCoin's export names its account (`UID`) on every record, read as Binance's is.
+        // KuCoin writes an export with no rows as its header and this one line.
+        "kucoin" if text.lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).eq(["No matching records found."]) => return Err(Answer::Error("unreadable")),
         "kucoin" => match csv::Table::parse(&text, |h| crate::identity::KUCOIN_EXPORT_COLUMNS.contains(&h) || kucoin::columns(h)).and_then(|table| {
             account_id = crate::identity::export_account_id(&table, &crate::identity::KUCOIN_EXPORT_COLUMNS)?;
             kucoin::read(&table)
@@ -1325,6 +1327,12 @@ fn writer(c: &Connection, keys: &[Reading], account: i64) -> Result<Key, SyncErr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_kucoin_export_has_no_transactions() {
+        let empty = "\u{FEFF}UID,Account Type,Currency,Side,Amount,Fee,Time(UTC+08:00),Remark,Type\r\nNo matching records found.\r\n";
+        assert_eq!(super::detect(empty.as_bytes()), Some("kucoin"));
+        assert!(matches!(super::read("kucoin", empty.as_bytes(), None), Err(super::Answer::Error("unreadable"))));
+    }
     #[test]
     fn a_file_names_its_format_by_its_header() {
         let d = |s: &str| super::detect(s.as_bytes());
