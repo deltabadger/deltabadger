@@ -19,6 +19,7 @@ const PULSE = "is-converting"
 const TRIES = 5
 
 let accepted = null // the currency the server last saved
+let drawn = null    // the currency the page's amounts are drawn in
 let wanted = null   // the newest pick not yet saved
 let running = false
 let generation = 0  // bumped by every pick: a region answer for an older pick is not applied
@@ -29,14 +30,17 @@ const GUARD = 30_000
 export default class extends Controller {
   static targets = ["field"]
 
+  // A picker drawn by the server (a visit, or a refresh another tab's switch broadcast) says what is saved and drawn.
   connect() {
-    accepted ??= this.fieldTarget.value
+    if (!running) accepted = drawn = this.fieldTarget.value
   }
 
   pick(event) {
     wanted = event.detail.value
     generation += 1
     pulse()
+    // Not cached for Back while amounts pulse: Turbo decides that before `turbo:before-cache`.
+    cache.exemptPageFromCache()
     if (!running) run(this.element, this.application)
   }
 }
@@ -47,28 +51,28 @@ const settle = (root = document) => { for (const node of root.querySelectorAll(`
 async function run(form, application) {
   running = true
   try {
-    // Until no pick waits: one that comes during the redraw is saved after it, and redraws again.
-    while (wanted !== null) {
-      let changed = false
+    // Until no pick waits and the page is drawn in what is saved: a pick that comes during the redraw is saved after it,
+    // and a redraw a later pick overtook is made again even if that pick is refused.
+    while (wanted !== null || drawn !== accepted) {
       while (wanted !== null) {
         const pick = wanted
         wanted = null
         const answer = await save(form, pick)
         if (answer.saved) {
           accepted = pick
-          changed = true
           guardUntil = Date.now() + GUARD
           cache.clear()
           chips(application, accepted)
         } else if (answer.refused) {
           renderStreamMessage(answer.body)
-          if (wanted === null) { chips(application, accepted); if (!changed) settle() }
+          if (wanted === null) { chips(application, accepted); if (drawn === accepted) settle() }
         }
       }
-      if (changed) await redraw(generation)
+      if (drawn !== accepted && !(await redraw(generation, accepted))) break
     }
   } finally {
     running = false
+    if (!document.querySelector(`.${PULSE}`)) cache.resetCacheControl()
   }
 }
 
@@ -99,7 +103,8 @@ function chips(application, code) {
   }
 }
 
-async function redraw(asked) {
+// True once the page is drawn in `currency`, or nothing more can be done here (another pick, another page, a reload).
+async function redraw(asked, currency) {
   const url = location.href
   let html
   for (let attempt = 0; attempt < TRIES && html === undefined; attempt++) {
@@ -110,8 +115,9 @@ async function redraw(asked) {
     if (html === undefined) await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt))
   }
   // Another pick or another page since: what was asked for is not what is on screen.
-  if (asked !== generation || url !== location.href) return
-  if (html === undefined) return location.reload()
+  if (asked !== generation) return true
+  if (url !== location.href) { drawn = currency; return true }
+  if (html === undefined) { location.reload(); return false }
   const next = new DOMParser().parseFromString(html, "text/html")
   for (const region of document.querySelectorAll(REGIONS)) {
     const incoming = next.getElementById(region.id)
@@ -119,8 +125,13 @@ async function redraw(asked) {
     morphing = true
     try { morphElements(region, incoming, { callbacks: { beforeNodeMorphed: hold } }) } finally { morphing = false }
     keepFilters(region)
+    // The headline's hover keeps the figure it returns to: read again from the new amounts.
+    const sparks = [region, ...region.querySelectorAll("[data-controller~='pnl-spark']")].filter((element) => element.matches("[data-controller~='pnl-spark']"))
+    for (const element of sparks) window.Stimulus?.getControllerForElementAndIdentifier(element, "pnl-spark")?.connect()
   }
+  drawn = currency
   settle()
+  return true
 }
 
 // A node the server sends as a loader (its own child is one) keeps what it shows, pulsing, until a broadcast or a
@@ -143,9 +154,11 @@ function keepFilters(region) {
   }
 }
 
-// The order filter's chosen tab is the reader's, not the server's default.
+// What the reader chose and the controllers set stays as it is: the open pane and filter chip (classes, ARIA, hidden,
+// styles, the filter's value), a measured headline. A switch changes amounts, never any of these.
+const KEPT = /^(class|style|hidden|aria-.*|data-order-filter-current-value)$/
 addEventListener("turbo:before-morph-attribute", (event) => {
-  if (morphing && event.detail.attributeName === "data-order-filter-current-value") event.preventDefault()
+  if (morphing && KEPT.test(event.detail.attributeName)) event.preventDefault()
 })
 
 // A broadcast or refresh that replaces a held node ends its hold; one that arrives drawn in a currency no longer
@@ -154,9 +167,9 @@ addEventListener("turbo:before-stream-render", (event) => {
   const render = event.detail.render
   event.detail.render = async (stream) => {
     const unit = Date.now() < guardUntil && accepted && document.querySelector(`[data-controller~='currency-switch'] [data-value='${accepted}']`)?.textContent.trim()
-    const amounts = stream.templateContent?.querySelectorAll?.("[data-money] small") ?? []
-    if (unit && [...amounts].some((small) => small.textContent.trim() !== unit)) {
-      if (!running) redraw(generation)
+    const amounts = unit ? stream.templateElement?.content?.querySelectorAll("[data-money] small") ?? [] : []
+    if ([...amounts].some((small) => small.textContent.trim() !== unit)) {
+      if (!running) { drawn = null; run(null, window.Stimulus) }
       return
     }
     await render(stream)

@@ -58,7 +58,7 @@ const MARK: char = '\u{E000}';
 const END: char = '\u{E001}';
 fn marked(usd: &Num, digits: usize) -> Result<String, FiguresError> { Ok(format!("{MARK}{}|{digits}{END}", usd.to_d()?.to_s_f())) }
 fn marker(name: &str) -> String { format!("{MARK}{name}{END}") }
-/// Every marker in `html` written in `d`. Unknown or unreadable markers fail the render, never reach a page.
+/// Every marker in `html` written in `d`.
 pub fn denominate(html: &str, d: &totals::Denomination) -> Result<String, FiguresError> {
     if !html.contains(MARK) { return Ok(html.to_string()); }
     let mut out = String::with_capacity(html.len());
@@ -66,19 +66,23 @@ pub fn denominate(html: &str, d: &totals::Denomination) -> Result<String, Figure
     while let Some(start) = rest.find(MARK) {
         out.push_str(&rest[..start]);
         let after = &rest[start + MARK.len_utf8()..];
-        let end = after.find(END).ok_or_else(|| FiguresError::Data("unterminated money marker".into()))?;
-        let body = &after[..end];
-        match body {
-            "rate" => out.push_str(&crate::web::format::float_to_s(d.rate.to_f())),
-            "unit" => out.push_str(&crate::web::i18n::escape(unit(&d.currency))),
-            "suffixed" => out.push_str(if suffixed(&d.currency) { "true" } else { "false" }),
-            _ => {
-                let (usd, digits) = body.split_once('|').ok_or_else(|| FiguresError::Data("money marker".into()))?;
-                let digits: usize = digits.parse().map_err(|_| FiguresError::Data("money marker digits".into()))?;
-                out.push_str(&shown(d, &Num::Dec(crate::figures::dec::Dec::strict(usd)?), digits)?);
-            }
+        // A private-use character that opens no marker of ours (stored text can carry one): kept as it is.
+        let body = after.find(END).map(|end| &after[..end]).filter(|body| !body.contains(MARK));
+        let written = match body {
+            Some("rate") => Some(crate::web::format::float_to_s(d.rate.to_f())),
+            Some("unit") => Some(crate::web::i18n::escape(unit(&d.currency)).to_string()),
+            Some("suffixed") => Some(if suffixed(&d.currency) { "true" } else { "false" }.to_string()),
+            Some(body) => match body.split_once('|').and_then(|(usd, digits)| Some((usd, digits.parse::<usize>().ok()?))) {
+                Some((usd, digits)) if !usd.is_empty() && usd.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b'-') =>
+                    Some(shown(d, &Num::Dec(crate::figures::dec::Dec::parse(usd)?), digits)?),
+                _ => None,
+            },
+            None => None,
+        };
+        match (written, body) {
+            (Some(text), Some(body)) => { out.push_str(&text); rest = &after[body.len() + END.len_utf8()..]; }
+            _ => { out.push(MARK); rest = after; }
         }
-        rest = &after[end + END.len_utf8()..];
     }
     out.push_str(rest);
     Ok(out)

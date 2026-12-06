@@ -1181,3 +1181,15 @@ async fn a_switch_needs_the_rate_held_or_answered() {
     let failing = install("USD", script(false, json!(0.9993)));
     assert!(matches!(rate_now(&failing.app, "PLN", wait).await.unwrap(), Rate::Unavailable));
 }
+
+/// Money markers are filled in only where the renderer wrote one: a stray private-use character in stored text is
+/// kept, and a computed amount of any length is read back exactly.
+#[test]
+fn denominate_reads_only_its_own_markers() {
+    use deltabadger::figures::{dec::Dec, totals::Denomination};
+    let eur = Denomination { currency: "EUR".into(), rate: Dec::strict("0.5").unwrap() };
+    let long = format!("1.{}", "3".repeat(400));
+    let html = format!("<img alt=\"a\u{E000}b\"><span>\u{E000}{long}|2\u{E001}</span><i>\u{E000}rate\u{E001}</i>");
+    let shown = deltabadger::web::figure::denominate(&html, &eur).unwrap();
+    assert_eq!(shown, "<img alt=\"a\u{E000}b\"><span><small>€</small>0.67</span><i>0.5</i>", "{shown}");
+}

@@ -168,8 +168,10 @@ pub async fn rate_now(app:&App,currency:&str,wait:std::time::Duration)->Result<R
         .is_some_and(|held|matches!(held.value,Ok(HeldRate::Float(f)) if f>0.0 && f.is_finite()));
     if !usable(app) {
         let pairs=offered().map(|to|("USD".to_string(),to.to_string())).collect();
-        // allow-swallow: past the wait the read below decides; a fill still running finishes for the next ask
-        let _=tokio::time::timeout(wait,fill(app,&identity,Some(config),pairs)).await;
+        // Its own task: past the wait the read below decides, and the fill still finishes (and is held) for the next ask.
+        let (owned,id)=(app.clone(),identity.clone());
+        let filling=tokio::spawn(async move { fill(&owned,&id,Some(config),pairs).await });
+        let _=tokio::time::timeout(wait,filling).await; // allow-swallow: a failure is held; `usable` decides
     }
     Ok(if usable(app) { Rate::Held{identity} } else { Rate::Unavailable })
 }
