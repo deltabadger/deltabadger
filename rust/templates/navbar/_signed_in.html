@@ -13,7 +13,7 @@
 </form>
 {%- endmacro -%}
 {%- macro display_currency_picker(item_class) -%}
-<form class="switch-row-form" data-controller="form--segmented-field form--submit" data-action="segmented:change-&gt;form--segmented-field#set segmented:change-&gt;form--submit#submit" action="{{ v.path("/settings/update_display_currency") }}" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" /><input type="hidden" name="authenticity_token" value="{{ csrf }}" /><div class="{{ item_class }} {{ item_class }}--currency" data-dropdown-keep-open title="{{ v.t("settings.language_and_timezone.currency_is_used_for")|safe }}">
+<form class="switch-row-form" data-controller="currency-switch" data-action="segmented:change-&gt;currency-switch#pick" action="{{ v.path("/settings/update_display_currency") }}" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" /><input type="hidden" name="authenticity_token" value="{{ csrf }}" /><div class="{{ item_class }} {{ item_class }}--currency" data-dropdown-keep-open title="{{ v.t("settings.language_and_timezone.currency_is_used_for")|safe }}">
 
 <div class="segmented segmented--fluid" role="radiogroup" aria-label="{{ v.t("links.display_currency")|safe }}" data-controller="segmented" data-action="click-&gt;segmented#toggle" data-currency="true">
   <span class="segmented__thumb" data-segmented-target="thumb"></span>
@@ -29,7 +29,7 @@
 
 </span></div>
 </div>
-<input data-form--segmented-field-target="field" type="hidden" value="{{ user.display_currency }}" name="user[display_currency]" />
+<input data-currency-switch-target="field" type="hidden" value="{{ user.display_currency }}" name="user[display_currency]" />
 </form>
 {%- endmacro -%}
 {%- macro mode_picker(item_class) -%}
@@ -50,27 +50,6 @@
 </span></div>
 <!--/mode--></div>
 {%- endmacro -%}
-{%- macro screen_saver_picker(item_class) -%}
-{%- let current = v.screen_saver_option() -%}
-<form class="switch-row-form" data-screen-saver-switch data-controller="form--segmented-field form--submit" data-action="segmented:change-&gt;form--segmented-field#set segmented:change-&gt;form--submit#submit" action="{{ v.path("/settings/update_screen_saver") }}" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="patch" /><input type="hidden" name="authenticity_token" value="{{ csrf }}" /><div class="{{ item_class }} {{ item_class }}--switch" data-dropdown-keep-open>
-<span>{{ v.t("links.screen_saver")|safe }}</span>
-<div class="segmented" role="radiogroup" aria-label="{{ v.t("links.screen_saver")|safe }}" data-controller="segmented" data-action="click-&gt;segmented#toggle">
-  <span class="segmented__thumb" data-segmented-target="thumb"></span>
-  <div class="segmented__dropdown dropdown" data-segmented-target="dropdown">
-    <div class="segmented__panes">
-      <div class="segmented__pane segmented__menu">
-{% for value in ["never", "1", "5", "15"] %}            <button type="button" class="segmented__option{% if current == *value %} is-on{% endif %}" role="radio" aria-checked="{% if current == *value %}true{% else %}false{% endif %}" tabindex="{% if current == *value %}0{% else %}-1{% endif %}" data-value="{{ value }}" data-segmented-target="option" data-action="segmented#select keydown-&gt;segmented#keys">{{ v.t(&format!("links.screen_saver_{value}"))|safe }}</button>
-{% endfor %}      </div>
-    </div>
-  </div>
-  <span class="segmented__caret" aria-hidden="true">
-    {% include "svg/_16x16_down.html" %}
-
-</span></div>
-</div>
-<input data-form--segmented-field-target="field" type="hidden" value="{{ current }}" name="screen_saver" />
-</form>
-{%- endmacro -%}
 {%- macro scheme_picker(item_class) -%}
 <div class="{{ item_class }} {{ item_class }}--scheme" data-dropdown-keep-open data-scheme-switch data-controller="scheme" role="radiogroup" aria-label="{{ v.t("links.scheme")|safe }}">
 {% for (value, stored) in [("default", ""), ("forest", "forest"), ("warm", "warm"), ("ember", "ember"), ("space", "space")] %}<button type="button" class="scheme-screen scheme-screen--{{ value }}{% if v.scheme == *stored %} is-on{% endif %}" role="radio" aria-checked="{% if v.scheme == *stored %}true{% else %}false{% endif %}" tabindex="{% if v.scheme == *stored %}0{% else %}-1{% endif %}" data-value="{{ value }}" data-scheme-target="option" data-action="scheme#pick keydown-&gt;scheme#keys" aria-label="{{ v.t(&format!("links.scheme_{value}"))|safe }}" title="{{ v.t(&format!("links.scheme_{value}"))|safe }}"><span class="scheme-screen__bar"></span><span class="scheme-screen__card"><span class="scheme-screen__line"></span><span class="scheme-screen__button"></span></span></button>
@@ -85,7 +64,7 @@
 </a><a class="menu-mobile__item menu-mobile__item--rules {% if v.current_page("/rules") %}menu-mobile__item--active{% endif %}" href="{{ v.path("/rules") }}">{{ v.t("links.rules")|safe }}
 </a><a class="menu-mobile__item menu-mobile__item--settings" data-turbo-frame="modal" href="{{ v.path("/settings/account") }}">{{ v.t("links.settings")|safe }}
 </a>{% call hide_balances_toggle("menu-mobile__item") %}{% endcall %}
-{% call display_currency_picker("menu-mobile__item") %}{% endcall %}{% call screen_saver_picker("menu-mobile__item") %}{% endcall %}{% call scheme_picker("menu-mobile__item") %}{% endcall %}{% call mode_picker("menu-mobile__item") %}{% endcall %}
+{% call display_currency_picker("menu-mobile__item") %}{% endcall %}{% call scheme_picker("menu-mobile__item") %}{% endcall %}{% call mode_picker("menu-mobile__item") %}{% endcall %}
 {% if !v.desktop() %}<div class="menu-mobile__divider"></div>
 <form class="button_to" method="post" action="{{ v.path("/logout") }}"><input type="hidden" name="_method" value="delete" /><button class="menu-mobile__item menu-mobile__button" data-turbo="false" type="submit">{{ v.t("links.log_out")|safe }}
 </button><input type="hidden" name="authenticity_token" value="{{ csrf }}" /></form>{% endif %}</div>
@@ -119,7 +98,7 @@
 <div class="dropdown">
 <a class="dropdown__item" data-turbo-frame="modal" href="{{ v.path("/settings/account") }}">{{ v.t("links.settings")|safe }}</a>
 {% call hide_balances_toggle("dropdown__item") %}{% endcall %}
-{% call display_currency_picker("dropdown__item") %}{% endcall %}{% call screen_saver_picker("dropdown__item") %}{% endcall %}{% call scheme_picker("dropdown__item") %}{% endcall %}{% call mode_picker("dropdown__item") %}{% endcall %}
+{% call display_currency_picker("dropdown__item") %}{% endcall %}{% call scheme_picker("dropdown__item") %}{% endcall %}{% call mode_picker("dropdown__item") %}{% endcall %}
 {% if !v.desktop() %}<div class="dropdown__item dropdown__item--divider"></div>
 <form class="button_to" method="post" action="{{ v.path("/logout") }}"><input type="hidden" name="_method" value="delete" /><button class="dropdown__item dropdown__item--danger" data-turbo="false" type="submit">{{ v.t("links.log_out")|safe }}
 </button><input type="hidden" name="authenticity_token" value="{{ csrf }}" /></form>{% endif %}</div>

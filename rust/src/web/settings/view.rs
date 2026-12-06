@@ -324,6 +324,7 @@ pub async fn account(
             password: if desktop { String::new() } else { sections::password(ctx, &csrf, draft.email.as_deref().unwrap_or(&user.email), &errors) },
             locale: sections::locale(ctx, &csrf, &locale_options),
             time_zone: time_zone_row(ctx, &csrf, &user.time_zone),
+            screen_saver: sections::screen_saver(ctx, &csrf),
             two_fa: if desktop { String::new() } else { sections::two_fa(ctx, user.otp_enabled) },
             advanced: self::advanced(ctx, &csrf, advanced)?,
             wash: wash_widget,

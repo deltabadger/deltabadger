@@ -95,6 +95,8 @@ fn walk(node: ego_tree::NodeRef<'_, Node>, depth: usize, lines: &mut Vec<String>
         Node::Text(text) if text.trim().is_empty() && node.prev_sibling().and_then(|n| n.value().as_element()).is_some_and(|e| e.has_class("menu__section--logo", scraper::CaseSensitivity::CaseSensitive)) => {}
         Node::Text(text) if text.trim().is_empty() && node.next_sibling().is_some_and(flash_toast_extra) => {}
         Node::Element(_) if flash_toast_extra(node) => {}
+        // D-SCREEN-SAVER: the space before its Settings row.
+        Node::Text(text) if text.trim().is_empty() && node.next_sibling().and_then(|n| n.value().as_element()).is_some_and(|e| e.attr("id") == Some("update_screen_saver_form")) => {}
         Node::Text(text) => {
             let verbatim = node.ancestors().any(|a| a.value().as_element().is_some_and(|e| VERBATIM.contains(&e.name())));
             let shown = if verbatim { text.to_string() } else { collapse(text) };
@@ -104,6 +106,8 @@ fn walk(node: ego_tree::NodeRef<'_, Node>, depth: usize, lines: &mut Vec<String>
         // pixel scenes on the bots, tracker and rules pages): this build's own elements, 2.x has neither. Each is written with no whitespace around it,
         // so the rest of the page still compares line for line.
         Node::Element(element) if element.attr("data-scheme-switch").is_some() || element.attr("data-mode-switch").is_some() || element.attr("data-screen-saver-switch").is_some() || element.attr("data-pixel-scene").is_some() => {}
+        // D-SCREEN-SAVER: its row in Settings → Account → Preferences (and the space before it); 2.x had none.
+        Node::Element(element) if element.name() == "turbo-frame" && element.attr("id") == Some("update_screen_saver_form") => {}
         // D-TRACKER-EMPTY-IMPORT: the empty tracker's import beside Connect (D-IMPORT-DETECT: a file dropped on the window;
         // asserted present by tracker_index's grid and tests/account_door.rs); 2.x offered Connect only. Written with no
         // whitespace of its own.
@@ -217,12 +221,27 @@ pub fn bot_sums_as_v2(body: &str) -> String {
 }
 
 pub fn normalize(body: &str) -> Vec<String> {
-    let body = lazy_orders_feed_as_v2(&sync_status_as_v2(&row_unit_as_v2(&bot_sums_as_v2(&bots_table_as_v2(body)))));
+    let body = money_marker_as_v2(body);
+    let body = lazy_orders_feed_as_v2(&sync_status_as_v2(&row_unit_as_v2(&bot_sums_as_v2(&bots_table_as_v2(&body)))));
     let body = login_icon_as_v2(&body);
     let body = add_assets_as_v2(&body);
     let mut lines = Vec::new();
     walk(Html::parse_document(&body).tree.root(), 0, &mut lines);
     lines
+}
+
+/// Named divergence D-CURRENCY-PULSE (3.0): an amount in the display currency is marked `data-money` (an attribute on a
+/// tile's or the headline's amount, a `<span data-money>` around a tracker amount), which a currency switch pulses until
+/// its new value lands. 2.x has no mark: taken out.
+#[allow(dead_code)]
+pub fn money_marker_as_v2(body: &str) -> String {
+    let span = regex::Regex::new(r#"(?s)<span data-money>(.*?)</span>"#).unwrap();
+    let body = body.replace("<span data-money=\"\">", "<span data-money>");
+    span.replace_all(&body, "$1").replace(" data-money=\"\"", "").replace(" data-money>", ">").replace(" data-money ", " ")
+        // D-CURRENCY-PULSE: the picker is driven by its own controller (currency_switch_controller.js), not 2.x's pair.
+        .replace(r#"data-controller="currency-switch" data-action="segmented:change-&gt;currency-switch#pick""#,
+                 r#"data-controller="form--segmented-field form--submit" data-action="segmented:change-&gt;form--segmented-field#set segmented:change-&gt;form--submit#submit""#)
+        .replace(r#"data-currency-switch-target="field""#, r#"data-form--segmented-field-target="field""#)
 }
 
 /// Named divergence D-ADD-ASSETS (Jan, 12-01): a basket's "Add assets +" (one sheet for assets and indexes) stands where 2.x

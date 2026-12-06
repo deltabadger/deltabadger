@@ -176,6 +176,7 @@ de:
             current_time_is: 'Diese Zeitzone wird in den Bot-Logs verwendet. Nach ihr ist die aktuelle Uhrzeit'
             currency_updated: "Ihre Anzeigewährung wurde aktualisiert."
             currency_needs_market_data: "Verbinden Sie einen Marktdatenanbieter, um Wechselkurse zu erhalten."
+            currency_rate_unavailable: "Der Wechselkurs ist gerade nicht verfügbar. Versuchen Sie es später erneut."
             currency_is_used_for: "Gewinne und Portfoliosummen werden in dieser Währung angezeigt. Bots handeln weiterhin in ihrem eigenen Quote-Asset."
         two_fa:
             disabled: 'Die Zwei-Faktor-Authentifizierung wurde deaktiviert.'

@@ -42,14 +42,6 @@ fn suffixed(currency: &str) -> bool { matches!(currency, "CHF" | "PLN") }
 /// `number.format.delimiter`, then ','. Measured on every locale 2.x ships (fallbacks on, no third-party locale gem, no number
 /// keys in rust/locales): ',' in each, so there is no table to keep.
 const DELIMITER: &str = ",";
-/// The account's display currency (User#denomination): the conversion is a held one, and when it cannot be had the
-/// figures are shown in dollars (Denomination.for: "a złoty sign on a dollar figure would be a lie").
-fn denomination(c: &Connection, market: &dyn MarketData, display_currency: &str) -> Result<totals::Denomination, FiguresError> {
-    match totals::denomination(c, market, display_currency) {
-        Err(FiguresError::NotComputed(reason)) if reason == FX_UNAVAILABLE => Ok(totals::Denomination { currency: "USD".into(), rate: crate::figures::dec::Dec::one() }),
-        other => other,
-    }
-}
 const FX_UNAVAILABLE: &str = "Currency conversion unavailable";
 /// A figure that needed a conversion that cannot be had is absent, as 2.x's is (a Failure, nil): never a page's error.
 fn without_fx<T>(result: Result<Option<T>, FiguresError>) -> Result<Option<T>, FiguresError> {
@@ -58,6 +50,51 @@ fn without_fx<T>(result: Result<Option<T>, FiguresError>) -> Result<Option<T>, F
 /// A tile's amount in USD: none without a rate, nor for a quote currency that cannot be read (as 2.x's tile).
 fn tile_usd(result: Result<Option<Num>, FiguresError>) -> Result<Option<Num>, FiguresError> {
     match result { Err(FiguresError::NotComputed(reason)) if reason == "quote currency unavailable" => Ok(None), other => without_fx(other) }
+}
+/// Kept figures carry their display-currency amounts in USD, as markers, and are put in the account's currency only as
+/// they are shown or published (`denominate`): a currency switch is no new figures (3.0). A marker is private-use text
+/// no escaping touches: `MARK usd|digits END`, or `MARK rate|unit|suffixed END` for the headline spark's attributes.
+const MARK: char = '\u{E000}';
+const END: char = '\u{E001}';
+fn marked(usd: &Num, digits: usize) -> Result<String, FiguresError> { Ok(format!("{MARK}{}|{digits}{END}", usd.to_d()?.to_s_f())) }
+fn marker(name: &str) -> String { format!("{MARK}{name}{END}") }
+/// Every marker in `html` written in `d`.
+pub fn denominate(html: &str, d: &totals::Denomination) -> Result<String, FiguresError> {
+    if !html.contains(MARK) { return Ok(html.to_string()); }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find(MARK) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + MARK.len_utf8()..];
+        // A private-use character that opens no marker of ours (stored text can carry one): kept as it is.
+        let body = after.find(END).map(|end| &after[..end]).filter(|body| !body.contains(MARK));
+        let written = match body {
+            Some("rate") => Some(crate::web::format::float_to_s(d.rate.to_f())),
+            Some("unit") => Some(crate::web::i18n::escape(unit(&d.currency)).to_string()),
+            Some("suffixed") => Some(if suffixed(&d.currency) { "true" } else { "false" }.to_string()),
+            Some(body) => match body.split_once('|').and_then(|(usd, digits)| Some((usd, digits.parse::<usize>().ok()?))) {
+                Some((usd, digits)) if !usd.is_empty() && usd.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b'-') =>
+                    Some(shown(d, &Num::Dec(crate::figures::dec::Dec::parse(usd)?), digits)?),
+                _ => None,
+            },
+            None => None,
+        };
+        match (written, body) {
+            (Some(text), Some(body)) => { out.push_str(&text); rest = &after[body.len() + END.len_utf8()..]; }
+            _ => { out.push(MARK); rest = after; }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+/// `denominate` over every string of a rendered account (its tiles, headlines, and anything else it carries).
+pub fn denominate_value(value: &Value, d: &totals::Denomination) -> Result<Value, FiguresError> {
+    Ok(match value {
+        Value::String(text) => Value::String(denominate(text, d)?),
+        Value::Array(items) => Value::Array(items.iter().map(|v| denominate_value(v, d)).collect::<Result<_, _>>()?),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| Ok((k.clone(), denominate_value(v, d)?))).collect::<Result<_, FiguresError>>()?),
+        other => other.clone(),
+    })
 }
 /// Denomination#format: a USD figure in the account's currency (`usd.to_d * rate`), the unit in <small> before the figure
 /// or after it, as number_to_currency lays it out: the negative layout only for a loss of at least half the last digit
@@ -165,18 +202,18 @@ pub(crate) fn printed(value: &Num) -> String {
     match value { Num::Int(i) => i.to_string(), Num::Dec(d) => d.to_s_f(), Num::Float(f) => crate::figures::num::float_to_s(*f) }
 }
 /// `pnl`: the percentage the tile states, None when it cannot be stated.
-fn tile(id: i64, kind: &str, pnl: Option<&Num>, profit: Option<&Num>, sums: &Sums, spark: Option<String>, d: &totals::Denomination) -> Result<String, FiguresError> {
+fn tile(id: i64, kind: &str, pnl: Option<&Num>, profit: Option<&Num>, sums: &Sums, spark: Option<String>) -> Result<String, FiguresError> {
     let mut body = String::new();
     // Figures that cannot be stated leave the tile without them: no widget, no dash.
     if let Some(pnl) = pnl {
         body = format!("<div class=\"bot-tile__pnl {}\">\n<span class=\"pnl-percent\">{}</span>\n", colour(pnl), percent(pnl, 2)?);
         // Bot#profit_in_usd in the account's currency; absent with balances hidden or without a rate, as in 2.x.
         if let Some(profit) = profit {
-            body.push_str(&format!("<span class=\"pnl-amount\">{}{}</span>\n", if profit.is_positive() { "+" } else { "" }, shown(d, profit, 2)?));
+            body.push_str(&format!("<span class=\"pnl-amount\" data-money>{}{}</span>\n", if profit.is_positive() { "+" } else { "" }, marked(profit, 2)?));
         }
         // D-BOTS-TABLE (3.0): the dashboard table's Invested and Value, converted as the profit is; the tiles hide them.
         for (class, sum) in [("pnl-invested", &sums.0), ("pnl-value", &sums.1)] {
-            if let Some(sum) = sum { body.push_str(&format!("<span class=\"{class}\">{}</span>\n", shown(d, sum, 2)?)); }
+            if let Some(sum) = sum { body.push_str(&format!("<span class=\"{class}\" data-money>{}</span>\n", marked(sum, 2)?)); }
         }
         if let Some(spark) = spark { body.push_str(&spark); }
         body.push_str("</div>\n");
@@ -289,7 +326,14 @@ pub fn settings_panels(c: &Connection, id: i64, market: &dyn MarketData, now: At
 
 #[allow(clippy::too_many_arguments)]
 pub fn account(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, locale: &str, csrf: &str, prefix: &str) -> Result<Value, FiguresError> {
-    Ok(computed(c, user_id, market, now, locale, Some(csrf), prefix)?.0)
+    let out = computed(c, user_id, market, now, locale, Some(csrf), prefix)?.0;
+    // In the account's currency as `market` converts it (User#denomination), dollars when it cannot.
+    let d = match totals::denomination(c, market, &db::user(c, user_id)?.display_currency) {
+        Err(FiguresError::NotComputed(reason)) if reason == FX_UNAVAILABLE => totals::Denomination { currency: "USD".into(), rate: crate::figures::dec::Dec::one() },
+        other => other?,
+    };
+    // The formatting's own steps (comparisons, counted but not refused where they happen) are held to the budget too.
+    budget::within(|| { let shown = denominate_value(&out, &d)?; budget::check()?; Ok(shown) })
 }
 /// Where each bot's metrics take a form token: (bot id, byte offsets into its `metrics`).
 pub(crate) type Slots = Vec<(String, Vec<usize>)>;
@@ -309,8 +353,8 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
         let mut bots = Map::new();
         let mut computed = vec![];
         let user = db::user(c, user_id)?;
-        // One rate into the account's currency, and one per quote currency, for the whole page (BotsController#index).
-        let shown_in = denomination(c, market, &user.display_currency)?;
+        // One rate per quote currency for the whole page (BotsController#index); the account's currency is applied as
+        // the figures are shown (`denominate`).
         let mut rates = totals::Rates::default();
         // A bot whose live prices raised (a transient read) is left out, as 2.x's metrics job for that bot raises and is
         // retried: its panels stay loading while every other bot's figures stand. The headline is held back while such a
@@ -357,7 +401,7 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
                 };
                 let sums = sums(c, market, &mut rates, &live.subject, &live.metrics, true, sell.is_none(), user.hide_balances)?;
                 let spark = match &marked { Some((m, _)) => spark(&m.metrics.chart, sell.is_none())?, None => None };
-                bots.insert(id.to_string(), json!({ "tile": tile(id, kind, pnl.as_ref(), profit.as_ref(), &sums, spark, &shown_in)?, "metrics": metrics, "chart": chart, "series": series, "missing": [],
+                bots.insert(id.to_string(), json!({ "tile": tile(id, kind, pnl.as_ref(), profit.as_ref(), &sums, spark)?, "metrics": metrics, "chart": chart, "series": series, "missing": [],
                     "cached": cached,
                     // The page draws a chart only beside cached figures (@chart_metrics is read only unless @metrics_loading).
                     "chart_cached": cached && chart_cache }));
@@ -397,7 +441,7 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
             };
             let sums = sums(c, market, &mut rates, &subject, &marked_live, missing.is_empty(), sell.is_none(), user.hide_balances)?;
             let spark = spark(&marked.chart, sell.is_none())?;
-            bots.insert(id.to_string(), json!({ "tile": tile(id, kind, pnl.as_ref(), profit.as_ref(), &sums, spark, &shown_in)?, "metrics": metrics, "chart": chart, "series": series, "missing": missing,
+            bots.insert(id.to_string(), json!({ "tile": tile(id, kind, pnl.as_ref(), profit.as_ref(), &sums, spark)?, "metrics": metrics, "chart": chart, "series": series, "missing": missing,
                 // What 2.x would find in its cache (Measurable#metrics_with_current_prices): stale figures, or ones with no
                 // chart point yet, are never written, so its bot page reads them as still loading.
                 "cached": !marked_live.prices_stale && !marked_live.chart.labels.is_empty(),
@@ -431,13 +475,13 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
             // The publication is 2.x's live pass (PnlHistory.snapshot(live: true)): its history reads every bot's chart as
             // computed, marked or not. A page reads 2.x's caches: while a bot's marked chart is cold, its headline has no
             // history yet, and the page asks for the live pass (@global_pnl_history_loading).
-            out["account"] = Value::String(headline::render(pnl.as_ref(),history.as_ref(),unavailable,user.hide_balances,&shown_in)?);
+            out["account"] = Value::String(headline::render(pnl.as_ref(),history.as_ref(),unavailable,user.hide_balances)?);
             if history_cold && !marked_raised {
-                out["account_page"] = Value::String(headline::render(pnl.as_ref(),None,unavailable,user.hide_balances,&shown_in)?);
+                out["account_page"] = Value::String(headline::render(pnl.as_ref(),None,unavailable,user.hide_balances)?);
                 out["history_loading"] = Value::Bool(true);
             }
             // A track the page's read does not have (a pair with nothing cached): its history is the others'.
-            else if let Some(page) = page_history.filter(|page| *page != history) { out["account_page"] = Value::String(headline::render(pnl.as_ref(),page.as_ref(),unavailable,user.hide_balances,&shown_in)?); }
+            else if let Some(page) = page_history.filter(|page| *page != history) { out["account_page"] = Value::String(headline::render(pnl.as_ref(),page.as_ref(),unavailable,user.hide_balances)?); }
         }
         budget::charge(admitted(&out)? as u64,0)?;
         budget::check()?;

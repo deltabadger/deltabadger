@@ -184,7 +184,8 @@ fn nonzero(rounded:&str)->bool{rounded.chars().any(|c|c.is_ascii_digit()&&c!='0'
 pub(super) fn formatted(value:&Dec,d:&Denomination)->Result<String,WebError>{
     let negative=value.is_negative(); let abs=if negative{value.neg()}else{value.clone()};
     let a=amount(&abs,&d.currency)?;let sign=if negative&&nonzero(&a){"-"}else{""};let u=escape(unit(d));
-    Ok(if matches!(d.currency.as_str(),"CHF"|"PLN"){format!("{sign}{a} <small>{u}</small>")}else{format!("{sign}<small>{u}</small>{a}")})
+    // `data-money` (3.0): an amount in the display currency, which pulses while a currency switch brings its new value.
+    Ok(if matches!(d.currency.as_str(),"CHF"|"PLN"){format!("<span data-money>{sign}{a} <small>{u}</small></span>")}else{format!("<span data-money>{sign}<small>{u}</small>{a}</span>")})
 }
 /// `Denomination#format_plain`: the same figure with its unit spelled out, for a sentence or an attribute.
 pub(super) fn plain(value:&Dec,d:&Denomination)->Result<String,WebError>{
@@ -336,7 +337,7 @@ mod rounding_tests {
     fn an_amount_rounding_to_nothing_has_no_minus() {
         let usd = Denomination { currency: "USD".into(), rate: Dec::one() };
         for (value, written) in [("-0.37", "-<small>$</small>0.37"), ("-0.374", "-<small>$</small>0.37"), ("-12.5", "-<small>$</small>12.50"), ("-0.004", "<small>$</small>0.00")] {
-            assert_eq!(formatted(&Dec::parse(value).unwrap(), &usd).unwrap(), written, "{value}");
+            assert_eq!(formatted(&Dec::parse(value).unwrap(), &usd).unwrap(), format!("<span data-money>{written}</span>"), "{value}");
         }
         assert_eq!(plain(&Dec::parse("-0.004").unwrap(), &usd).unwrap(), "$0.00");
     }

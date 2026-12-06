@@ -176,6 +176,7 @@ sv:
             current_time_is: "Denna tidszon används i botloggen. Enligt den är klockan nu"
             currency_updated: "Din visningsvaluta har uppdaterats."
             currency_needs_market_data: "Anslut en leverantör av marknadsdata för att få växelkurser."
+            currency_rate_unavailable: "Växelkursen är inte tillgänglig just nu. Försök igen senare."
             currency_is_used_for: "Vinster och portföljsummor visas i denna valuta. Botarna handlar fortfarande i sin egen noteringstillgång."
         two_fa:
             disabled: 'Tvåfaktorsautentisering har inaktiverats.'

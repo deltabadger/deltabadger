@@ -176,6 +176,7 @@ en:
             current_time_is: "This timezone will be used in the bot logs. According to it, the current time is"
             currency_updated: "Your display currency has been updated."
             currency_needs_market_data: "Connect market data provider to get exchange rates."
+            currency_rate_unavailable: "The exchange rate isn't available right now. Try again later."
             currency_is_used_for: "Profits and portfolio totals are shown in this currency. Bots keep trading in their own quote asset."
         two_fa:
             disabled: 'Two-factor authentication has been disabled.'

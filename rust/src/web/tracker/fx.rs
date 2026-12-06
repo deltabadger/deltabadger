@@ -19,7 +19,10 @@ pub const COINGECKO_TTL:i64=60;
 /// fetch at a time: concurrent requests share a fill, and none holds App::db while it waits on the network. `answers`:
 /// CoinGecko's successful answers by provider and question, with the time they lapse (COINGECKO_TTL).
 #[derive(Default)]
-pub struct Cache { pub store:Arc<FxStore>, fetching:tokio::sync::Mutex<()>, answers:std::sync::Mutex<std::collections::HashMap<String,(Value,i64)>> }
+pub struct Cache { pub store:Arc<FxStore>, fetching:tokio::sync::Mutex<()>, answers:std::sync::Mutex<std::collections::HashMap<String,(Value,i64)>>,
+    /// An offered display rate whose early renewal failed: (provider, currency) → when it is asked again. Kept apart from the
+    /// held success, which still stands until it lapses (`keep_offered`).
+    renew_after:std::sync::Mutex<std::collections::HashMap<(String,String),i64>> }
 impl Cache {
     fn answer(&self,key:&str,now:i64)->Option<Value>{ self.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(key).filter(|(_,until)|now<*until).map(|(v,_)|v.clone()) }
     fn keep(&self,key:String,value:Value,now:i64){ self.answers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key,(value,now.saturating_add(COINGECKO_TTL))); }
@@ -70,10 +73,22 @@ fn askable(c:&Connection)->Result<Option<Settings>,WebError> {
 /// (`totals::held_for`) when it is a rate, FAILURE_TTL when it is not. No provider: each is held as a failure, and the
 /// network is never asked. Called outside App::db and outside any page request: by the figures fill and the tracker.
 pub async fn fill(app:&App,identity:&str,source:Option<Settings>,pairs:Vec<(String,String)>)->Result<(),WebError>{
+    fill_pairs(app,identity,source,pairs,false).await
+}
+/// `fill`, or with `renew` the offered display pairs asked again though still held: a failed renewal leaves the held
+/// success standing and is asked again after FAILURE_TTL.
+async fn fill_pairs(app:&App,identity:&str,source:Option<Settings>,pairs:Vec<(String,String)>,renew:bool)->Result<(),WebError>{
     let _one=app.fx_cache.fetching.lock().await;
     let now=app.now().timestamp();
     let store=app.fx_cache.store.clone();
-    let pairs:Vec<(String,String)>=pairs.into_iter().filter(|(from,to)|store.get(identity,from,to,now).is_none()).collect();
+    let mut pairs:Vec<(String,String)>=pairs.into_iter().filter(|(from,to)|renew || store.get(identity,from,to,now).is_none()).collect();
+    // One exchange-rate answer serves every offered display currency: asked for one, all that are not held are held.
+    if !renew && pairs.iter().any(|(from,to)|from=="USD" && offered().any(|code|code==to)) {
+        for to in offered() {
+            let pair=("USD".to_string(),to.to_string());
+            if !pairs.contains(&pair) && store.get(identity,"USD",to,now).is_none() { pairs.push(pair); }
+        }
+    }
     if pairs.is_empty(){return Ok(());}
     // What the provider must be asked: computing each conversion against no answers names them.
     let asking=pairs.clone();
@@ -97,20 +112,68 @@ pub async fn fill(app:&App,identity:&str,source:Option<Settings>,pairs:Vec<(Stri
         for coin in coins { raw.prices.insert(coin,Err(())); }
     }
     let identity=identity.to_string();
+    let inner=app.clone();
     app.db(move|c|{
+        let mut retry=inner.fx_cache.renew_after.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (from,to) in &pairs {
             let held=match figures::totals::conversion(c,&raw,from,to) {
                 Ok(Ok(rate))=>HeldRate::of(&rate).map(|rate|(rate,figures::totals::held_for(from,to))),
                 Ok(Err(failure))=>Err(failure),
                 Err(_)=>Err(Failure::NotComputed("Currency conversion unavailable".into())),
             };
+            let standing=store.get(&identity,from,to,now).is_some_and(|h|h.value.is_ok());
             match held {
-                Ok((rate,ttl))=>store.put(&identity,from,to,Ok(rate),now.saturating_add(ttl),now),
+                Ok((rate,ttl))=>{ store.put(&identity,from,to,Ok(rate),now.saturating_add(ttl),now); retry.remove(&(identity.clone(),to.clone())); }
+                Err(_) if renew && standing=>{ retry.insert((identity.clone(),to.clone()),now.saturating_add(FAILURE_TTL)); }
                 Err(failure)=>store.put(&identity,from,to,Err(failure),now.saturating_add(FAILURE_TTL),now),
             }
         }
         Ok(())
     }).await
+}
+/// The display currencies the menu offers, but dollars: their rates from USD are kept held (`keep_offered`).
+pub fn offered()->impl Iterator<Item=&'static str> { crate::web::shell::CURRENCIES.iter().map(|(code,_)|*code).filter(|code|*code!="USD") }
+/// How long before an offered rate lapses it is asked again, so a currency switch never waits on the network.
+pub const RENEW_BEFORE:i64=60*60;
+/// Keeps USD→every offered currency held for the configured provider (one exchange-rate answer serves them all): a pair
+/// not held is filled, a held success in its last RENEW_BEFORE renewed. Install-wide, from the figures loop. Nothing
+/// without a usable provider.
+pub async fn keep_offered(app:&App)->Result<(),WebError>{
+    let (identity,config)=app.db(provider).await?;
+    let Some(config)=config else { return Ok(()) };
+    let now=app.now().timestamp();
+    let store=&app.fx_cache.store;
+    let retry=app.fx_cache.renew_after.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let (mut missing,mut renew)=(vec![],vec![]);
+    for to in offered() {
+        match store.get(&identity,"USD",to,now) {
+            None=>missing.push(("USD".to_string(),to.to_string())),
+            Some(held) if held.value.is_ok() && held.until.saturating_sub(now)<RENEW_BEFORE
+                && retry.get(&(identity.clone(),to.to_string())).is_none_or(|at|*at<=now)=>renew.push(("USD".to_string(),to.to_string())),
+            Some(_)=>{}
+        }
+    }
+    if !missing.is_empty() { fill_pairs(app,&identity,Some(config.clone()),missing,false).await?; }
+    if !renew.is_empty() { fill_pairs(app,&identity,Some(config),renew,true).await?; }
+    Ok(())
+}
+/// Whether the account can be shown in `currency` now: the held rate from USD for the configured provider, filled (with
+/// every other offered pair) when it is not held, waiting at most `wait`. USD always can.
+pub enum Rate { Usd, NoProvider, Unavailable, Held{identity:String} }
+pub async fn rate_now(app:&App,currency:&str,wait:std::time::Duration)->Result<Rate,WebError>{
+    if currency=="USD" { return Ok(Rate::Usd); }
+    let (identity,config)=app.db(provider).await?;
+    let Some(config)=config else { return Ok(Rate::NoProvider) };
+    let usable=|app:&App|app.fx_cache.store.get(&identity,"USD",currency,app.now().timestamp())
+        .is_some_and(|held|matches!(held.value,Ok(HeldRate::Float(f)) if f>0.0 && f.is_finite()));
+    if !usable(app) {
+        let pairs=offered().map(|to|("USD".to_string(),to.to_string())).collect();
+        // Its own task: past the wait the read below decides, and the fill still finishes (and is held) for the next ask.
+        let (owned,id)=(app.clone(),identity.clone());
+        let filling=tokio::spawn(async move { fill(&owned,&id,Some(config),pairs).await });
+        let _=tokio::time::timeout(wait,filling).await; // allow-swallow: a failure is held; `usable` decides
+    }
+    Ok(if usable(app) { Rate::Held{identity} } else { Rate::Unavailable })
 }
 /// Where a CoinGecko feed's successful answers are held (COINGECKO_TTL), for this provider at `now`.
 struct Answers<'a> { cache:&'a Cache, identity:&'a str, now:i64 }
@@ -181,15 +244,20 @@ pub async fn prepare(app:&App,owner:i64)->Result<Prepared,WebError>{
 /// conversion not held for this provider, or held past its time, is wanted from the figures queue (`Service::want_fx`),
 /// which fills it outside any request; until then the page states "Currency conversion unavailable".
 pub fn held(app:&App,c:&Connection,owner:i64)->Result<Prepared,WebError>{
+    let (prepared,wanted)=held_in(&app.fx_cache.store,c,owner,app.now().timestamp())?;
+    if let Some(currency)=wanted { app.figure_service.want_fx("USD",&currency); }
+    Ok(prepared)
+}
+/// `held`, read from `store` alone: the conversion to want when it is not held (Some(currency)).
+pub fn held_in(store:&FxStore,c:&Connection,owner:i64,now:i64)->Result<(Prepared,Option<String>),WebError>{
     let requested:String=c.query_row("SELECT display_currency FROM users WHERE id=?1",[owner],|r|r.get(0))?;
     let requested=figures::totals::normalized_currency(&requested);
     let identity=crate::engine::provider::fingerprint(c).map_err(|_|unavailable())?;
-    if requested=="USD" {return Ok(Prepared{identity,requested,rate:Some("1.0".into()),until:i64::MAX});}
+    if requested=="USD" {return Ok((Prepared{identity,requested,rate:Some("1.0".into()),until:i64::MAX},None));}
     let configured=askable(c)?.is_some();
-    let (Some(identity_key),true)=(identity.clone(),configured) else {return Ok(Prepared{identity,requested,rate:None,until:i64::MIN})};
-    let Some(held)=app.fx_cache.store.get(&identity_key,"USD",&requested,app.now().timestamp()) else {
-        app.figure_service.want_fx("USD",&requested);
-        return Ok(Prepared{identity,requested,rate:None,until:i64::MIN});
+    let (Some(identity_key),true)=(identity.clone(),configured) else {return Ok((Prepared{identity,requested,rate:None,until:i64::MIN},None))};
+    let Some(held)=store.get(&identity_key,"USD",&requested,now) else {
+        return Ok((Prepared{identity,requested:requested.clone(),rate:None,until:i64::MIN},Some(requested)));
     };
     let rate=match held.value {
         Ok(HeldRate::Float(f))=>Some(f),
@@ -197,5 +265,9 @@ pub fn held(app:&App,c:&Connection,owner:i64)->Result<Prepared,WebError>{
     };
     // `Denomination.for`: the rate is `result.data.to_d`, a Float read as a decimal.
     let rate=rate.and_then(|f|figures::budget::within(||Dec::from_f64(f).map(|d|d.to_s_f())).ok());
-    Ok(Prepared{identity,requested,rate,until:held.until})
+    Ok((Prepared{identity,requested,rate,until:held.until},None))
+}
+/// The currency the account's figures are shown in now, from the held conversions only (dollars without its rate).
+pub fn shown_now(store:&FxStore,c:&Connection,owner:i64,now:i64)->Result<Denomination,WebError>{
+    held_in(store,c,owner,now)?.0.shown(c,owner,now)
 }
