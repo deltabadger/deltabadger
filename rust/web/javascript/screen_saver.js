@@ -1,8 +1,7 @@
 import { createInvestAnimation } from "./lib/pixel/invest";
 import { SCENES, themed } from "./controllers/pixel_scene_controller";
-import { application } from "./controllers/application";
 
-// D-SCREEN-SAVER: on the bots list, after the minutes the `screen_saver` cookie names (Settings menu; 1 unless set,
+// D-SCREEN-SAVER: on the bots list, after the minutes the `screen_saver` cookie names (Settings → Account; 1 unless set,
 // "never" for none) without a move, a click, a key or a scroll, the bots page's astronaut walks in from the right and
 // plants a garden along the window's bottom edge. A click, a key, a scroll or a touch ends it: the garden dithers out and
 // the astronaut walks off; the idle wait starts over. The canvas hangs on <html>, outside the <body> Turbo replaces or
@@ -68,15 +67,6 @@ for (const type of ACTIVE) addEventListener(type, active, { capture: true, passi
 addEventListener("scroll", active, { capture: true, passive: true });
 addEventListener("turbo:load", loaded);
 addEventListener("turbo:submit-end", (event) => {
-  if (event.detail.success && event.target.action?.endsWith("/settings/update_screen_saver")) {
-    // The menu is drawn twice (the sidebar's and the phone's): the other copy shows the new choice too.
-    const value = event.target.querySelector("input[name='screen_saver']")?.value;
-    for (const form of document.querySelectorAll("form[data-screen-saver-switch]")) {
-      if (form === event.target) continue;
-      form.querySelector("input[name='screen_saver']").value = value;
-      const segmented = form.querySelector("[data-controller~='segmented']");
-      application.getControllerForElementAndIdentifier(segmented, "segmented")?.choose(value);
-    }
-    arm();
-  }
+  // The Settings row (Account → Preferences): the new choice counts from now.
+  if (event.detail.success && event.target.action?.endsWith("/settings/update_screen_saver")) arm();
 });

@@ -68,6 +68,16 @@ pub fn scope<T>(limits: Limits, work: impl FnOnce() -> T) -> (T, Used) {
     (out, used)
 }
 
+/// Runs `work` in a scope of its own with the limits of a figure, outside the scope that is open: what it takes is not
+/// that scope's (formatting kept figures as they are shown, which is not figure work).
+pub fn apart<T>(work: impl FnOnce() -> T) -> T {
+    let (steps, open) = (STEPS.get(), SCOPE.replace(None));
+    let out = scope(FIGURE, work).0;
+    STEPS.set(steps);
+    SCOPE.set(open);
+    out
+}
+
 /// Runs `work` in the scope that is open, or in one of its own with the limits of a figure.
 pub fn within<T>(work: impl FnOnce() -> T) -> T {
     if SCOPE.get().is_some() { work() } else { scope(FIGURE, work).0 }

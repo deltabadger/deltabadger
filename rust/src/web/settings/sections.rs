@@ -132,6 +132,21 @@ pub fn time_zone(ctx: &Ctx, csrf: &str, zone_id: &str, local_time: &str, options
     select_row(ctx, csrf, "update_time_zone_form", "/settings/update_time_zone", &ctx.t("settings.sections.time_zone"), Some(&hint), "time_zone", options)
 }
 
+/// D-SCREEN-SAVER (3.0): after how many idle minutes the bots list's screen saver starts, a choice of this browser (its
+/// `screen_saver` cookie), with the language and time zone. Saved on change; the answer is an empty stream.
+pub fn screen_saver(ctx: &Ctx, csrf: &str) -> String {
+    let current = ctx.screen_saver_option();
+    let label = ctx.t("links.screen_saver");
+    let options: String = crate::web::layout::SCREEN_SAVER.iter()
+        .map(|value| format!("<option{} value=\"{value}\">{}</option>", if *value == current { " selected=\"selected\"" } else { "" }, ctx.t(&format!("links.screen_saver_{value}"))))
+        .collect();
+    let form = format!(
+        "\n    {}\n      <select class=\"rinput rinput--outline rinput--select\" aria-label=\"{label}\" data-action=\"change-&gt;form--submit#submit\" name=\"screen_saver\" id=\"screen_saver\">{options}</select>\n</form>",
+        form_open(" data-controller=\"form--submit\" data-screen-saver-switch", &ctx.path("/settings/update_screen_saver"), "patch", csrf)
+    );
+    format!("<turbo-frame class=\"sitem\" id=\"update_screen_saver_form\">\n  {}</turbo-frame>", row(&label, None, "", "", None, Some(&form)))
+}
+
 /// settings/widgets/_two_fa: the row, closed.
 pub fn two_fa(ctx: &Ctx, enabled: bool) -> String {
     let control = format!(
@@ -244,6 +259,7 @@ pub struct Account<'a> {
     pub password: String,
     pub locale: String,
     pub time_zone: String,
+    pub screen_saver: String,
     pub two_fa: String,
     pub advanced: String,
     pub wash: String,
@@ -261,7 +277,7 @@ pub fn account(ctx: &Ctx, a: &Account) -> String {
     // D-DESKTOP-NO-ACCOUNT-PAGES: a section with no rows (the desktop's Profile and Security) has no heading either.
     let sections = [
         ("settings.sections.profile", format!("{}\n{}", a.email, a.password)),
-        ("settings.sections.preferences", format!("{}\n{}", a.locale, a.time_zone)),
+        ("settings.sections.preferences", format!("{}\n{}\n{}", a.locale, a.time_zone, a.screen_saver)),
         ("settings.sections.security", a.two_fa.clone()),
         ("links.bots", format!("{}\n{}", a.advanced, a.wash)),
         ("settings.email_alerts.title", a.alerts.clone()),

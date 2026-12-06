@@ -176,6 +176,7 @@ da:
             current_time_is: "Denne tidszone bruges i bot-loggen. Ifølge den er klokken nu"
             currency_updated: "Din visningsvaluta er blevet opdateret."
             currency_needs_market_data: "Forbind en udbyder af markedsdata for at få valutakurser."
+            currency_rate_unavailable: "Valutakursen er ikke tilgængelig lige nu. Prøv igen senere."
             currency_is_used_for: "Gevinster og porteføljetotaler vises i denne valuta. Bots handler fortsat i deres eget noteringsaktiv."
         two_fa:
             disabled: 'Tofaktorgodkendelse er blevet deaktiveret.'

@@ -58,7 +58,8 @@ pub fn masked(body:&str,app:Option<&deltabadger::web::App>,token:Option<&str>)->
         assert_eq!(body.matches(" data-empty-import ").count(),1,"D-TRACKER-EMPTY-IMPORT: one window drop on the welcome screen");
     }
     let ours=regex::Regex::new(r#"(?s)<div class="[^"]*--scheme" data-dropdown-keep-open data-scheme-switch[^>]*>.*?</div>|<div class="[^"]*--currency" data-dropdown-keep-open data-mode-switch[^>]*>.*?<!--/mode--></div>|<canvas class="pixel-scene"[^>]*></canvas>|<form class="switch-row-form" data-screen-saver-switch .*?</form>|<form class="window-drop" data-empty-import .*?</form>|<div class="menu__section menu__section--top menu__section--logo">.*?</a></div>\n"#).unwrap();
-    let body=common::html::flash_toasts_as_rust(body);let body=&*ours.replace_all(&body,"");
+    // D-CURRENCY-PULSE: this build's `data-money` marks and currency picker controller, taken out byte for byte.
+    let body=common::html::money_marker_as_v2(&common::html::flash_toasts_as_rust(body));let body=&*ours.replace_all(&body,"");
     let values=common::html::masked_values(body);let mut out=body.to_string();
     for v in values.tokens {if let Some(t)=token{assert!(csrf::valid(t,&v));}out=out.replace(&v,"[csrf]");}
     if let Some(rest)=body.split("<meta name=\"csp-nonce\" content=\"").nth(1){

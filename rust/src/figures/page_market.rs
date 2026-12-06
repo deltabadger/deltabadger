@@ -960,6 +960,8 @@ impl Cache {
     pub fn produced_by(&mut self, producer: Producer) { self.origin = Some(producer); }
     pub fn stamp(&self) -> Option<At> { self.stamp }
     pub fn with_fx(mut self, fx: Arc<FxStore>) -> Self { self.fx = Some(fx); self }
+    /// The install's held conversions this cache reads, when it was given them.
+    pub fn fx_store(&self) -> Option<&Arc<FxStore>> { self.fx.as_ref() }
     /// Whether the conversions kept figures read (`deps`) still hold at `now` for the provider configured now. Figures that
     /// read none hold without a store.
     pub fn fx_current(&self, deps: &FxDeps, identity: &str, now: i64) -> bool {

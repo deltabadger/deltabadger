@@ -3399,6 +3399,20 @@ async fn replay_page_shard(shard: usize) {
     assert!(failures.is_empty(), "{} failures across {} scenarios in shard {}:\n{}", failures.len(), dirs.len(), shard + 1, failures.join("\n"));
 }
 
+/// D-CURRENCY-NO-REDIRECT (3.0): an accepted display-currency write answers 204 with no body and sets no notice; the page
+/// that made it redraws its own currency regions (currency_switch_controller.js). 2.x redirected back (303) and showed
+/// "updated" on the page after. The rows written are compared as they are.
+fn currency_saved_without_redirect(name: &str, v2: &mut Value, rust: &mut Value) -> Result<(), String> {
+    let step = v2["responses"].as_array().and_then(|r| r.iter().position(|a| a.get("settings_rows").is_some())).ok_or_else(|| format!("{name}: no write step"))?;
+    let (theirs, ours) = (v2["responses"][step].clone(), rust["responses"][step].clone());
+    if theirs["status"] != 303 { return Err(format!("D-CURRENCY-NO-REDIRECT: 2.x no longer redirects: {theirs}")) }
+    let empty = match &ours["body"] { Value::Array(parts) => parts.iter().all(|p| p.as_str().is_some_and(str::is_empty)), Value::String(b) => b.is_empty(), Value::Null => true, _ => false };
+    if ours["status"] != 204 || !empty { return Err(format!("D-CURRENCY-NO-REDIRECT: expected an empty 204: {ours}")) }
+    if theirs["settings_rows"] != ours["settings_rows"] { return Err(format!("D-CURRENCY-NO-REDIRECT: rows differ:\n  2.x: {}\n  rust: {}", theirs["settings_rows"], ours["settings_rows"])) }
+    v2["responses"][step] = ours;
+    Ok(())
+}
+
 /// The key check's requests (jobs::coingecko::check, 2.x's validate_coingecko_api_key): the paid API's plan ping, then one
 /// coins/markets page on the demo API.
 fn coingecko_check_requests() -> Value {
@@ -3412,13 +3426,20 @@ fn coingecko_check_requests() -> Value {
 /// was; 2.x saved the pick (303). Checked on this build's answer, then 2.x's step and rows are taken as this build's and
 /// the page after it compared as 2.x drew it before the pick.
 fn currency_needs_market_data(name: &str, v2: &mut Value, rust: &mut Value) -> Result<(), String> {
-    if !matches!(name, "settings_pref_currency_de" | "settings_pref_currency_lowercase" | "settings_pref_currency_foreign_referer" | "settings_pref_currency_no_referer") { return Ok(()) }
+    if matches!(name, "settings_pref_currency_absent" | "settings_pref_currency_blank" | "settings_pref_currency_same") { return currency_saved_without_redirect(name, v2, rust) }
+    // D-CURRENCY-RATE-FIRST (3.0): a provider is configured, but it gives no rate (nothing answers here): not saved either,
+    // with a toast saying the rate is not available now.
+    let rate_unavailable = name == "settings_pref_currency_from_bots";
+    if !rate_unavailable && !matches!(name, "settings_pref_currency_de" | "settings_pref_currency_lowercase" | "settings_pref_currency_foreign_referer" | "settings_pref_currency_no_referer") { return Ok(()) }
     let step = v2["responses"].as_array().and_then(|r| r.iter().position(|a| a.get("settings_rows").is_some())).ok_or_else(|| format!("{name}: no write step"))?;
     let (theirs, ours) = (&v2["responses"][step], &rust["responses"][step]);
     if theirs["status"] != 303 { return Err(format!("D-CURRENCY-NEEDS-MARKET-DATA: 2.x no longer saves the pick: {theirs}")) }
     let body: String = match &ours["body"] { Value::Array(parts) => parts.iter().filter_map(Value::as_str).collect(), other => other.as_str().unwrap_or_default().to_string() };
-    if ours["status"] != 422 || !body.contains("target=\"flash\"") || !body.contains("/tracker/connect_market_data") || !body.contains("data-turbo-frame=\"modal\"") {
-        return Err(format!("D-CURRENCY-NEEDS-MARKET-DATA: expected the 422 toast with Connect: {ours}"));
+    let toast = if rate_unavailable { body.contains("target=\"flash\"") && body.contains("exchange rate isn") } else {
+        body.contains("target=\"flash\"") && body.contains("/tracker/connect_market_data") && body.contains("data-turbo-frame=\"modal\"")
+    };
+    if ours["status"] != 422 || !toast {
+        return Err(format!("D-CURRENCY-NEEDS-MARKET-DATA: expected the 422 toast: {ours}"));
     }
     let stored = ours["settings_rows"]["users"][0]["display_currency"].clone();
     if stored != json!("USD") { return Err(format!("D-CURRENCY-NEEDS-MARKET-DATA: the pick was written: {stored}")) }

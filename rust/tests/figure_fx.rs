@@ -25,7 +25,7 @@ fn bars(symbol: &str) -> Value {
 /// AAA in dollars and BTC in tether on Alpaca; the hosted provider's rates and tether's price, `rates` answering 503
 /// when false. `tether`: its price as the provider's JSON carries it.
 fn script(rates: bool, tether: Value) -> Value {
-    let table = json!({"data": {"btc": {"value": 1}, "usd": {"value": 64000.0}, "eur": {"value": 55000.0}}});
+    let table = json!({"data": {"btc": {"value": 1}, "usd": {"value": 64000.0}, "eur": {"value": 55000.0}, "pln": {"value": 256000.0}}});
     json!({
         "GET data.alpaca.markets/v2/stocks/snapshots": {"body": {"AAA": {"latestTrade": {"p": 110.0}}}},
         "GET data.alpaca.markets/v2/stocks/AAA/bars": {"body": bars("AAA")},
@@ -144,8 +144,9 @@ async fn a_page_never_fetches_a_conversion() {
     for _ in 0..3 { assert!(install.page().await.is_none(), "a page showed figures before any answer"); }
     assert!(started.elapsed() < Duration::from_secs(2), "a page waited on the network: {:?}", started.elapsed());
     let now = common::web::at(AT).timestamp();
-    for (from, to) in [("USD", "EUR"), ("USDT", "USD")] { assert!(install.app.fx_cache.store.get(&install.identity(), from, to, now).is_none(), "{from}->{to} answered while held back"); }
-    // The one fill the pages started asks the provider once for each conversion, however many pages asked.
+    assert!(install.app.fx_cache.store.get(&install.identity(), "USDT", "USD", now).is_none(), "USDT->USD answered while held back");
+    // The one fill the pages started asks the provider once for each conversion, however many pages asked (the display
+    // currencies' rates, applied as the figures are shown, in one answer).
     let deadline = Instant::now() + Duration::from_secs(20);
     while install.app.fx_cache.store.get(&install.identity(), "USDT", "USD", now).is_none() {
         assert!(Instant::now() < deadline, "the fill never held the conversions");
@@ -185,16 +186,19 @@ async fn a_held_fallback_expiring_between_cuts_misses_and_recovers() {
     install.set("2026-03-18T12:06:00Z");
     let refilled = install.shown("refilled").await;
     assert!(headline(&refilled).contains("<small>$</small>"));
-    // 12:08:31, before the 12:10 cut: the failure has expired, so the figures that read it are not shown.
+    // 12:08:31, before the 12:10 cut: the failure has expired. The figures never read the display rate (3.0: it is
+    // applied as they are shown), so they still stand, in dollars while no rate is held.
     install.set("2026-03-18T12:08:31Z");
     let snapshot = loading::prepare(&install.app, 1).await.unwrap();
     assert!(matches!(snapshot, Snapshot::Ready(..)), "the market cache is still within its cut");
     let clock = install.app.clock.clone();
     let shown = install.app.db(move |c| loading::render(c, 1, &snapshot, "en", "token", "", &*clock)).await.unwrap();
-    assert!(shown.is_none(), "figures rendered with an expired fallback were shown");
+    assert!(shown.as_ref().is_some_and(|v| headline(v).contains("<small>$</small>")), "the kept figures were not shown: {shown:?}");
     // The queue asks the provider again (held anew) and renders them.
     let recovered = install.shown("recovered").await;
     assert!(headline(&recovered).contains("<small>$</small>"));
+    // The display rate is asked again on the figures loop's next wake (fx::keep_offered), and its failure held anew.
+    deltabadger::web::tracker::fx::keep_offered(&install.app).await.unwrap();
     let held = install.app.fx_cache.store.get(&install.identity(), "USD", "EUR", common::web::at("2026-03-18T12:08:31Z").timestamp()).expect("asked again");
     assert!(held.value.is_err() && held.until > common::web::at("2026-03-18T12:08:31Z").timestamp());
 }
@@ -1011,7 +1015,8 @@ async fn a_failed_coingecko_pair_is_held_five_minutes_and_a_cold_one_asks_again(
         install.set("2026-03-18T12:08:29Z");
         install.fill(&[("USD", "EUR")]).await;
         assert_eq!(count(&log, &rates), 1, "{status}: the failed pair is held");
-        install.fill(&[("USD", "GBP")]).await;
+        // A pair outside the offered display currencies (one fill holds all of those at once).
+        install.fill(&[("USD", "JPY")]).await;
         assert_eq!(count(&log, &rates), 2, "{status}: a failure is not CoinGecko's held answer");
         install.set("2026-03-18T12:08:30Z");
         install.fill(&[("USD", "EUR")]).await;
@@ -1132,4 +1137,47 @@ async fn a_chart_without_a_candle_grid_is_published_and_its_shell_finds_its_data
     // The fill's own mark, then the live price on the last label: no candle between.
     assert_eq!(answer["t"].as_array().unwrap().len(), 2, "{answer}");
     assert_eq!((&answer["value"], &answer["holdings"]), (&json!([100.0, 110.0]), &json!([])), "{answer}");
+}
+
+/// D-CURRENCY-AT-SHOW (3.0): the display currency is applied as kept figures are shown, never part of them. A switch is
+/// the same revision, the same ready figures, at once in the new currency: no fill, no loading state.
+#[tokio::test]
+async fn a_currency_switch_shows_the_kept_figures_in_the_new_currency_without_a_fill() {
+    let install = install("EUR", script(true, json!(0.9993)));
+    let _stop = install.consume();
+    let before = install.shown("ready").await;
+    assert!(tile(&before, 1).contains("<small>€</small>8.59"), "{}", tile(&before, 1));
+    let Snapshot::Ready(_, _, revision, ..) = loading::prepare(&install.app, 1).await.unwrap() else { panic!("not ready") };
+    // Every offered currency's rate is held ahead of a switch (fx::keep_offered, from the figures loop).
+    let now = common::web::at(AT).timestamp();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while install.app.fx_cache.store.get(&install.identity(), "USD", "PLN", now).is_none() {
+        assert!(Instant::now() < deadline, "PLN never held");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    rusqlite::Connection::open(&install.file).unwrap().execute("UPDATE users SET display_currency='PLN' WHERE id=1", []).unwrap();
+    let snapshot = loading::prepare(&install.app, 1).await.unwrap();
+    let Snapshot::Ready(_, _, after, ..) = &snapshot else { panic!("the switch started a fill") };
+    assert_eq!(*after, revision, "the switch is a new revision");
+    let clock = install.app.clock.clone();
+    let shown = install.app.db(move |c| loading::render(c, 1, &snapshot, "en", "token", "", &*clock)).await.unwrap().expect("figures shown at once");
+    // 10 USD of profit at 256000/64000 PLN a dollar; the headline's spark carries the same rate and unit.
+    assert!(tile(&shown, 1).contains("40.00 <small>zł</small>"), "{}", tile(&shown, 1));
+    let head = headline(&shown);
+    assert!(head.contains("data-pnl-spark-unit-value=\"zł\"") || !head.contains("data-pnl-spark-unit-value"), "{head}");
+    assert!(!serde_json::to_string(&shown).unwrap().contains('\u{E000}'), "a money marker reached the page");
+}
+
+/// D-CURRENCY-RATE-FIRST (3.0): a switch is written only with its rate held; the provider is asked when it is not.
+#[tokio::test]
+async fn a_switch_needs_the_rate_held_or_answered() {
+    use deltabadger::web::tracker::fx::{rate_now, Rate};
+    let wait = Duration::from_secs(5);
+    let answering = install("USD", script(true, json!(0.9993)));
+    assert!(matches!(rate_now(&answering.app, "USD", wait).await.unwrap(), Rate::Usd));
+    assert!(matches!(rate_now(&answering.app, "PLN", wait).await.unwrap(), Rate::Held { .. }), "asked and held");
+    let now = common::web::at(AT).timestamp();
+    assert!(answering.app.fx_cache.store.get(&answering.identity(), "USD", "EUR", now).is_some(), "one answer holds every offered currency");
+    let failing = install("USD", script(false, json!(0.9993)));
+    assert!(matches!(rate_now(&failing.app, "PLN", wait).await.unwrap(), Rate::Unavailable));
 }
