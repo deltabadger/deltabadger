@@ -113,7 +113,8 @@ pub fn render(c: &Connection, ctx: &Ctx, owner: i64) -> Result<Response, WebErro
     let name_id = crate::tracker::rows::name_id(&kind);
     // #710 7a §3: an account 2+'s example names its number (the importer reads a row without one as number 1).
     let number = placed.as_ref().map(|a| a.number).filter(|n| *n != 1);
-    let examples = if kind == crate::venue::binance::BINANCE { vec![] } else {
+    // Binance and KuCoin: their own export carries the history, so no hand-written rows are shown.
+    let examples = if [crate::venue::binance::BINANCE, crate::venue::kucoin::KUCOIN].contains(&kind.as_str()) { vec![] } else {
         EXAMPLES.iter().map(|(caption, rows)| Example { caption: t(&format!("csv_example_caption.{caption}")),
                                                         rows: escape(&rows.iter().map(|r| numbered(&r.replace("{v}", &name_id), number)).collect::<Vec<_>>().join("\n")) }).collect()
     };

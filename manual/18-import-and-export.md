@@ -24,6 +24,16 @@ A row with an unknown `type` is skipped, and listed when nothing else was import
 
 **Binance CSV** reads the transaction history Binance exports from its own site, which reaches further back than the Tracker can fetch through the API. Upload it under the name Binance gave it: the rows carry no time zone, and the file name does — a renamed file is refused. Trades, converts, dust sweeps, deposits, withdrawals, rewards and interest are recognised; moves between your own Binance wallets are ignored on purpose; anything else is listed as unknown. If both Binance and Binance.US are connected, the dialog asks which account the file belongs to.
 
+**KuCoin CSV** reads KuCoin's **Account History** export, which reaches back to the account's first day; the API reaches about a year. To export it:
+
+1. On KuCoin, open **Orders → Export**.
+2. **Type:** only **Account History → Funding Account**. **Time:** from the earliest date to today.
+3. Untick **Includes Sub-Accounts**, choose **.csv** and confirm. If KuCoin asks you to pick one type, keep **Funding Account** and confirm.
+4. Do the same for **Trading Account**.
+5. KuCoin emails you when the files are ready. Import both, one at a time.
+
+Margin accounts need an export only if you traded on margin; KuCoin's other exports (orders, trades, deposits) are not read.
+
 When rows land, the dialog closes and the page reloads with **Imported N transactions.** If every row was already present it says so instead.
 
 ## Export
