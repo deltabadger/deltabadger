@@ -51,15 +51,13 @@ assets() { # a complete signed release in $work/a
   local f; rm -rf "$work/a"; mkdir "$work/a"
   for f in "${FILES[@]}"; do echo "$f bytes" > "$work/a/$f"; done
   for f in "${FILES[@]:2}"; do sign "$work/a/$f" "$work/test.key"; done
-  v feed "$work/a" "$TAG" "${1:-false}" "$BASE" > /dev/null
+  v feed "$work/a" "$TAG" "$BASE" > /dev/null
 }
 check() { v check "$work/a" "$TAG" signed "$pubkey"; }
 
 assets; passes "a complete signed release passes" check
 passes "latest.json has the three platforms" jq -e '.platforms | keys == ["darwin-aarch64","linux-x86_64-appimage","windows-x86_64"]' "$work/a/latest.json"
-passes "not critical without the trailer" jq -e 'has("critical") | not' "$work/a/latest.json"
-assets true; passes "critical with the trailer" jq -e '.critical == true' "$work/a/latest.json"
-passes "a critical feed passes" check
+passes "latest.json carries no critical mark" jq -e 'has("critical") | not' "$work/a/latest.json"
 for f in "${FILES[@]}"; do assets; rm "$work/a/$f"; refuses "missing $f fails" "missing" check; done
 for f in "${FILES[@]:2}"; do assets; : > "$work/a/$f.sig"; refuses "empty $f.sig fails" "$f.sig" check; done
 assets; echo tampered >> "$work/a/Deltabadger_linux-x86_64.AppImage"; refuses "a tampered package fails" "does not verify" check
@@ -79,7 +77,7 @@ passes "a prerelease without signing passes, image-only" v check "$work/a" v3.1.
 # ---- without Apple signing (MAC=false): Windows + Linux only, and no Mac file may ride along
 mac_less() { # the signed release of `assets` without the Mac files, its feed written MAC=false
   assets; rm "$work/a"/Deltabadger_darwin-aarch64.*
-  MAC=false v feed "$work/a" "$TAG" false "$BASE" > /dev/null
+  MAC=false v feed "$work/a" "$TAG" "$BASE" > /dev/null
 }
 mac_less; passes "a release without Mac passes MAC=false" env MAC=false bash "$tree/script/release/validate.sh" check "$work/a" "$TAG" signed "$pubkey"
 passes "its latest.json has two platforms" jq -e '.platforms | keys == ["linux-x86_64-appimage","windows-x86_64"]' "$work/a/latest.json"

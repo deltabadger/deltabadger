@@ -35,8 +35,6 @@ WIN, LINUX = s.WIN, s.LINUX
 REPO = s.REPO
 PACKAGES = {"windows-x86_64": "Deltabadger_windows-x86_64-setup.exe", "linux-x86_64-appimage": "Deltabadger_linux-x86_64.AppImage",
             "darwin-aarch64": "Deltabadger_darwin-aarch64.app.tar.gz"}
-TRAY_LINE = ("Deltabadger finishes its current work before it restarts. You can also update later: choose Quit from the "
-             "Deltabadger icon's menu, and it installs the update before it closes.")
 BEING_UPDATED = "this copy of Deltabadger is being updated; open it again in a moment"
 
 
@@ -81,7 +79,7 @@ def package_gets():
     return [r for r in Feed.requests if r[0] == package_name()]
 
 
-def publish(variant="next", critical=False):
+def publish(variant="next"):
     """A feed of N+1 (or a variant of it, P3/r5.1) at the endpoint, assembled by validate.sh `feed`."""
     d = ARGS.work / "feeds" / f"{variant}-{time.monotonic_ns()}"
     d.mkdir(parents=True)
@@ -102,7 +100,7 @@ def publish(variant="next", critical=False):
             (d / (other + ".sig")).write_text("not this platform's\n")
     bash = r"C:\Program Files\Git\bin\bash.exe" if WIN else "bash"
     out = s.run([bash, (REPO / "script/release/validate.sh").as_posix(), "feed", d.as_posix(), f"v{V['next']}",
-                 "true" if critical else "false", f"http://127.0.0.1:{PORT}"])
+                 f"http://127.0.0.1:{PORT}"])
     check(out.returncode == 0, f"validate.sh feed: {out.stderr}")
     if variant == "version":
         feed = json.loads((d / "latest.json").read_text())
@@ -110,7 +108,7 @@ def publish(variant="next", critical=False):
         feed["version"] = f"{major}.{minor}.{int(patch) + 1}"  # not the version the package was signed for
         (d / "latest.json").write_text(json.dumps(feed))
     Feed.dir = d
-    say(f"feed: {variant}{' (critical)' if critical else ''}")
+    say(f"feed: {variant}")
 
 
 # ---------- the installed app ----------
@@ -272,14 +270,18 @@ BANNER = """
 var b = document.getElementById('desktop_update');
 if (!b || b.classList.contains('hidden')) { return null; }
 var q = function (sel) { var e = b.querySelector(sel); return e ? e.textContent : ''; };
-var r = {line: q('[data-desktop-update-line]'), more: q('[data-desktop-update-more]'), danger: b.classList.contains('salert--danger')};
+var r = {line: q('[data-desktop-update-line]')};
 return r.line.indexOf(arguments[0]) === 0 ? r : null;
 """
 
 
+def ready_line():
+    return f"An update to Deltabadger {V['next']} is ready."
+
+
 def banner(win, line, seconds=180):
     got = win.poll(f"the banner saying {line!r}", seconds, BANNER, line)
-    say(f"banner: {got['line']!r} / {got['more']!r}{' (red)' if got['danger'] else ''}")
+    say(f"banner: {got['line']!r}")
     return got
 
 
@@ -439,8 +441,7 @@ def scenario_p1_p2_p5(name):
     for how in ("after a quit at 25 %", "after a kill once ready"):
         win = window(data)
         try:
-            got = banner(win, "An update is ready.")
-            check(got["more"] == TRAY_LINE, f"U2's second line: {got['more']!r}")
+            banner(win, ready_line())
             check(package_gets()[-1][1] is None, f"P2: a ranged request {package_gets()[-1]}")
             say(f"P2 {how}: downloaded again from zero ({len(package_gets())} full requests)")
             big = [p for p in data.rglob("*") if p.is_file() and p.stat().st_size > 10_000_000 and "db" not in p.relative_to(data).parts]
@@ -485,7 +486,7 @@ def scenario_p4_p6(name):
     win = window(data, DELTABADGER_TEST_PAUSE="in-tick", DELTABADGER_TEST_RELEASE=str(release))
     try:
         start = s.wait_start(data, 0)
-        banner(win, "An update is ready.")
+        banner(win, ready_line())
         before = installed()
         engine_file = INST / "deltabadger-engine.exe" if WIN else s.ARGS.app
         stamp = (sha(engine_file), engine_file.stat().st_mtime_ns)
@@ -545,7 +546,7 @@ def scenario_p3(name):
         check_n_unchanged(before, "P3")
         check(s.http(engine_port(data), "/health-check") == 200, "P3: N's /health-check")
         publish("foreign")
-        banner(win, "An update is ready.")
+        banner(win, ready_line())
         install_click(win, data)
         got = banner(win, "The update couldn't be installed.")
         check(any("not installed: the package is not a" in x for x in s.lines(data)), "r5.1: no format refusal in the log")
@@ -557,22 +558,20 @@ def scenario_p3(name):
 
 
 def scenario_p7(name):
-    """P7 critical: U4 then U3, red; nothing installed until the click."""
+    """P7: a downloaded update waits for the click; nothing is installed on its own."""
     data = install_n(name)
     before = install_files()
     Feed.throttle = 3_000_000
-    publish(critical=True)
+    publish()
     win = window(data)
     try:
         s.wait_start(data, 0)
-        got = banner(win, "An important update is downloading")
-        check(got["danger"], "P7: U4 is not red")
+        banner(win, "Downloading an update")
         Feed.throttle = 0
-        got = banner(win, "An important update is ready. Please restart soon to install it.")
-        check(got["danger"] and got["more"] == TRAY_LINE, f"P7: U3 {got}")
+        banner(win, ready_line())
         time.sleep(15)
         check(not installer_pids(), "P7: an installer runs without a click")
-        check_n_unchanged(before, "P7: 15 s after U3")
+        check_n_unchanged(before, "P7: 15 s after the ready banner")
     finally:
         win.close()
 
@@ -595,7 +594,7 @@ def scenario_p8(name):
         win = window(data, **extra)
         try:
             start = s.wait_start(data, 0)
-            banner(win, "An update is ready.")
+            banner(win, ready_line())
             install_click(win, data)
             got = banner(win, "The update couldn't be installed.", seconds=240)
             say(f"P8: {got['line']!r}")
@@ -623,7 +622,7 @@ def scenario_lock(name):
         exe, extra = cli_of_the_running_app()
         cli = cli_engine(name, exe, **extra)
         cli_up(cli, "r5.2")
-        banner(win, "An update is ready.")
+        banner(win, ready_line())
         install_click(win, data)
         until("r5.2: U8", 120, lambda: "desktop: update: showing updating-long" in s.lines(data))
         status_text(win, "U8", "Deltabadger is finishing its current work before updating and restarting.")
@@ -648,7 +647,7 @@ def ready_then(data, name, how, hooks=()):
     win = window(data)
     try:
         s.wait_start(data, 0)
-        banner(win, "An update is ready.")
+        banner(win, ready_line())
         seen = installer_seen()
         if how == "click":
             install_click(win, data)
@@ -670,7 +669,7 @@ def scenario_refuse(name, how):
     win = window(data)
     try:
         s.wait_start(data, 0)
-        banner(win, "An update is ready.")
+        banner(win, ready_line())
         seen = Seen(installer_pids)
         if how == "click":
             install_click(win, data)

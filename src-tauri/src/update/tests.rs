@@ -9,13 +9,13 @@ fn agent() -> (Arc<Agent>, Arc<Mutex<Vec<Snapshot>>>) {
     (Arc::new(Agent::new(move |s| sink.lock().unwrap().push(s.clone()))), seen)
 }
 
-fn package(version: &str, critical: bool) -> Package { Package { version: version.into(), critical, bytes: Arc::new(vec![1, 2, 3]) } }
+fn package(version: &str) -> Package { Package { version: version.into(), bytes: Arc::new(vec![1, 2, 3]) } }
 
 fn ready(agent: &Agent, version: &str) {
     assert!(agent.begin_check(false));
     assert_eq!(agent.found(version, false), Next::Download { visible: true });
-    agent.downloading(false, None);
-    agent.downloaded(package(version, false));
+    agent.downloading(None);
+    agent.downloaded(package(version));
 }
 
 #[test]
@@ -23,13 +23,13 @@ fn every_change_is_emitted_once_with_a_higher_sequence() {
     let (agent, seen) = agent();
     assert_eq!(agent.snapshot(), Snapshot { seq: 0, state: State::Idle });
     assert!(agent.begin_check(true));
-    agent.downloading(true, None);
-    agent.downloading(true, Some(10));
-    agent.downloading(true, Some(10));
+    agent.downloading(None);
+    agent.downloading(Some(10));
+    agent.downloading(Some(10));
     let seen = seen.lock().unwrap();
     assert_eq!(seen.iter().map(|s| s.seq).collect::<Vec<_>>(), [1, 2, 3]);
-    assert_eq!(seen[2].state, State::Downloading { percent: Some(10), critical: true });
-    assert_eq!(serde_json::to_value(&seen[2]).unwrap(), serde_json::json!({"seq": 3, "state": "downloading", "percent": 10, "critical": true}));
+    assert_eq!(seen[2].state, State::Downloading { percent: Some(10) });
+    assert_eq!(serde_json::to_value(&seen[2]).unwrap(), serde_json::json!({"seq": 3, "state": "downloading", "percent": 10}));
 }
 
 #[test]
@@ -38,9 +38,9 @@ fn one_check_or_download_at_a_time() {
     assert!(agent.begin_check(false));
     assert!(!agent.begin_check(true), "a second check while one runs");
     assert_eq!(agent.found("2.0.0", false), Next::Download { visible: true });
-    agent.downloading(false, Some(5));
+    agent.downloading(Some(5));
     assert!(!agent.begin_check(true), "a check while downloading");
-    agent.downloaded(package("2.0.0", false));
+    agent.downloaded(package("2.0.0"));
     assert!(agent.begin_check(true));
 }
 
@@ -66,13 +66,13 @@ fn a_failed_check_never_replaces_a_ready_update() {
     ready(&agent, "2.0.0");
     for button in [false, true] {
         assert!(agent.begin_check(button));
-        assert_eq!(agent.snapshot().state, State::Ready { critical: false });
+        assert_eq!(agent.snapshot().state, State::Ready { version: "2.0.0".into() });
         agent.check_failed(button);
-        assert_eq!(agent.snapshot().state, State::Ready { critical: false });
+        assert_eq!(agent.snapshot().state, State::Ready { version: "2.0.0".into() });
     }
     assert!(agent.begin_check(true));
     agent.up_to_date();
-    assert_eq!(agent.snapshot().state, State::Ready { critical: false }, "the package in memory stays installable");
+    assert_eq!(agent.snapshot().state, State::Ready { version: "2.0.0".into() }, "the package in memory stays installable");
 }
 
 #[test]
@@ -84,11 +84,12 @@ fn a_newer_release_is_downloaded_quietly_and_replaces_the_ready_one() {
     assert!(agent.begin_check(false));
     assert_eq!(agent.found("2.1.0", false), Next::Download { visible: false });
     agent.download_failed(Kind::Download, false);
-    assert_eq!(agent.snapshot().state, State::Ready { critical: false }, "a quiet failure leaves the ready update");
+    assert_eq!(agent.snapshot().state, State::Ready { version: "2.0.0".into() }, "a quiet failure leaves the ready update");
     assert!(agent.begin_check(false));
     assert_eq!(agent.found("2.1.0", false), Next::Download { visible: false });
-    agent.downloaded(package("2.1.0", true));
-    assert_eq!(agent.snapshot().state, State::Ready { critical: true });
+    agent.downloaded(package("2.1.0"));
+    assert_eq!(agent.snapshot().state, State::Ready { version: "2.1.0".into() }, "the banner names the newer version");
+    assert_eq!(serde_json::to_value(agent.snapshot()).unwrap()["version"], "2.1.0");
     assert_eq!(agent.begin_install().unwrap().version, "2.1.0");
 }
 
@@ -97,7 +98,7 @@ fn failures_deb_and_manual() {
     let (agent, _) = agent();
     assert!(agent.begin_check(false));
     assert_eq!(agent.found("2.0.0", false), Next::Download { visible: true });
-    agent.downloading(false, None);
+    agent.downloading(None);
     agent.download_failed(Kind::Verify, true);
     assert_eq!(agent.snapshot().state, State::Failed { kind: Kind::Verify });
     assert!(!agent.retry_installs(), "a verify failure retries by checking again");
@@ -112,11 +113,7 @@ fn failures_deb_and_manual() {
 }
 
 #[test]
-fn critical_and_the_kinds_of_plugin_errors() {
-    assert!(critical(&serde_json::json!({"version": "2.0.0", "critical": true})));
-    for raw in [serde_json::json!({}), serde_json::json!({"critical": "true"}), serde_json::json!({"critical": 1})] {
-        assert!(!critical(&raw), "{raw}");
-    }
+fn the_kinds_of_plugin_errors() {
     use tauri_plugin_updater::Error;
     assert_eq!(kind_of(&Error::MissingSignedVersion), Kind::Verify);
     assert_eq!(kind_of(&Error::SignatureUtf8("x".into())), Kind::Verify);
@@ -301,7 +298,7 @@ fn an_older_release_never_replaces_a_newer_one_in_memory() {
     ready(&agent, "2.2.0");
     assert!(agent.begin_check(true));
     assert_eq!(agent.found("2.1.0", false), Next::Done);
-    assert_eq!(agent.snapshot().state, State::Ready { critical: false });
+    assert_eq!(agent.snapshot().state, State::Ready { version: "2.2.0".into() });
     assert_eq!(agent.begin_install().unwrap().version, "2.2.0");
 }
 
@@ -334,7 +331,7 @@ fn a_download_finishing_during_an_install_leaves_the_state_alone() {
     assert!(agent.begin_check(false));
     assert_eq!(agent.found("2.1.0", false), Next::Download { visible: false });
     let _ = agent.begin_install().unwrap();
-    agent.downloaded(package("2.1.0", false));
+    agent.downloaded(package("2.1.0"));
     assert_eq!(agent.snapshot().state, State::Stopping { long: false });
 }
 
@@ -357,7 +354,7 @@ fn the_users_quit_with_nothing_to_install_is_b6s_quit() {
         |a| {
             assert!(a.begin_check(false));
             a.found("2.0.0", false);
-            a.downloading(false, Some(30));
+            a.downloading(Some(30));
         },
         |a| {
             assert!(a.begin_check(false));
@@ -487,7 +484,7 @@ fn the_failure_mark_is_one_line_and_starts_the_next_run_in_u5d_until_acted_on() 
     assert_eq!(agent.snapshot().state, State::Failed { kind: Kind::Install });
     assert!(agent.begin_check(false));
     assert_eq!(agent.found("2.0.0", false), Next::Download { visible: false });
-    agent.downloaded(package("2.0.0", false));
+    agent.downloaded(package("2.0.0"));
     assert_eq!(agent.snapshot().state, State::Failed { kind: Kind::Install }, "still shown");
     assert!(agent.retry_installs(), "Try again now installs the package downloaded meanwhile");
     // The button: a check whose result replaces it.

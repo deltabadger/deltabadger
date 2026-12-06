@@ -91,7 +91,6 @@ refused() { # <name> <wanted words> <args...>
 }
 version() { git -C "$repo" show "${1:-HEAD}:src-tauri/Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1; }
 message() { git -C "$repo" tag -l --format='%(contents)' "$1" | sed '/^-----BEGIN SSH SIGNATURE/,$d'; }
-critical() { git -C "$repo" tag -l --format='%(trailers:key=Critical,valueonly)' "$1" | tr -d '[:space:]'; }
 
 # ---- releases
 reset_state
@@ -130,18 +129,14 @@ check "a beta tag pushed elsewhere is counted (fetched first)" test "$(version)"
 refused "from a beta, another bump is refused" "finish it with 'release.sh major'" minor
 refused "a beta takes no kind" "makes its next beta" beta minor
 refused "a major needs written notes" "release.sh major --notes FILE" major
-for t in 'Critical: true' 'critical: true' 'Critical : true'; do
-  printf 'Better bots.\n\n%s\n' "$t" > "$work/sneaky.md"; refused "notes ending in '$t'" "use --critical instead" major --notes "$work/sneaky.md"
-done
 printf 'A new, lighter Deltabadger.\n\n## Upgrade\n\nNothing to do.\n' > "$work/notes.md"
 yes_release major --notes "$work/notes.md" > /dev/null
 check "beta + major → 3.0.0 (the suffix dropped)" test "$(version)" = 3.0.0
 check "the notes are in the tag, headings kept" test "$(message v3.0.0 | sed 1,2d)" = "$(cat "$work/notes.md")"
-check "no Critical trailer without --critical" test -z "$(critical v3.0.0)"
 (cd "$repo" && echo fix > fix.txt && git add fix.txt && git commit -q -m "Fix the bots" && git push -q origin main)
-yes_release patch --critical > /dev/null
+yes_release patch > /dev/null
 check "patch → 3.0.1" test "$(version)" = 3.0.1
-check "--critical writes the trailer" test "$(critical v3.0.1)" = true
+refused "--critical is gone" "unexpected '--critical'" patch --critical
 check "a patch's notes come from claude" bash -c "git -C '$repo' tag -l --format='%(contents:body)' v3.0.1 | grep -qx 'Fixes in the bots.'"
 yes_release minor > /dev/null
 check "minor → 3.1.0" test "$(version)" = 3.1.0

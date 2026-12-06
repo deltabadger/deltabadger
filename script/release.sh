@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Cut a release (PLAN-B8 §1.3, r1–r3). Replaces 2.x's release tasks; needs bash, git, gh and jq.
 #
-#   script/release.sh patch|minor [--critical] [--notes FILE]
-#   script/release.sh major --notes FILE [--critical]
+#   script/release.sh patch|minor [--notes FILE]
+#   script/release.sh major --notes FILE
 #   script/release.sh beta [patch|minor|major] [--notes FILE]   from a stable version, name the kind (2.70.21 → beta major
 #                                                               → 3.0.0-beta.1); from a beta, the next beta of it
 #   script/release.sh promote vX.Y.Z      move :latest and GitHub's "Latest" to a published stable release (release.yml)
@@ -10,7 +10,7 @@
 #
 # A release bumps src-tauri/Cargo.toml, src-tauri/tauri.conf.json and the lock's deltabadger-desktop entry, commits
 # them to main with the day's seed snapshot (rust/seed/seed_data.json.gz, PLAN-B8 r2.6), and pushes a signed annotated
-# tag whose message carries the notes and, with --critical, the trailer `Critical: true`. release.yml builds and publishes from the tag. From a beta, the bump that
+# tag whose message carries the notes. release.yml builds and publishes from the tag. From a beta, the bump that
 # reaches its version drops the suffix (3.0.0-beta.4 + major → 3.0.0); any other bump is refused.
 set -euo pipefail
 die() { echo "release: $*" >&2; exit 1; }
@@ -132,10 +132,9 @@ case $cmd in
   *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 
-kind_arg='' critical=false notes_file=''
+kind_arg='' notes_file=''
 while [ $# -gt 0 ]; do
   case $1 in
-    --critical) critical=true ;;
     --notes) notes_file=${2:?--notes FILE}; shift ;;
     patch|minor|major) [ "$cmd" = beta ] || die "unexpected '$1'"; kind_arg=$1 ;;
     *) die "unexpected '$1'" ;;
@@ -205,11 +204,8 @@ message=$(mktemp); snapshot=$(mktemp); trap 'rm -f "$message" "$snapshot"' EXIT
 curl -fsSL --retry 5 --retry-all-errors --max-filesize 67108864 -o "$snapshot" "$SEED_URL" || die "could not download $SEED_URL"
 bash "$VALIDATE" seed "$snapshot" > /dev/null || die "the downloaded seed snapshot is not a seed bundle; nothing was changed"
 { echo "$tag"; [ -z "$notes" ] || printf '\n%s\n' "$notes"; } > "$message"
-# Only --critical marks a release critical: notes (written or generated) that git would read as a Critical trailer are refused.
-! git interpret-trailers --parse < "$message" | grep -qi '^critical *:' || die "the notes end in a 'Critical:' trailer; use --critical instead"
-[ "$critical" = false ] || printf '\nCritical: true\n' >> "$message"
 
-echo "$current → $new$([ "$critical" = true ] && echo ' (critical)')"
+echo "$current → $new"
 echo "seed snapshot: $(cmp -s "$snapshot" "$SEED" && echo unchanged || echo changed)"
 echo "--- tag message"; cat "$message"; echo "---"
 printf 'Proceed? (y/n) '

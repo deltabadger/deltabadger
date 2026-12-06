@@ -36,14 +36,12 @@ Update Deltabadger from the Umbrel App Store like any other app — see [Umbrel]
 
 The desktop app checks for updates when it starts and every 12 hours, and downloads an update in the background. The **Updates** row under **Settings → Account** says so, and its **Check for updates** button checks at once.
 
-When an update has downloaded, a banner says **An update is ready.** On a Mac:
+When an update has downloaded, a banner names it, for example **An update to Deltabadger 3.0.2 is ready.** On a Mac:
 
 - **Restart to update** installs it now. Deltabadger finishes its current work first, then installs the update and opens again by itself.
 - Or leave it for later: choose **Quit** and Deltabadger installs the update before it closes. The next start runs the new version.
 
 If the new version needs to update your data, the first start after the update saves a copy of it first, in the data folder's `db/backups/` (see [Data and backups](30-data-and-backups.md#copies-deltabadger-makes)), so that start can take a few minutes.
-
-An update marked important says so in the banner: **An important update is ready. Please restart soon to install it.**
 
 **With the `.deb` package**, the app tells you about an update but doesn't download it: **An update is available. Quit Deltabadger, then download the new .deb file from the download page and open it to install it.**
 

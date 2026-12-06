@@ -156,7 +156,7 @@ export default class extends Controller {
     const ring = t.querySelector(t.id === "desktop_update" ? "a:not(.hidden), button:not(.hidden)" : "button:not(.hidden), a.rbutton:not(.hidden)") ? "still"
       : track ? "pct" : t.matches(BUSY) ? "spin" : "timer"
     if (glyph.dataset.ring !== ring) glyph.dataset.ring = ring
-    // A message that changes kind in place (the update banner turning critical) lands again: an error shakes.
+    // A message that changes kind in place lands again: an error shakes.
     const kind = ["success", "warning", "danger"].find((k) => t.classList.contains(`salert--${k}`)) || "notice"
     if (t.dataset.kind && t.dataset.kind !== kind) delete t.dataset.settled
     t.dataset.kind = kind

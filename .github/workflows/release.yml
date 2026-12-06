@@ -167,7 +167,7 @@ jobs:
             done
           else
             # The notes are the annotated tag's body (D-RELEASE-NOTES-IN-TAG), without its trailers or signature.
-            git tag -l --format='%(contents:body)' "$TAG" | sed '/^-----BEGIN /,$d' | grep -v '^Critical: ' > notes.md || true
+            git tag -l --format='%(contents:body)' "$TAG" | sed '/^-----BEGIN /,$d' > notes.md || true
             gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file notes.md --generate-notes
           fi
       - name: Download the catalogue snapshot
@@ -556,10 +556,9 @@ jobs:
           git fetch --force --tags origin
           if [ "$DRY" = true ]; then
             bash script/release/validate.sh set-version "${TAG#v}"
-            pubkey=$(cat testkey/test.key.pub) critical=false major=${LATEST_MAJOR:-3}
+            pubkey=$(cat testkey/test.key.pub) major=${LATEST_MAJOR:-3}
           else
             pubkey=$(jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json) major=$LATEST_MAJOR
-            critical=$(git tag -l --format='%(trailers:key=Critical,valueonly)' "$TAG" | tr -d '[:space:]')
             digests=(digests/*)
             [ ${#digests[@]} = 2 ] && [ -e "${digests[0]}" ] || { echo "::error::expected the amd64 and arm64 digests, found: ${digests[*]}"; exit 1; }
             [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$TAG is already published"; exit 1; }
@@ -569,7 +568,7 @@ jobs:
           fi
           bash script/release/validate.sh same-version "$TAG"
           if [ "$SIGNED" = true ]; then
-            bash script/release/validate.sh feed assets "$TAG" "${critical:-false}" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+            bash script/release/validate.sh feed assets "$TAG" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
             bash script/release/validate.sh check assets "$TAG" signed "$pubkey"
           else
             bash script/release/validate.sh check assets "$TAG" unsigned ""

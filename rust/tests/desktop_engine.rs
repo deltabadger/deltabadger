@@ -1211,22 +1211,18 @@ fn the_desktop_pages_carry_the_launch_token_and_the_update_banner() {
             let start = page.find("<div id=\"desktop_update\"").expect("the banner");
             let banner = &page[start..start + page[start..].find("</div>\n</div>").unwrap()];
             assert!(banner.contains("class=\"salert salert--download hidden\""), "hidden until the app says otherwise");
-            // PLAN-B7 r6 Q6: macOS names its app menu, Windows and Linux the tray icon's.
-            let quit = if cfg!(target_os = "macos") { "choose Quit in Deltabadger&#39;s menu" } else { "choose Quit from the Deltabadger icon&#39;s menu" };
-            let more = format!("data-text-ready-more=\"Deltabadger finishes its current work before it restarts. You can also update later: {quit}, and it installs the update before it closes.\"");
             for line in [
-                "data-text-ready=\"An update is ready.\"",
-                more.as_str(),
+                "data-text-ready=\"An update to Deltabadger %{version} is ready.\"",
                 "data-text-restart=\"Restart to update\"",
                 "data-text-downloading-percent=\"Downloading an update… %{percent}%\"",
-                "data-text-critical-ready=\"An important update is ready. Please restart soon to install it.\"",
                 "data-text-failed-install=\"The update couldn&#39;t be installed. Try again, or download Deltabadger from the download page and install it again.\"",
                 "data-text-manual=\"An update is available, but Deltabadger can&#39;t install it itself. Download Deltabadger from the download page and install it again.\"",
                 "href=\"https://github.com/deltabadger/deltabadger/releases\"",
             ] {
                 assert!(banner.contains(line), "{line}\n{banner}");
             }
-            for word in ["engine", "sidecar", "launcher", "translation_missing"] {
+            // One line, and an important update reads like any other.
+            for word in ["engine", "sidecar", "launcher", "translation_missing", "data-text-ready-more", "data-desktop-update-more", "critical", "important"] {
                 assert!(!banner.contains(word), "{word}");
             }
             let bytes = banner.as_bytes();
