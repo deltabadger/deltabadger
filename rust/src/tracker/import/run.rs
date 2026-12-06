@@ -1122,15 +1122,14 @@ fn write_targets(tx: &rusqlite::Transaction<'_>, cipher: &crate::crypto::Cipher,
                 // D-KUCOIN-HF-LEDGER: each row's exact decimals ride with it, and an HF-enabled history judges the
                 // seconds the file touched before the import commits.
                 let rows: Vec<Entry> = rows.into_iter().map(crate::sync::kucoin_hf::with_amounts).collect();
-                // #1110: rows at a second whose every trade is the API's, one for one, are already in the history; the
-                // API's rows stay as they are.
-                let same = crate::sync::kucoin_hf::api_duplicates(&fenced, &key, &rows)?;
-                let rows: Vec<Entry> = rows.into_iter().enumerate().filter(|(i, _)| !same.contains(i)).map(|(_, e)| e).collect();
+                // #1110 API seniority: what earlier code kept aside is settled first; then the file's trades the API
+                // holds are the API's (equal: already in the history; differing: skipped), the rest written.
+                crate::sync::kucoin_hf::repair(&fenced, &key, now)?;
+                let (rows, same, apis) = crate::sync::kucoin_hf::against_api(&fenced, &key, rows)?;
                 let seconds = crate::sync::kucoin_hf::seconds_of(&rows);
-                let after: i64 = fenced.query_row("SELECT coalesce(max(id), 0) FROM account_transactions", [], |r| r.get(0))?;
                 let mut out = ledger::store_file(&fenced, &key, rows, origin, now)?;
-                out.duplicates += same.len();
-                crate::sync::kucoin_hf::flush_restores(&fenced, &key, seconds, after, now)?;
+                (out.duplicates, out.skipped) = (out.duplicates + same, out.skipped + apis);
+                crate::sync::kucoin_hf::flush(&fenced, &key, seconds, now)?;
                 out
             } else { ledger::store_file(&fenced, &key, rows, origin, now)? };
             (imported, duplicates, skipped) = (imported + out.imported, duplicates + out.duplicates, skipped + out.skipped);

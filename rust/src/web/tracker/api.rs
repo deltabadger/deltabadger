@@ -180,11 +180,19 @@ fn export(c: &Connection, user: i64, args: &Map<String, Value>, zone: Tz) -> Res
         let mut f = match filter(c, user, args, zone)? { Ok(f) => f, Err(res) => return Ok(Err(res)) };
         let total: i64 = c.query_row(&format!("SELECT count(*) FROM account_transactions WHERE user_id=?1{}", f.sql), rusqlite::params_from_iter(f.binds.iter()), |r| r.get(0))?;
         if total == 0 { return Ok(Err(failure(Domain::NotFound, "no_transactions", "No account transactions found matching the filters."))); }
+        // #1110: a truncated export never ends inside a second: the second the limit cuts is left out whole, so a file
+        // re-imported later states each second it holds completely.
+        if total > MAX_ROWS {
+            let cut: String = c.query_row(&format!("SELECT substr(transacted_at, 1, 19) FROM account_transactions WHERE user_id=?1{} ORDER BY transacted_at DESC LIMIT 1 OFFSET {MAX_ROWS}", f.sql),
+                                          rusqlite::params_from_iter(f.binds.iter()), |r| r.get(0))?;
+            f.push("substr(transacted_at, 1, 19)>", Sql::Text(cut));
+        }
+        let returned: i64 = c.query_row(&format!("SELECT min(count(*), {MAX_ROWS}) FROM account_transactions WHERE user_id=?1{}", f.sql), rusqlite::params_from_iter(f.binds.iter()), |r| r.get(0))?;
         f.binds.push(Sql::Integer(MAX_ROWS));
         let sql = format!("SELECT {} FROM account_transactions WHERE user_id=?1{} ORDER BY transacted_at DESC, transacted_at ASC LIMIT ?{}", csv_columns(c)?, f.sql, f.binds.len());
         let csv = csv_rows(c, &sql, f.binds)?;
         if csv.len() > read_limits::STORED_BYTES { return Ok(Err(failure(Domain::ValidationFailed, "export_too_large", EXPORT_TOO_LARGE))); }
-        Ok(Ok(Csv { csv, total, returned: total.min(MAX_ROWS), truncated: total > MAX_ROWS }))
+        Ok(Ok(Csv { csv, total, returned, truncated: total > MAX_ROWS }))
     })
 }
 
@@ -327,7 +335,7 @@ pub fn mcp(c: &Connection, app: &App, user: i64, name: &str, args: &Value) -> Re
         "export_transactions_csv" => match export(c, user, args_map, zone)? {
             Err(res) => failed(&res),
             Ok(csv) => {
-                let warning = if csv.truncated { format!("\n\n(Showing first {MAX_ROWS} of {} transactions. Use date filters to narrow the scope.)", csv.total) } else { String::new() };
+                let warning = if csv.truncated { format!("\n\n(Showing first {} of {} transactions. Use date filters to narrow the scope.)", csv.returned, csv.total) } else { String::new() };
                 tool_text(&format!("{}{warning}", csv.csv), false)
             }
         },

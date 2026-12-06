@@ -26,7 +26,9 @@ struct Bucket { version: u8, legacy: String, bindings: Vec<Binding>,
     /// D-BINANCE-DUST-CSV-TWIN: the events a whole id-less file dust pair already is (its group), never written as rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] file_twins: Vec<FileTwin> }
 #[derive(Clone, Serialize, Deserialize)]
-struct FileTwin { event: Event, group: String }
+struct FileTwin { event: Event, group: String,
+    /// #1110: the API's time of the conversion (ms); a twin kept before carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")] at: Option<i64> }
 mod dust;
 fn refused(reason: &str) -> SyncError { SyncError(format!("Binance A12 unresolved: {reason}")) }
 /// Only named import identity refusals are validation failures. Ownership, SQL and
@@ -231,7 +233,7 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
                 for i in live.iter().filter(|i|i.event.pair_key().is_some_and(|p|p.tuple()==pair.as_str())) {
                     match b.file_twins.iter().find(|t|t.event.key()==i.event.key()) {
                         Some(t) if &t.group!=group || !t.event.equivalent(&i.event) => return Err(refused("possible nil-ID/CSV twin")),
-                        Some(_) => {}, None => b.file_twins.push(FileTwin{event:i.event.clone(),group:group.clone()}),
+                        Some(_) => {}, None => b.file_twins.push(FileTwin{event:i.event.clone(),group:group.clone(),at:i.entry.transacted_at.map(|t|t.timestamp_millis())}),
                     }
                 }
             }
@@ -358,7 +360,11 @@ pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries:
     let ids:HashSet<&str>=entries.iter().filter_map(|e|e.tx_id.as_deref()).collect();
     let mut free:HashMap<(i64,&str),Vec<i64>>=HashMap::new();let mut all:HashMap<(i64,&str),Vec<i64>>=HashMap::new();let mut loose=vec![];
     for e in entries {match (e.base_currency.as_deref(),e.transacted_at) {
-        (Some(coin),Some(t))=>{let (k,t)=((class(e.entry_type),coin),t.timestamp_millis());all.entry(k).or_default().push(t);if e.tx_id.is_none() {free.entry(k).or_default().push(t);}}
+        (Some(coin),Some(t))=>{let (k,t)=((class(e.entry_type),coin),t.timestamp_millis());all.entry(k).or_default().push(t);
+            // #1110: a dust leg reaches the API's pair by coin and time whatever id it carries.
+            if e.tx_id.is_none() || dust::is_dust(&[e]) {free.entry(k).or_default().push(t);}
+            // A dust credit a file wrote as other income (2.x's lone credit) is the API pair's credit leg's kind.
+            if e.entry_type==11 && dust::is_dust(&[e]) {free.entry((2,coin)).or_default().push(t);}}
         (coin,t)=>loose.push((class(e.entry_type),coin,t.map(|t|t.timestamp_millis()))),
     }}
     for times in free.values_mut().chain(all.values_mut()) {times.sort_unstable()}
@@ -376,11 +382,13 @@ pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries:
         free.get(&k).is_some_and(|v|met(v,false)) || a.suppressed && (all.get(&k).is_some_and(|v|met(v,true))
             || loose.iter().any(|(kind,coin,t)|*kind==k.0 && coin.is_none_or(|c|c==a.coin) && t.is_none_or(inside)))
     };
-    let mut bindings=vec![];
+    let (mut bindings,mut twins)=(vec![],HashMap::new());
     // #1110: a reached dust leg brings its pair's other leg (one bucket holds both): a dust statement is the whole pair.
+    // A file twin's group (a file pair the API adopted) is the API's evidence too.
     for_each_bucket(c,key,|b| {
         let pairs:HashSet<String>=b.bindings.iter().filter(|a|reach(a)).filter_map(|a|a.event.pair_key().map(|p|p.tuple().to_string())).collect();
         bindings.extend(b.bindings.into_iter().filter(|a|reach(a) || a.event.pair_key().is_some_and(|p|pairs.contains(p.tuple()))));
+        twins.extend(b.file_twins.into_iter().map(|t|(t.group,t.at)));
     })?;
     let mut units:BTreeMap<crate::sync::activities::Text,(usize,Vec<&Entry>)>=BTreeMap::new();
     for (n,e) in entries.iter().enumerate(){units.entry(e.group_id.clone().unwrap_or_else(||format!("row:{n}").into())).or_insert_with(||(n,vec![])).1.push(e);}
@@ -390,7 +398,7 @@ pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries:
     // #1110: the file's dust conversions, judged whole against the stored ones (binance_writer/dust.rs).
     let max_id:i64=c.query_row("SELECT coalesce(max(id),0) FROM account_transactions",[],|r|r.get(0))?;
     let dust_units:Vec<usize>=(0..units.len()).filter(|&u|dust::is_dust(&units[u].1)).collect();
-    let verdicts=dust::judge(c,key,&bindings,&dust_units.iter().map(|&u|units[u].1.clone()).collect::<Vec<_>>())?;
+    let verdicts=dust::judge(c,key,&bindings,&twins,&dust_units.iter().map(|&u|units[u].1.clone()).collect::<Vec<_>>())?;
     let mut verdict_of:HashMap<usize,dust::Verdict>=dust_units.iter().map(|&u|units[u].0).zip(verdicts).collect();
     let mut fresh=vec![];
     for (first,rows) in &units {

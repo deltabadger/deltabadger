@@ -432,12 +432,12 @@ fn binance_a12_refusal(name:&str,dir:&Path,first:&Path,v2:&Value,rust:&Value)->O
         let import=name.starts_with("import-");let file_first=name.starts_with("import-file_then_api");
         if import {
             expected["changes"]=read(&first.join(name).join("expected.json"))["changes"].clone();
-            // D-BINANCE-DUST-WARNS: api_then_file's lone dust credit is written on the answer, as 2.x inserted it (the
-            // matched pairs stay unstamped, as every A12 file twin does).
-            if ["import-api_then_file_dust","import-api_then_file_dust_rounding"].contains(&name) {
+            // D-BINANCE-DUST-WARNS: api_then_file's lone dust credit (a day after the API's conversion: its own event) is
+            // written on the answer, as 2.x inserted it (the matched pairs stay unstamped, as every A12 file twin does).
+            if name=="import-api_then_file_dust" {
                 let known:Vec<Value>=rows(&expected,"account_transactions").iter().map(|r|r["after"]["id"].clone()).collect();
                 let mut added:Vec<Value>=rows(v2,"account_transactions").into_iter().filter(|r|r["before"].is_null() && !known.contains(&r["after"]["id"])).collect();
-                assert_eq!(added.len(),if name=="import-api_then_file_dust" {1} else {2},"the file rows 2.x added");
+                assert_eq!(added.len(),1,"the file row 2.x added");
                 // #1110: an accepted unit is one `dustacc_a12_v1_` group (its digest is the writer's), its ids stripped.
                 for row in added.iter_mut() {
                     let ours=rows(rust,"account_transactions").into_iter().find(|r|r["after"]["id"]==row["after"]["id"]).expect("Rust wrote the accepted row");
@@ -445,6 +445,16 @@ fn binance_a12_refusal(name:&str,dir:&Path,first:&Path,v2:&Value,rust:&Value)->O
                     row["after"]["group_id"]=ours["after"]["group_id"].clone();row["after"]["tx_id"]=Value::Null;
                 }
                 expected["changes"]["account_transactions"].as_array_mut().unwrap().extend(added);
+            }
+            // #1110 API seniority (owner, 2026-12-06; 2.x wrote them): the rounding file's pairs are the API's conversion
+            // of those coins at that time as the file states it: skipped, nothing written.
+            if name=="import-api_then_file_dust_rounding" {
+                let known:Vec<Value>=rows(&expected,"account_transactions").iter().map(|r|r["after"]["id"].clone()).collect();
+                let added:Vec<Value>=rows(v2,"account_transactions").into_iter().filter(|r|r["before"].is_null() && !known.contains(&r["after"]["id"])).collect();
+                assert_eq!(added.len(),2,"the file rows 2.x added");
+                assert!(!rows(rust,"account_transactions").iter().any(|r|r["before"].is_null() && !known.contains(&r["after"]["id"])),"Rust wrote no file dust");
+                let n=expected["steps"].as_array().unwrap().iter().position(|s|s.get("import").is_some()).expect("the import step");
+                (expected["steps"][n]["import"]["imported"],expected["steps"][n]["import"]["skipped"])=(json!(0),json!(2));
             }
             a12_groups(&mut expected,&scenario);
             // #1110: every accepted unit is one `dustacc_a12_v1_` group, a lone leg too (2.x left it groupless).

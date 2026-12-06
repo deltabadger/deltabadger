@@ -97,7 +97,8 @@ fn dust_groups_and_equal_bnb_csv_are_whole_pair_decisions() {
         assert_eq!(c.query_row("SELECT count(DISTINCT group_id) FROM account_transactions",[],|r|r.get::<_,i64>(0)).unwrap(),2);
         let mut csv=csv(&rows);assert_eq!(file(c,&key,&csv).unwrap().imported,0);let stamped=state(c);
         csv.reverse();assert_eq!(file(c,&key,&csv).unwrap().imported,0);assert_eq!(state(c),stamped);assert_eq!(count(c),4);
-        assert!(file(c,&key,&csv[..1]).is_err());assert_eq!(state(c),stamped,"partial pair never stamps or inserts");
+        // #1110 API seniority: one leg of the API's conversion is that conversion as the file states it: skipped.
+        assert!(file(c,&key,&csv[..1]).is_ok_and(|o|o.imported==0));assert_eq!(state(c),stamped,"partial pair never stamps or inserts");
     }
 }
 
@@ -332,12 +333,17 @@ async fn production_export_import_matches_gross_dust_and_rejects_suppressed_ids(
     let unknown=exported.body.replace("dust-a12-v1-","dust-a12-v1-unknown-");assert_ne!(unknown,exported.body);
     let changed=exported.body.replace(",0.1,",",0.2,");assert_ne!(changed,exported.body);
     // (the export holds two dust pairs: the edited spelling, one row in each, is two accepted pairs)
-    for (file,added) in [(&unbound,1),(&unknown,2),(&changed,4)] {
+    // #1110 API seniority: the edited BTC pair names the API's legs: skipped; only the suppressed ETH pair (no API
+    // evidence) is the file's to accept.
+    for (file,added) in [(&unbound,1),(&unknown,2),(&changed,2)] {
         let before=state(c);let rows=count(c);
-        let asked=import(c,&key,"deltabadger",file).unwrap();
+        let subject=format!("upload-{file}");
+        let run=|chosen:Option<&str>|deltabadger::tracker::import::run::write(c,&common::seed::cipher(),key.user_id,"deltabadger",
+            deltabadger::tracker::import::run::read("deltabadger",file.as_bytes(),Some("+00:00")).unwrap(),&subject,chosen,now()).unwrap();
+        let asked=run(Some(&key.id.to_string()));
         let Answer::Warned(warnings,choices)=asked else {panic!("{asked:?}")};
         assert!(warnings.contains(&deltabadger::tracker::import::run::Warning::Retained),"{warnings:?}");assert_eq!(state(c),before,"round 1 writes nothing");
-        let done=deltabadger::tracker::import::run::import(c,&common::seed::cipher(),key.user_id,"deltabadger",file.as_bytes(),Some("+00:00"),Some(&choices.last().unwrap().value),now()).unwrap();
+        let done=run(Some(&choices.last().unwrap().value));
         assert!(matches!(done,Answer::Written{imported,..} if imported==added),"{added}: {done:?}");assert_eq!(count(c),rows+added as i64);
         let stripped:i64=c.query_row("SELECT count(*) FROM account_transactions a JOIN import_row_origins o ON o.transaction_id=a.id WHERE o.import_kind='binance_accepted' AND a.tx_id IS NULL",[],|r|r.get(0)).unwrap();
         assert!(stripped>=added as i64,"stripped and marked accepted: {stripped}");
@@ -586,9 +592,10 @@ async fn production_export_round_trip_preserves_fractional_identity() {
         let before=state(c);
         assert!(matches!(import(c,&key,"deltabadger",&exported.body).unwrap(),Answer::Written{imported:0,duplicates:2,..}));
         assert_eq!(state(c),before,"round trip preserves the original fractional timestamp and evidence");
+        // #1110 API seniority: the same legs at another second are the API's pair as the file states it: skipped.
         let changed=exported.body.replace("10:00:00Z","10:00:01Z");
-        assert!(!matches!(import(c,&key,"deltabadger",&changed),Ok(Answer::Written{..})));
-        assert_eq!(state(c),before,"a different exported second still refuses the file");
+        assert!(matches!(import(c,&key,"deltabadger",&changed),Ok(Answer::Written{imported:0,skipped:2,..})));
+        assert_eq!(state(c),before,"a different exported second writes nothing");
     }
 }
 
@@ -658,9 +665,16 @@ async fn production_import_route_explains_identity_refusals_after_rollback() {
         app_config::set_plain(c,&deltabadger::tracker::cache::key(key.user_id),"stale",now()).unwrap();
         // A warning keeps what routing made (the identity key the first read makes); the write's rows are undone.
         deltabadger::identity::key(c,&common::seed::cipher(),now()).unwrap();
-        let before=state(c);
+        let (before,rows)=(state(c),count(c));
         let (content_type,body)=web::multipart(&[("format",format)],&[("file","history_UTC.csv",file.as_bytes())]);
         let answer=browser.send_bytes(&app,"POST","/tracker/import",Some(body),Csrf::Header,&[("content-type",&content_type)]).await;
+        // #1110 API seniority: an edited export of the API's dust pair is the API's pair as the file states it: skipped,
+        // no warning; the file's own new pair is written.
+        if reason=="exported CSV identity changed" {
+            assert!(!answer.body.contains("synced history"),"{reason}: {}",answer.body);
+            assert_eq!(count(c),rows+2,"{reason}: only the file's own pair");
+            continue;
+        }
         assert!(answer.body.contains("id=\"modal\""));
         // D-BINANCE-DUST-WARNS: a dust leg without its pair, a file pair another of the file's pairs already matched, or (#1110)
         // a pair whose stored pair differs, is the file's statement: warned (nothing written), never refused.
@@ -671,7 +685,7 @@ async fn production_import_route_explains_identity_refusals_after_rollback() {
             continue;
         }
         // #710 7a rules P6/Q3: what the user can accept is a warning (the whole file rolled back meanwhile), not a refusal.
-        if ["ambiguous CSV identity","exported identity has no retained binding","exported CSV identity changed","CSV cannot exclude a suppressed event"].contains(&reason) {
+        if ["ambiguous CSV identity","exported identity has no retained binding","CSV cannot exclude a suppressed event"].contains(&reason) {
             assert_eq!(answer.status,200,"{reason}: {}",answer.body);
             assert!(answer.body.contains("synced history"),"{reason}: {}",answer.body);
             assert_eq!(state(c),before,"{reason}: nothing written before the answer");
@@ -1557,9 +1571,13 @@ fn an_idless_pair_against_an_api_pair_is_a_duplicate_or_the_files_statement() {
     write(c,&key,&pair("p1","BTC")).unwrap();
     let same=dust_csv(&[("swap_out","BTC","1","","","dust_f"),("swap_in","BNB","0.1","0.01","","dust_f")]);
     nothing_new(c,&key,"deltabadger",&same);
+    // #1110 API seniority: a differing id-less pair of the API's coin and time is the API's conversion as the file states
+    // it: skipped, no warning, nothing written.
     for changed in [dust_csv(&[("swap_out","BTC","1","","","dust_f"),("swap_in","BNB","0.1","0.02","","dust_f")]),
                     dust_csv(&[("swap_out","BTC","1","0.01","","dust_f"),("swap_in","BNB","0.1","","","dust_f")])] {
-        warned_then_accepted(c,&key,"deltabadger",&changed,2);nothing_new(c,&key,"deltabadger",&changed);
+        let before=state(c);
+        assert!(matches!(import(c,&key,"deltabadger",&changed),Ok(deltabadger::tracker::import::run::Answer::Written{imported:0,skipped:2,..})));
+        assert_eq!(state(c),before);
     }
     nothing_new(c,&key,"deltabadger",&same);
 }
@@ -1604,4 +1622,46 @@ fn a_half_suppressed_retained_pair_refuses() {
     let before=state(c);
     let refused=import(c,&key,"binance",&dust_file(&["BTC"]));
     assert!(format!("{refused:?}").contains("partial suppressed pair"),"{refused:?}");assert_eq!(state(c),before);
+}
+
+/// #1110 API seniority: two file conversions of one coin against one API conversion: the equal one is it, the other its
+/// own conversion (the API's detail is used once).
+#[test]
+fn one_api_conversion_is_used_once() {
+    use deltabadger::tracker::import::run::Answer;
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    write(c,&key,&pair("p1","BTC")).unwrap();
+    let rows=count(c);
+    let text=dust_csv(&[("swap_out","BTC","1","","","dust_a"),("swap_in","BNB","0.1","0.01","","dust_a"),("swap_out","BTC","3","","","dust_b"),("swap_in","BNB","0.3","0.03","","dust_b")]);
+    let done=import(c,&key,"deltabadger",&text).unwrap();
+    assert!(matches!(done,Answer::Written{imported:2,duplicates:2,..}),"{done:?}");assert_eq!(count(c),rows+2);
+}
+
+/// #1110 API seniority: a file conversion holding the API's coin at the API's time is the API's conversion as the file
+/// states it, whole (a coin the API lacks there is the file differing): skipped, no warning.
+#[test]
+fn a_partly_covered_file_conversion_is_the_apis() {
+    use deltabadger::tracker::import::run::Answer;
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    write(c,&key,&pair("p1","BTC")).unwrap();
+    let before=state(c);
+    let text=dust_csv(&[("swap_out","BTC","2","","","dust_c"),("swap_out","ETH","1","","","dust_c"),("swap_in","BNB","0.3","","","dust_c")]);
+    let done=import(c,&key,"deltabadger",&text).unwrap();
+    assert!(matches!(done,Answer::Written{imported:0,skipped:3,..}),"{done:?}");assert_eq!(state(c),before);
+}
+
+/// #1110: which file conversion the API's one is does not depend on the file's row order (neither amount equal).
+#[test]
+fn the_apis_conversion_is_assigned_whatever_the_row_order() {
+    let mut seen=vec![];
+    for flip in [false,true] {
+        let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+        write(c,&key,&pair("p1","BTC")).unwrap();
+        let mut units=[[("swap_out","BTC","2","","","dust_a"),("swap_in","BNB","0.2","","","dust_a")],[("swap_out","BTC","3","","","dust_b"),("swap_in","BNB","0.3","","","dust_b")]];
+        if flip {units.reverse();}
+        import(c,&key,"deltabadger",&dust_csv(&units.concat())).unwrap();
+        seen.push(c.prepare("SELECT entry_type, base_currency, base_amount FROM account_transactions ORDER BY 1,2,3").unwrap()
+            .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,f64>(2)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap());
+    }
+    assert_eq!(seen[0],seen[1]);
 }
