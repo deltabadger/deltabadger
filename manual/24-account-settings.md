@@ -67,7 +67,7 @@ Sales you make on the exchange yourself count too, from the next account sync. S
 
 ## Hide balances
 
-A switch in the **Settings** menu, not on the Account page, that removes money figures from the Bots and Tracker pages. It is per user.
+A switch in the **Settings** menu, not on the Account page, that removes money figures from the Bots and Tracker pages. It is per user. A running bot's amount fields are hidden too; a stopped bot's stay visible, so you can still edit them.
 
 ## Admin widgets
 

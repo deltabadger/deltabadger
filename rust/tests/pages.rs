@@ -1131,6 +1131,51 @@ fn without_low_funds(body: &mut Value) -> usize {
     taken
 }
 
+/// Named divergence D-HIDDEN-BALANCES-STOPPED-INPUTS: with Hide balances on, 2.x posts a money input as a hidden field
+/// whatever the bot's status; this build hides it only while the bot runs, so a stopped bot's amount stays editable. A
+/// number input of this crate's page is taken back to 2.x's hidden twin only where 2.x's input of that name in the same place
+/// (the k-th of its name) is exactly that twin (same indent, id, name and value). Returns how many were taken.
+fn without_stopped_money_inputs(v2: &Value, ours: &mut Value) -> usize {
+    let (Value::Array(theirs), Value::Array(lines)) = (v2, ours) else { return 0 };
+    let attr = |line: &str, name: &str| line.split_once(&format!(" {name}=\"")).and_then(|(_, rest)| rest.split_once('"')).map(|(v, _)| v.to_string());
+    let input = |line: &str| if line.trim_start().starts_with("<input ") { attr(line, "name") } else { None };
+    // The k-th input of a name in this crate's page is paired with the k-th of that name in 2.x's.
+    let mut twins: std::collections::HashMap<String, Vec<&str>> = std::collections::HashMap::new();
+    for line in theirs.iter().filter_map(Value::as_str) { if let Some(name) = input(line) { twins.entry(name).or_default().push(line); } }
+    let (mut seen, mut taken) = (std::collections::HashMap::<String, usize>::new(), 0);
+    for line in lines.iter_mut() {
+        let Some(text) = line.as_str() else { continue };
+        let Some(name) = input(text) else { continue };
+        let k = seen.entry(name.clone()).or_default();
+        let theirs = twins.get(&name).and_then(|lines| lines.get(*k)).copied();
+        *k += 1;
+        if !text.contains(" type=\"number\"") { continue; }
+        let Some(id) = attr(text, "id") else { continue };
+        let indent = &text[..text.len() - text.trim_start().len()];
+        let value = attr(text, "value").map(|v| format!(" value=\"{v}\"")).unwrap_or_default();
+        let twin = format!("{indent}<input id=\"{id}\" name=\"{name}\" type=\"hidden\"{value}>");
+        if theirs == Some(twin.as_str()) { *line = json!(twin); taken += 1; }
+    }
+    taken
+}
+
+#[test]
+fn only_a_stopped_bots_money_input_is_taken_back_to_its_hidden_twin() {
+    let hidden = "  <input id=\"a\" name=\"b[quote_amount]\" type=\"hidden\" value=\"50\">";
+    let shown = "  <input class=\"numeric-input\" id=\"a\" name=\"b[quote_amount]\" size=\"2\" type=\"number\" value=\"50\">";
+    let mut ours = json!([shown]);
+    assert_eq!((without_stopped_money_inputs(&json!([hidden]), &mut ours), &ours), (1, &json!([hidden])));
+    // Another value, or 2.x showing the input too, is still compared.
+    for theirs in [hidden.replace("50", "60"), shown.to_string()] {
+        let mut ours = json!([shown]);
+        assert_eq!(without_stopped_money_inputs(&json!([theirs]), &mut ours), 0);
+        assert_eq!(ours, json!([shown]));
+    }
+    // Inputs pair by their place among those of the same name.
+    let mut ours = json!([shown, shown]);
+    assert_eq!((without_stopped_money_inputs(&json!([shown, hidden]), &mut ours), &ours), (1, &json!([shown, hidden])));
+}
+
 #[test]
 fn only_the_low_funds_prefix_and_its_colour_are_left_out() {
     let div = |class: &str| format!("    <div class=\"{class}\" data-controller=\"countdown\">");
@@ -3219,6 +3264,7 @@ async fn replay_page_shard(shard: usize) {
         progress(format!("page shard {}: {name}/{scope} (+{:.1?}{count})", shard + 1, replay.elapsed()), false);
         let scenario = scenario(dir);
         let (mut countdown_pages, mut broker_gate_pages, mut index_rule_pages, mut signal_rule_pages, mut split_menu_pages, mut jobs_rows, mut market_data_frames, mut small_tickers, mut locale_selects, mut alert_sections) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        let mut stopped_inputs = 0;
         let recorded: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("expected.json")).unwrap()).unwrap();
         let mut answers: Vec<Value> = recorded["responses"].as_array().unwrap().iter().zip(scenario["steps"].as_array().unwrap()).map(|(answer, step)| v2_answer(answer, step)).collect();
         let v2_countdowns: Vec<Vec<String>> = if name.starts_with("countdown_") { answers.iter_mut().map(|answer| without_countdown(&mut answer["body"])).collect() } else { vec![] };
@@ -3257,6 +3303,9 @@ async fn replay_page_shard(shard: usize) {
             index_rule_pages += usize::from(!index_rules(&mut answer["body"]).is_empty());
             signal_rule_pages += usize::from(signal_rules(&mut answer["body"]).is_some());
         }
+        for (answer, theirs) in rust["responses"].as_array_mut().unwrap().iter_mut().zip(v2["responses"].as_array().unwrap()) {
+            stopped_inputs += without_stopped_money_inputs(&theirs["body"], &mut answer["body"]);
+        }
         for (witness, count, divergence) in [("twin_index_member", index_rule_pages, "D-COND-FORMS-INDEX"),
                                              ("twin_signal_rules", signal_rule_pages, "D-COND-FORMS-SIGNAL"),
                                              ("twin_basket_member", split_menu_pages, "D-SPLIT-BOT-MENU"),
@@ -3264,7 +3313,8 @@ async fn replay_page_shard(shard: usize) {
                                              ("settings_page_account_pt", alert_sections, "D-ALERT-SETTINGS-ROW"),
                                              ("settings_page_connect_en", market_data_frames, "D-MARKET-DATA-NO-SWITCH"),
                                              ("settings_error_edge_blank_current_de", locale_selects, "D-LOCALE-SELECT-SHOWS-PAGE"),
-                                             ("asset_search_kraken", small_tickers, "D-LIST-TICKER-SMALL")] {
+                                             ("asset_search_kraken", small_tickers, "D-LIST-TICKER-SMALL"),
+                                             ("venue_bot_page_hidden", stopped_inputs, "D-HIDDEN-BALANCES-STOPPED-INPUTS")] {
             if name == witness && count == 0 { failures.push(format!("{name}/{scope}: {divergence}: no rendered witness")); }
         }
         if name.starts_with("countdown_") {
