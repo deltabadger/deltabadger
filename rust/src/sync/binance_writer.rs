@@ -425,7 +425,9 @@ pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries:
         let edited=|e:&&Entry|e.tx_id.as_ref().and_then(|id|bindings.iter().find(|a| &a.tx_id==id)).is_some_and(|a|!exact(a,e));
         // Rule P6: no binding here, or an edited amount: warned, or (accepted) written plain.
         if rows.iter().any(|e|unbound(e)||edited(e)) {p6(&mut used,&mut out)?;continue}
+        // #1110: a retained dust leg is a dust conversion's (judged whole above), never a plain row's.
         let fits=|a:&Binding,e:&Entry|->bool {
+            if a.event.pair_key().is_some() {return false}
             if let Some(id)=&e.tx_id {return id==&a.tx_id && exact(a,e)}
             let same_kind=a.kind==e.entry_type || ([6,7].contains(&a.kind) && [6,7].contains(&e.entry_type));
             same_kind && e.base_currency.as_deref()==Some(&a.coin) && e.transacted_at.is_some_and(|t|window(a).is_some_and(|(from,to)|t.timestamp_millis()>=from && t.timestamp_millis()<=to)) &&

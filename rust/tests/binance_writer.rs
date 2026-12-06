@@ -1563,3 +1563,45 @@ fn an_idless_pair_against_an_api_pair_is_a_duplicate_or_the_files_statement() {
     }
     nothing_new(c,&key,"deltabadger",&same);
 }
+
+/// #1110 (Codex branch review): what each unit is does not depend on the file's other units or their order.
+#[test]
+fn dust_units_keep_their_own_identity() {
+    use deltabadger::tracker::import::run::Answer;
+    // A plain swap_out equal to a retained dust debit never claims it: the dust pair stays its duplicate in either order.
+    let pair_rows=[("swap_out","BTC","1","","","dust_f"),("swap_in","BNB","0.1","0.01","","dust_f")];
+    for plain_first in [true,false] {
+        let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+        write(c,&key,&pair("p1","BTC")).unwrap();
+        let plain=("swap_out","BTC","1","","","");
+        let rows:Vec<_>=if plain_first {vec![plain,pair_rows[0],pair_rows[1]]} else {vec![pair_rows[0],pair_rows[1],plain]};
+        let done=import(c,&key,"deltabadger",&dust_csv(&rows)).unwrap();
+        assert!(matches!(done,Answer::Written{imported:1,duplicates:2,..}),"plain first {plain_first}: {done:?}");
+    }
+    // A dust-group deposit (one leg) accepted once is that deposit on replay.
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    let lone=dust_csv(&[("deposit","BTC","1","","","dust_y")]);
+    warned_then_accepted(c,&key,"deltabadger",&lone,1);nothing_new(c,&key,"deltabadger",&lone);
+    // Legs a few milliseconds apart are one whole pair.
+    let text=dust_csv(&[("swap_out","LTC","1","","","dust_z"),("swap_in","BNB","0.09","","","dust_z")]).replacen("10:00:00Z","10:00:00.100Z",1);
+    assert!(matches!(import(c,&key,"deltabadger",&text).unwrap(),Answer::Written{imported:2,..}));
+    // A copy of the pair one second later is another conversion, not a duplicate of it.
+    let later=text.replace("10:00:00","10:00:01");
+    assert!(!matches!(import(c,&key,"deltabadger",&later).unwrap(),Answer::Written{imported:0,..}));
+}
+
+/// #1110 (Codex branch review): a retained pair one leg of which is suppressed refuses (the file cannot settle it).
+#[test]
+fn a_half_suppressed_retained_pair_refuses() {
+    let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+    write(c,&key,&pair("p1","BTC")).unwrap();
+    let (k,text):(String,String)=c.query_row("SELECT key,value FROM app_configs WHERE key LIKE 'rust_binance_a12_v1:bucket:%'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let mut v:Value=serde_json::from_str(&text).unwrap();
+    let b=v["bindings"].as_array_mut().unwrap().iter_mut().find(|b|b["after"]["entry_type"]==2).unwrap();
+    c.execute("DELETE FROM account_transactions WHERE id=?1",[b["row_id"].as_i64().unwrap()]).unwrap();
+    b["suppressed"]=json!(true);b["suppression_reason"]=json!("seeded operator rollback");
+    c.execute("UPDATE app_configs SET value=?1 WHERE key=?2",rusqlite::params![v.to_string(),k]).unwrap();
+    let before=state(c);
+    let refused=import(c,&key,"binance",&dust_file(&["BTC"]));
+    assert!(format!("{refused:?}").contains("partial suppressed pair"),"{refused:?}");assert_eq!(state(c),before);
+}

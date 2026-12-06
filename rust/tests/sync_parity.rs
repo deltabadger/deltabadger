@@ -438,8 +438,8 @@ fn binance_a12_refusal(name:&str,dir:&Path,first:&Path,v2:&Value,rust:&Value)->O
                 let known:Vec<Value>=rows(&expected,"account_transactions").iter().map(|r|r["after"]["id"].clone()).collect();
                 let mut added:Vec<Value>=rows(v2,"account_transactions").into_iter().filter(|r|r["before"].is_null() && !known.contains(&r["after"]["id"])).collect();
                 assert_eq!(added.len(),if name=="import-api_then_file_dust" {1} else {2},"the file rows 2.x added");
-                // #1110: an accepted pair is one `dustacc_a12_v1_` group (its digest is the writer's), its ids stripped.
-                for row in added.iter_mut().filter(|_|name=="import-api_then_file_dust_rounding") {
+                // #1110: an accepted unit is one `dustacc_a12_v1_` group (its digest is the writer's), its ids stripped.
+                for row in added.iter_mut() {
                     let ours=rows(rust,"account_transactions").into_iter().find(|r|r["after"]["id"]==row["after"]["id"]).expect("Rust wrote the accepted row");
                     assert!(ours["after"]["group_id"].as_str().is_some_and(|g|g.starts_with("dustacc_a12_v1_")),"{ours}");
                     row["after"]["group_id"]=ours["after"]["group_id"].clone();row["after"]["tx_id"]=Value::Null;
@@ -447,6 +447,12 @@ fn binance_a12_refusal(name:&str,dir:&Path,first:&Path,v2:&Value,rust:&Value)->O
                 expected["changes"]["account_transactions"].as_array_mut().unwrap().extend(added);
             }
             a12_groups(&mut expected,&scenario);
+            // #1110: every accepted unit is one `dustacc_a12_v1_` group, a lone leg too (2.x left it groupless).
+            let ours=rows(rust,"account_transactions");
+            for row in expected["changes"]["account_transactions"].as_array_mut().unwrap() {
+                let Some(group)=ours.iter().find(|r|r["after"]["id"]==row["after"]["id"]).and_then(|r|r["after"]["group_id"].as_str().filter(|g|g.starts_with("dustacc_a12_v1_"))) else {continue};
+                row["after"]["group_id"]=json!(group);
+            }
         }else{
             let keep_trades=matches!(name,"binance-ledger-file_dust"|"binance-ledger-file_dust_rounding");
             expected["changes"]["account_transactions"].as_array_mut().unwrap().retain(|r|keep_trades && r["before"].is_null() && !r["after"]["tx_id"].as_str().unwrap_or_default().starts_with("dust-"));

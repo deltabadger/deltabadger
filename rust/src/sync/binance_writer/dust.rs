@@ -35,21 +35,26 @@ pub(super) enum Verdict {
     New,
 }
 
-/// A stored amount: exact (a binding's decimal string) or the double the ledger holds.
+/// A stored amount: a retained decimal (and the double its row holds, which the export writes) or a stored double.
 #[derive(Clone, Debug)]
-enum Amount { Exact(BigDec), Stored(f64) }
+enum Amount { Exact(BigDec, Option<f64>), Stored(f64) }
 impl Amount {
     /// `d` is this amount: exactly, or (a stored double) the same double or its readback, which the export writes.
     fn is(&self, d: &BigDec) -> bool {
-        match self { Amount::Exact(x) => x == d, Amount::Stored(f) => d.to_f() == *f || BigDec::from_f64(*f).is_ok_and(|x| &x == d) }
+        match self { Amount::Exact(x, f) => x == d || f.is_some_and(|f| Amount::Stored(f).is(d)), Amount::Stored(f) => d.to_f() == *f || BigDec::from_f64(*f).is_ok_and(|x| &x == d) }
     }
 }
 type Money = Option<(Option<String>, Amount)>;
+/// A quote: its currency and amount, either may be blank.
+type Quote = (Option<String>, Option<Amount>);
 
 #[derive(Clone, Debug)]
 struct Leg {
-    kind: i64, coin: String, amount: Amount, fee: Money, quote: Money,
-    /// Milliseconds; `api` legs carry the venue's fractional time, compared within a second either side.
+    kind: i64, coin: String, amount: Amount, fee: Money, quote: Quote,
+    /// A retained leg's group, which its export names (an edited group is an edited export).
+    group: Option<String>,
+    /// Milliseconds; `api` legs (a venue read wrote them) carry the venue's fractional time, compared within a second
+    /// either side.
     ms: i64, api: bool,
     /// The whole UTC second the ledger holds (what the app's export writes).
     second: i64,
@@ -61,7 +66,9 @@ struct Leg {
 
 #[derive(Debug)]
 struct Statement {
-    legs: Vec<Leg>, rows: Vec<i64>, accepted: bool, suppressed: bool,
+    legs: Vec<Leg>, rows: Vec<i64>, accepted: bool,
+    /// A suppressed retained pair (`partial`: one leg only, which the file cannot settle).
+    suppressed: bool, partial: bool,
     /// A retained API pair: its bindings (indexes), validated before it decides anything.
     bindings: Vec<usize>,
     /// A stored dust group that is not one whole conversion (a leg deleted): touching it refuses.
@@ -71,8 +78,8 @@ struct Statement {
 fn fee_of(e: &Entry) -> Option<(Option<String>, BigDec)> {
     e.fee_amount.as_ref().filter(|d| !d.is_zero()).map(|d| (e.fee_currency.as_deref().map(str::to_string), d.clone()))
 }
-fn quote_of(e: &Entry) -> Option<(Option<String>, BigDec)> {
-    e.quote_amount.as_ref().map(|d| (e.quote_currency.as_deref().map(str::to_string), d.clone()))
+fn quote_is(s: &Quote, e: &Entry) -> bool {
+    s.0.as_deref() == e.quote_currency.as_deref() && match (&s.1, &e.quote_amount) { (None, None) => true, (Some(a), Some(d)) => a.is(d), _ => false }
 }
 fn money_is(stored: &Money, file: &Option<(Option<String>, BigDec)>) -> bool {
     match (stored, file) { (None, None) => true, (Some((c, a)), Some((fc, d))) => c == fc && a.is(d), _ => false }
@@ -91,7 +98,7 @@ fn leg_is(e: &Entry, s: &Leg, accepted: bool) -> bool {
     if named && s.id.as_deref() != e.tx_id.as_deref() { return false }
     // A named leg is compared as its export spells it (whole seconds); an API time within a second either side.
     let time = if !named && s.api { (t - s.ms).abs() <= 1000 } else { t.div_euclid(1000) == s.second };
-    if !time || !money_is(&s.quote, &quote_of(e)) { return false }
+    if !time || !quote_is(&s.quote, e) || (named && s.group.is_some() && e.group_id.as_deref() != s.group.as_deref()) { return false }
     let fee = fee_of(e);
     if let (Some(net), None, None) = (&s.net, &fee, &e.tx_id) {
         let unit = tolerance();
@@ -136,7 +143,7 @@ fn touches(rows: &[&Entry], s: &Statement) -> bool {
     if s.legs.len() == 1 { return rows.iter().any(|e| leg_is(e, &s.legs[0], true)) }
     rows.iter().filter(|e| e.entry_type == 3 && e.base_currency.as_deref() != Some("BNB")).any(|e| s.legs.iter().any(|l| {
         l.kind == 3 && e.base_currency.as_deref() == Some(l.coin.as_str()) && l.amount.is(&e.base_amount)
-            && ms(e).is_some_and(|t| (t - l.ms).abs() <= 1000 || t.div_euclid(1000) == l.second)
+            && ms(e).is_some_and(|t| (l.api && (t - l.ms).abs() <= 1000) || t.div_euclid(1000) == l.second)
     }))
 }
 
@@ -146,7 +153,7 @@ pub(super) fn whole(rows: &[&Entry]) -> bool {
     let [inn] = inn[..] else { return false };
     let [out] = out[..] else { return false };
     rows.len() == 2 && inn.base_currency.as_deref() == Some("BNB") && out.base_currency.as_deref().is_some_and(|c| c != "BNB")
-        && out.transacted_at.is_some() && out.transacted_at == inn.transacted_at && out.base_amount.is_positive() && inn.base_amount.is_positive()
+        && out.transacted_at.is_some_and(|t| inn.transacted_at.is_some_and(|i| i.timestamp() == t.timestamp())) && out.base_amount.is_positive() && inn.base_amount.is_positive()
 }
 
 /// Today's check of a retained pair's live rows (each exists, is this account's, keeps its id, group, raw identity, kind
@@ -191,22 +198,26 @@ fn statements(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], second
             let a = &bindings[i];
             let after = |k: &str| a.after[k].as_str().map(str::to_string);
             let net = (a.kind == 2).then(|| BigDec::parse(&a.net).ok()).flatten();
-            Ok(Leg { kind: a.kind, coin: a.coin.clone(), amount: Amount::Exact(BigDec::parse(&a.amount).map_err(|_| refused("unreadable retained identity evidence"))?),
-                     fee: stored_money(after("fee_currency"), a.after["fee_amount"].as_f64(), true), quote: stored_money(after("quote_currency"), a.after["quote_amount"].as_f64(), false),
+            Ok(Leg { kind: a.kind, coin: a.coin.clone(), amount: Amount::Exact(BigDec::parse(&a.amount).map_err(|_| refused("unreadable retained identity evidence"))?, a.after["base_amount"].as_f64()),
+                     fee: stored_money(after("fee_currency"), a.after["fee_amount"].as_f64(), true), quote: (after("quote_currency"), a.after["quote_amount"].as_f64().map(Amount::Stored)),
+                     group: a.group.clone(),
                      ms: a.at, api: true, id: Some(a.tx_id.clone()), net,
                      second: a.after["transacted_at"].as_str().and_then(|t| crate::codec::parse_time(t).ok()).map_or(a.at.div_euclid(1000), |t| t.timestamp()) })
         }).collect::<Result<Vec<_>, SyncError>>()?;
         bound.extend(pair.iter().map(|&i| bindings[i].row_id));
-        out.push(Statement { legs, rows: pair.iter().map(|&i| bindings[i].row_id).collect(), accepted: false, suppressed: pair.iter().any(|&i| bindings[i].suppressed), bindings: pair, broken: false });
+        let suppressed = pair.iter().filter(|&&i| bindings[i].suppressed).count();
+        out.push(Statement { legs, rows: pair.iter().map(|&i| bindings[i].row_id).collect(), accepted: false, suppressed: suppressed > 0, partial: suppressed > 0 && suppressed < pair.len(), bindings: pair, broken: false });
     }
     let accepted = if crate::tracker::import::origins_ready(c)? {
         format!("EXISTS(SELECT 1 FROM import_row_origins o WHERE o.transaction_id=a.id AND o.import_kind='{}')", crate::tracker::import::BINANCE_ACCEPTED)
     } else { "0".into() };
     let rid = key.scope.row_id("a");
-    let columns = format!("a.id, {rid}, a.entry_type, a.base_currency, a.base_amount, a.quote_currency, a.quote_amount, a.fee_currency, a.fee_amount, a.transacted_at, a.group_id, {accepted}");
-    type Row = (i64, Option<String>, i64, String, f64, Option<String>, Option<f64>, Option<String>, Option<f64>, String, Option<String>, bool);
+    // A row a file wrote (its origin recorded): its time is the file's whole second, never the venue's.
+    let filed = if crate::tracker::import::origins_ready(c)? { "EXISTS(SELECT 1 FROM import_row_origins o WHERE o.transaction_id=a.id)" } else { "0" };
+    let columns = format!("a.id, {rid}, a.entry_type, a.base_currency, a.base_amount, a.quote_currency, a.quote_amount, a.fee_currency, a.fee_amount, a.transacted_at, a.group_id, {accepted}, {filed}");
+    type Row = (i64, Option<String>, i64, String, f64, Option<String>, Option<f64>, Option<String>, Option<f64>, String, Option<String>, bool, bool);
     let read = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?))
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?))
     };
     let mut seen: HashSet<i64> = HashSet::new();
     let mut groups: BTreeMap<String, Vec<Row>> = BTreeMap::new();
@@ -224,7 +235,7 @@ fn statements(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], second
             groups.entry(r.10.clone().unwrap_or_default()).or_default().push(r);
         }
         let mut q = c.prepare_cached(&format!("SELECT {columns} FROM account_transactions a {BY_TIME} WHERE a.user_id=?1 AND a.exchange_id=?2 AND {} AND a.group_id IS NULL \
-            AND a.transacted_at>=?3 AND a.transacted_at<?4 AND a.entry_type IN (2,3,11) AND ((json_valid(a.raw_data) AND json_extract(a.raw_data,'$.operation')=?5) OR {accepted})",
+            AND a.transacted_at>=?3 AND a.transacted_at<?4 AND ((a.entry_type IN (2,3,11) AND json_valid(a.raw_data) AND json_extract(a.raw_data,'$.operation')=?5) OR (a.entry_type IN (2,3) AND {accepted}))",
             key.scope.rows("a")))?;
         for r in q.query_map(params![key.user_id, key.exchange_id, from, to, OPERATION], read)? {
             let r = r?;
@@ -238,18 +249,20 @@ fn statements(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], second
         // An incoming BNB leg the venue charged in BNB (a 2.x API pair has no binding yet): a Binance-format file states
         // its net.
         let net = match (&fee, r.2, &r.1) {
-            (Some((Some(cur), Amount::Stored(f))), 2, Some(_)) if cur == "BNB" && r.3 == "BNB" => BigDec::from_f64(r.4).ok().zip(BigDec::from_f64(*f).ok()).map(|(a, f)| &a - &f),
+            (Some((Some(cur), Amount::Stored(f))), 2, Some(_)) if cur == "BNB" && r.3 == "BNB" && !r.12 => BigDec::from_f64(r.4).ok().zip(BigDec::from_f64(*f).ok()).map(|(a, f)| &a - &f),
             _ => None,
         };
-        Ok(Leg { kind: r.2, coin: r.3.clone(), amount: Amount::Stored(r.4), fee, quote: stored_money(r.5.clone(), r.6, false), ms: at.timestamp_millis(),
-                 api: r.1.is_some(), id: r.1.clone(), net, second: at.timestamp() })
+        Ok(Leg { kind: r.2, coin: r.3.clone(), amount: Amount::Stored(r.4), fee, quote: (r.5.clone(), r.6.map(Amount::Stored)), group: None, ms: at.timestamp_millis(),
+                 api: r.1.is_some() && !r.12, id: r.1.clone(), net, second: at.timestamp() })
     };
     for rows in groups.into_values() {
         let legs = rows.iter().map(leg).collect::<Result<Vec<_>, _>>()?;
-        let broken = legs.len() < 2 || !legs.iter().any(|l| l.kind == 2 && l.coin == "BNB") || !legs.iter().any(|l| l.kind == 3 && l.coin != "BNB");
-        out.push(Statement { accepted: rows.iter().all(|r| r.11), rows: rows.iter().map(|r| r.0).collect(), legs, suppressed: false, bindings: vec![], broken });
+        // An accepted group is the file's statement as the user gave it, whole whatever its shape.
+        let accepted = rows.iter().all(|r| r.11);
+        let broken = !accepted && (legs.len() < 2 || !legs.iter().any(|l| l.kind == 2 && l.coin == "BNB") || !legs.iter().any(|l| l.kind == 3 && l.coin != "BNB"));
+        out.push(Statement { accepted, rows: rows.iter().map(|r| r.0).collect(), legs, suppressed: false, partial: false, bindings: vec![], broken });
     }
-    for r in &lone { out.push(Statement { legs: vec![leg(r)?], rows: vec![r.0], accepted: r.11, suppressed: false, bindings: vec![], broken: false }); }
+    for r in &lone { out.push(Statement { legs: vec![leg(r)?], rows: vec![r.0], accepted: r.11, suppressed: false, partial: false, bindings: vec![], broken: false }); }
     // Deterministic: by time, then row.
     out.sort_by_key(|s| (s.legs.iter().map(|l| l.ms).min().unwrap_or_default(), s.rows.iter().min().copied().unwrap_or_default()));
     Ok(out)
@@ -257,8 +270,8 @@ fn statements(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], second
 
 /// A unit's content, for an order of units that does not depend on the file's row order.
 fn content(rows: &[&Entry]) -> String {
-    let mut legs: Vec<String> = rows.iter().map(|e| format!("{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}", e.entry_type, e.base_currency, e.base_amount.to_s_f(),
-        e.fee_amount.as_ref().map(BigDec::to_s_f), e.quote_amount.as_ref().map(BigDec::to_s_f), ms(e), e.tx_id)).collect();
+    let mut legs: Vec<String> = rows.iter().map(|e| format!("{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}", e.entry_type, e.base_currency, e.base_amount.to_s_f(),
+        fee_of(e).map(|(c, d)| (c, d.to_s_f())), e.quote_currency, e.quote_amount.as_ref().map(BigDec::to_s_f), ms(e), e.tx_id)).collect();
     legs.sort();
     legs.join(";")
 }
@@ -275,11 +288,15 @@ pub(super) fn judge(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], 
     for (i, j) in assigned.into_iter().enumerate() { statement_of[order[i]] = j; }
     let mut checked: HashSet<usize> = HashSet::new();
     let mut check = |j: usize| -> Result<(), SyncError> {
+        if stored[j].partial { return Err(refused("partial suppressed pair")) }
         if checked.insert(j) && !stored[j].bindings.is_empty() && !stored[j].suppressed { validate(c, key, bindings, &stored[j].bindings)?; }
         Ok(())
     };
+    let names = |rows: &[&Entry], s: &Statement| rows.iter().any(|e| e.tx_id.as_deref().is_some_and(|id| s.legs.iter().any(|l| l.id.as_deref() == Some(id))));
     let mut verdicts: Vec<Option<Verdict>> = vec![None; units.len()];
     for (u, rows) in units.iter().enumerate() {
+        // A retained pair the unit names is checked whatever the unit comes to (an accepted twin hides no deleted leg).
+        for j in (0..stored.len()).filter(|&j| !stored[j].bindings.is_empty() && names(rows, &stored[j])) { check(j)?; }
         if let Some(j) = statement_of[u] {
             let s = &stored[j];
             check(j)?;
@@ -290,7 +307,7 @@ pub(super) fn judge(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], 
         for &j in &touched { check(j)?; }
         if touched.iter().any(|&j| stored[j].broken) { return Err(refused("partial existing CSV dust pair")) }
         // A unit naming a retained API pair's id it is not: an edited export of synced history (rule P6).
-        let named = touched.iter().any(|&j| !stored[j].bindings.is_empty() && rows.iter().any(|e| e.tx_id.as_deref().is_some_and(|id| stored[j].legs.iter().any(|l| l.id.as_deref() == Some(id)))));
+        let named = touched.iter().any(|&j| !stored[j].bindings.is_empty() && names(rows, &stored[j]));
         let held = rows.iter().filter_map(|e| e.tx_id.as_deref()).map(|id| crate::venue_ids::known(c, &key.scope, id)).collect::<rusqlite::Result<Vec<_>>>()?.into_iter().any(|k| k);
         let retained = named || touched.iter().any(|&j| stored[j].suppressed) || rows.iter().any(|e| e.tx_id.as_deref().is_some_and(reserved));
         let ids: Vec<&str> = rows.iter().filter_map(|e| e.tx_id.as_deref()).collect();
@@ -326,12 +343,12 @@ pub(super) fn insert_new(c: &FencedTransaction<'_>, key: &Key, rows: &[&Entry], 
     Ok(())
 }
 
-/// A unit the user imported past the warning: its rows, ids stripped, origin `binance_accepted`; one group
-/// (`dustacc_a12_v1_`) holds a unit of two or more rows, so its replay is one statement equal to it.
+/// A unit the user imported past the warning: its rows, ids stripped, origin `binance_accepted`, in one group
+/// (`dustacc_a12_v1_`), so its replay is one statement equal to it.
 pub(super) fn insert_accepted(c: &FencedTransaction<'_>, key: &Key, rows: &[&Entry], used: &mut HashSet<i64>, now: DateTime<Utc>) -> Result<usize, SyncError> {
-    let group = if rows.len() > 1 { Some(free_group(c, key, "dustacc_a12_v1_", &json!([key.user_id, key.exchange_id, content(rows)]).to_string(), false)?) } else { None };
+    let group = free_group(c, key, "dustacc_a12_v1_", &json!([key.user_id, key.exchange_id, content(rows)]).to_string(), false)?;
     for e in rows {
-        let e = Entry { tx_id: None, group_id: group.as_deref().map(Into::into), ..(*e).clone() };
+        let e = Entry { tx_id: None, group_id: Some(group.as_str().into()), ..(*e).clone() };
         used.insert(insert_from(c, key, &e, Some(crate::tracker::import::BINANCE_ACCEPTED), now)?);
     }
     Ok(rows.len())
@@ -371,7 +388,7 @@ pub(super) fn accepted_twin(c: &FencedTransaction<'_>, key: &Key, rows: &[&Entry
         for (id, kind, coin, amount, qc, qa, fc, fa, at) in found {
             if used.contains(&id) || !seen.insert(id) { continue }
             let at = crate::codec::parse_time(&at).map_err(|e| SyncError(format!("accepted row time {at}: {e:?}")))?;
-            legs.push((id, Leg { kind, coin, amount: Amount::Stored(amount), fee: stored_money(fc, fa, true), quote: stored_money(qc, qa, false), ms: at.timestamp_millis(), api: false, id: None, net: None, second: at.timestamp() }));
+            legs.push((id, Leg { kind, coin, amount: Amount::Stored(amount), fee: stored_money(fc, fa, true), quote: (qc, qa.map(Amount::Stored)), group: None, ms: at.timestamp_millis(), api: false, id: None, net: None, second: at.timestamp() }));
         }
     }
     let of = matching(rows.len(), legs.len(), |i, j| leg_is(rows[i], &legs[j].1, true));
