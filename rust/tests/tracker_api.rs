@@ -220,6 +220,22 @@ async fn an_export_past_four_megabytes_is_refused() {
     assert_eq!(rest(&app, "GET", "/api/v1/transactions/export?from_date=2026-09-02", None).await.0, 200);
 }
 
+/// #1110: a truncated export never ends inside a second: the second the row limit cuts is left out whole.
+#[tokio::test(flavor = "current_thread")]
+async fn a_truncated_export_leaves_the_cut_second_out_whole() {
+    let (_dir, c, owner, app, _b) = install();
+    let tx = c.unchecked_transaction().unwrap();
+    let start = chrono::NaiveDate::from_ymd_opt(2026, 9, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+    for i in 0..(api::MAX_ROWS - 1) { row(&tx, owner, 4, "BTC", "1", &(start + chrono::Duration::seconds(i + 10)).format("%Y-%m-%d %H:%M:%S").to_string()); }
+    for _ in 0..2 { row(&tx, owner, 4, "ETH", "1", "2026-09-01 00:00:05"); }
+    tx.commit().unwrap();
+    let answer = mcp(&app, "export_transactions_csv", json!({})).await;
+    let (text, failed) = text(&answer);
+    assert!(!failed);
+    assert!(!text.contains("ETH"), "the cut second is left out whole");
+    assert!(text.contains(&format!("Showing first {} of {}", api::MAX_ROWS - 1, api::MAX_ROWS + 1)), "{}", &text[text.len().saturating_sub(200)..]);
+}
+
 /// D-MCP-LIST-TEXT: the list's text passes read_limits (64 KB), as every MCP read's.
 #[tokio::test(flavor = "current_thread")]
 async fn the_mcp_list_is_bounded_at_64_kilobytes() {

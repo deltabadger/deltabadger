@@ -730,6 +730,7 @@ pub(super) fn store(c: &crate::engine::model::FencedTransaction<'_>, key: &Key, 
     // D-KUCOIN-HF-LEDGER: on an HF-enabled KuCoin history the fill-class entries are allocated by exact key, never by
     // the inherited same-event heuristic.
     let hf = super::kucoin_hf::Allocation::new(c, key, &batch, range.clone(), now)?;
+    let mut moved = std::collections::BTreeSet::new();
     for (n, index) in range.enumerate() {
         let original = &batch[index];
         let (entry, update, unchanged) = if split(original) && original.raw.value["rust_split_legs"].is_array() {
@@ -751,6 +752,13 @@ pub(super) fn store(c: &crate::engine::model::FencedTransaction<'_>, key: &Key, 
             }
         }
         let tx_id = present(&e.tx_id);
+        // #1110: a restored row this API fill is becomes its row.
+        if let Some(&row) = hf.as_ref().and_then(|a| a.1.get(&index)) {
+            moved.extend(promote(c, key, row, e, &p.assets, now)?);
+            p.stored.insert(row);
+            p.out.duplicates += 1;
+            continue;
+        }
         let decided = hf.as_ref().and_then(|a| a.0.get(&index).copied());
         if decided == Some(true) { p.out.duplicates += 1; continue; }
         // A row its id already names is not one of the identical rows counted.
@@ -799,6 +807,8 @@ pub(super) fn store(c: &crate::engine::model::FencedTransaction<'_>, key: &Key, 
         }
         p.out.imported += 1;
     }
+    // A promoted row that moved leaves its old second to be judged again.
+    if !moved.is_empty() { super::kucoin_hf::flush(c, key, moved, now)?; }
     Ok(p)
 }
 
@@ -837,6 +847,28 @@ impl FileWriter {
         self.merged = p.merged;
         Ok(p.out)
     }
+}
+
+/// #1110 API seniority: restored row `row` becomes API fill `e` in place: every value the insert would write, its raw,
+/// its venue id, a bot order when it had none; no longer a file's row. Its row id (membership, links) stays.
+/// Returns the row's old second when the API's time moves it.
+fn promote(c: &Connection, key: &Key, row: i64, e: &Entry, assets: &AssetRule, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, SyncError> {
+    let (Some(base), Some(at)) = (present_text(&e.base_currency), e.transacted_at) else { return Err(SyncError("a KuCoin fill without a coin or time".into())) };
+    let tx_id = present(&e.tx_id);
+    let no_fee = e.fee_amount.as_ref().is_none_or(BigDec::is_zero);
+    let bot = bot_order(c, key, tx_id, &e.raw.value)?;
+    let money = |d: &BigDec| amount_sql(&key.exchange_type, d);
+    let was: String = c.query_row("SELECT transacted_at FROM account_transactions WHERE id = ?1", [row], |r| r.get(0))?;
+    let was = super::kucoin_hf::second(crate::codec::parse_time(&was).map_err(|e| SyncError(format!("restored row time {was}: {e:?}")))?);
+    // The reading key observed it now, as an API-first insert records (identity::trades_match reads both).
+    c.execute("UPDATE account_transactions SET api_key_id=COALESCE(?16, api_key_id), created_at=CASE WHEN ?16 IS NULL THEN created_at ELSE ?14 END, entry_type=?1, base_currency=?2, base_amount=?3, quote_currency=?4, quote_amount=?5, fee_currency=?6, fee_amount=?7, \
+               group_id=?8, description=?9, transacted_at=?10, raw_data=?11, base_asset_id=?12, transaction_id=COALESCE(transaction_id, ?13), updated_at=?14 WHERE id=?15",
+              params![e.entry_type, base, money(&e.base_amount), e.quote_currency, e.quote_amount.as_ref().map(money), if no_fee { None } else { e.fee_currency.as_deref() },
+                      if no_fee { None } else { e.fee_amount.as_ref().map(money) }, e.group_id, e.description, sql_time(at), e.raw.text(),
+                      assets.asset_id(c, Some(base), &e.raw.value, Some(at))?, bot, sql_time(now), row, key.api_key_id()])?;
+    venue_ids::set_id(c, &key.scope, row, tx_id, Write::Replace)?;
+    if crate::tracker::import::origins_ready(c)? { c.execute("DELETE FROM import_row_origins WHERE transaction_id = ?1", [row])?; }
+    Ok((was != super::kucoin_hf::second(at)).then_some(was))
 }
 
 fn merged_ids(raw: &Value) -> Vec<String> {
@@ -925,6 +957,9 @@ fn kucoin_source_scope(key: &Key, e: &Entry) -> String {
     if key.exchange_type != crate::venue::kucoin::KUCOIN { return String::new(); }
     if e.raw.value["source"] == "kucoin_csv" { return format!("AND NOT ({API_ROW})"); }
     if e.raw.value.get("createdAt").is_some() { return format!("AND NOT ({FILE_ROW})"); }
+    // #1110: a restored trade meets the API only through `kucoin_hf::against_api` (exact values in its market), never this
+    // rule (coin and amount, any quote).
+    if [BUY, SELL].contains(&e.entry_type) { return format!("AND NOT ({API_ROW})"); }
     String::new()
 }
 

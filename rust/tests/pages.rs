@@ -4005,6 +4005,21 @@ fn tracker_write_step(step: &Value) -> bool {
 /// 2.x still answers what the divergence names. Everything else of the scenario (rows, other steps) stays compared.
 fn tracker_api_difference(name: &str, v2: &mut Value) -> Result<(), String> {
     use deltabadger::web::tracker::api;
+    // D-EXPORT-CUT-SECOND (#1110): a truncated export leaves out the second the row limit cuts, whole (2.x cuts inside
+    // it): 2.x's trailing rows of its last second go, and the count it returned with them (the tag follows below).
+    if name == "api_tracker_export_over_cap" {
+      for r in v2["responses"].as_array_mut().into_iter().flatten().filter(|r| r["headers"]["x-truncated"] == "true") {
+        let body = r["body"].as_str().ok_or("no export body")?.to_string();
+        let mut lines: Vec<&str> = body.lines().collect();
+        let last = lines.last().map(|l| l[..19.min(l.len())].to_string()).ok_or("an empty export")?;
+        let kept = lines.iter().rposition(|l| !l.starts_with(&last)).ok_or("one second only")? + 1;
+        let dropped = lines.len() - kept;
+        lines.truncate(kept);
+        r["body"] = json!(lines.join("\n") + if body.ends_with('\n') { "\n" } else { "" });
+        let returned: usize = r["headers"]["x-returned-transactions"].as_str().and_then(|n| n.parse().ok()).ok_or("no returned count")?;
+        r["headers"]["x-returned-transactions"] = json!((returned - dropped).to_string());
+      }
+    }
     // D-CSV-ACCOUNT-COLUMN: the export's `account` column, 1 on every row of a 2.x install, and Rack::ETag's tag of that body.
     // A HEAD's answer keeps the tag of the body it does not send.
     if name.starts_with("api_tracker") {

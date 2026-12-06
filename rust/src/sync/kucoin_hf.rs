@@ -281,51 +281,119 @@ fn withheld_rows(c: &Connection, key: &Key, t: DateTime<Utc>) -> Result<Vec<Valu
     Ok(rows.into_iter().filter_map(|r| serde_json::from_str(&r).ok()).collect())
 }
 
-/// The visible API fills at a second holding restored entries move to withheld: the restore is the user's record there.
-/// Each keeps its venue id under its account (#710), and its membership goes with its row. #1110: only a file import that
-/// wrote restores differing from the API runs this, over its own seconds; a sync holds a fill back before inserting it
-/// (`Allocation`), and the rule and the migration never move an API row.
-fn withhold(c: &Connection, key: &Key, t: DateTime<Utc>, now: DateTime<Utc>) -> Result<(), SyncError> {
-    if restored_rows(c, key, t)?.is_empty() { return Ok(()); }
-    for (id, tx_id, raw) in api_rows(c, key, t)? {
-        let account = match key.scope.account { Some(account) => account, None => crate::identity::ensure_account(c, key.user_id, key.exchange_id, now)? };
-        let at: String = c.query_row("SELECT transacted_at FROM account_transactions WHERE id = ?1", [id], |r| r.get(0))?;
-        c.execute("INSERT INTO kucoin_withheld_fills (account_id, tx_id, transacted_at, entry, created_at) VALUES (?1, ?2, ?3, ?4, ?5) \
-                   ON CONFLICT (account_id, tx_id) DO NOTHING", params![account, tx_id, at, raw.to_string(), sql_time(now)])?;
-        // PLAN-710-confirm rule P3: only the owner's rows are unlinked.
-        c.execute("UPDATE account_transactions SET linked_transaction_id = NULL WHERE linked_transaction_id = ?1 AND user_id = ?2", params![id, key.user_id])?;
-        c.execute("DELETE FROM account_transactions WHERE id = ?1", [id])?;
+/// #1110 API seniority: a venue id Deltabadger made for a file row (blank, or a KuCoin export's `kucoin-csv-*`), which no
+/// API read carries: the row is matched to the API by its values, never by its id.
+pub(crate) fn file_id(id: Option<&str>) -> bool { id.is_none_or(|id| crate::v2::blank(id) || id.starts_with("kucoin-csv-")) }
+
+/// The visible API BUY/SELL rows at `t` as the cell rule reads them: (row id, tx_id, base, quote, bot order, exact key).
+struct ApiFill { id: i64, tx_id: String, base: Option<String>, quote: Option<String>, link: Option<i64>, key: FillKey }
+fn api_fills(c: &Connection, key: &Key, t: DateTime<Utc>) -> Result<Vec<ApiFill>, SyncError> {
+    let (from, to) = at_second(t);
+    let at_ = "account_transactions";
+    let mut s = c.prepare_cached(&format!("SELECT id, COALESCE({}, ''), base_currency, quote_currency, transaction_id, raw_data FROM account_transactions {} WHERE user_id = ?1 \
+                                           AND exchange_id = ?2 AND {} AND transacted_at >= ?3 AND transacted_at < ?4 AND entry_type IN ({BUY}, {SELL}) AND {API_ROW} ORDER BY id",
+                                          key.scope.row_id(at_), super::ledger::BY_TIME, key.scope.rows(at_)))?;
+    let rows = s.query_map(params![key.user_id, key.exchange_id, from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, Option<String>>(5)?)))?
+        .collect::<Result<Vec<(i64, String, Option<String>, Option<String>, Option<i64>, Option<String>)>, _>>()?;
+    rows.into_iter().map(|(id, tx_id, base, quote, link, raw)| {
+        let raw: Value = raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or(Value::Null);
+        Ok(ApiFill { id, tx_id, base, quote, link, key: FillKey::api(&raw)? })
+    }).collect()
+}
+
+/// A ledger row the API's reading replaces: its owner's links to it cleared (PLAN-710-confirm rule P3), then the row
+/// (its account membership goes with it).
+fn drop_row(c: &Connection, key: &Key, id: i64) -> Result<(), SyncError> {
+    c.execute("UPDATE account_transactions SET linked_transaction_id = NULL WHERE linked_transaction_id = ?1 AND user_id = ?2", params![id, key.user_id])?;
+    c.execute("DELETE FROM account_transactions WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// #1110 API seniority (owner, 2026-12-06): where the API holds a trade, its version counts. At each of `seconds`, a
+/// restored BUY/SELL with a file id in a market (base, quote) the API holds fills of is that market's trade as the file
+/// stated it: deleted (an equal one was promoted to the API's row by `Allocation` first; its bot order moves to an
+/// equal, unlinked API row). A restore with a venue id is its own trade. A standalone file fee (a KuCoin export's
+/// aggregated fee leg) goes once no restored trade is left in its second: every trade there is the API's, each with its
+/// own fee. Every KuCoin history, HF or not.
+pub fn settle(c: &Connection, key: &Key, seconds: &BTreeSet<DateTime<Utc>>) -> Result<(), SyncError> {
+    if key.exchange_type != crate::venue::kucoin::KUCOIN { return Ok(()); }
+    for t in seconds {
+        let api = api_fills(c, key, *t)?;
+        if api.is_empty() { continue; }
+        let restores = restored_rows(c, key, *t)?;
+        let trade = |r: &Restored| r.2 == BUY || r.2 == SELL;
+        let (mut gone, mut linked) = (vec![], HashSet::new());
+        for r in restores.iter().filter(|r| trade(r) && file_id(r.1.as_deref())) {
+            let cell: Vec<&ApiFill> = api.iter().filter(|a| a.base == r.3 && a.quote == r.5).collect();
+            if cell.is_empty() { continue; }
+            // Each API fill takes one bot order: a second equal restore's goes to the next equal fill.
+            let bot: Option<i64> = c.query_row("SELECT transaction_id FROM account_transactions WHERE id = ?1", [r.0], |x| x.get(0))?;
+            if let Some(a) = cell.iter().find(|a| bot.is_some() && a.link.is_none() && !linked.contains(&a.id) && restored_key(r).as_ref() == Some(&a.key)) {
+                linked.insert(a.id);
+                c.execute("UPDATE account_transactions SET transaction_id = (SELECT transaction_id FROM account_transactions WHERE id = ?1) WHERE id = ?2 AND transaction_id IS NULL",
+                          params![r.0, a.id])?;
+            }
+            gone.push(r.0);
+        }
+        if !restores.iter().any(|r| trade(r) && !gone.contains(&r.0)) {
+            gone.extend(restores.iter().filter(|r| r.2 == FEE && file_id(r.1.as_deref())).map(|r| r.0));
+        }
+        for id in gone { drop_row(c, key, id)?; }
     }
     Ok(())
 }
 
-/// An API fill kept, never counted (`kucoin_withheld_fills`), under the key's account.
-fn hold_back(c: &Connection, key: &Key, tx_id: &str, at: DateTime<Utc>, raw: &Value, now: DateTime<Utc>) -> Result<(), SyncError> {
-    let account = match key.scope.account { Some(account) => account, None => crate::identity::ensure_account(c, key.user_id, key.exchange_id, now)? };
-    c.execute("INSERT INTO kucoin_withheld_fills (account_id, tx_id, transacted_at, entry, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (account_id, tx_id) DO NOTHING",
-              params![account, tx_id, sql_time(at), raw.to_string(), sql_time(now)])?;
-    Ok(())
+/// A second holding API fills, a restored trade and a standalone file fee: the fee may also hold the API fills' share
+/// (an aggregated fee cannot be split by trade), so the second is flagged.
+fn shared_fee(c: &Connection, key: &Key, t: DateTime<Utc>) -> Result<bool, SyncError> {
+    let restores = restored_rows(c, key, t)?;
+    Ok(restores.iter().any(|r| r.2 == FEE && file_id(r.1.as_deref())) && restores.iter().any(|r| r.2 == BUY || r.2 == SELL) && !api_fills(c, key, t)?.is_empty())
 }
 
-/// #1110: of a Deltabadger CSV's fill-class rows, those at seconds where every such row equals, one for one, a visible API
-/// fill (exact key against the API's reading): the trades are already in the history, the API's rows untouched. A second
-/// with any other row keeps today's handling whole (the restore is the user's record there).
-pub fn api_duplicates(c: &Connection, key: &Key, rows: &[Entry]) -> Result<HashSet<usize>, SyncError> {
-    if key.exchange_type != crate::venue::kucoin::KUCOIN || !enabled(c, &key.scope)? { return Ok(HashSet::new()); }
+/// #1110 API seniority, a Deltabadger CSV's rows against the API's (any KuCoin history): what to write, and how many
+/// were already the API's (duplicates) or are the API's trades as the file differs (skipped). A row whose venue id is
+/// an API fill's is that fill; a row with a file id in a market and second the API holds fills of is one of them
+/// (equal, one for one: a duplicate; else skipped); a standalone file fee at a second where no restored trade stays or
+/// is written is the API fills' own fees. Everything else is written as before.
+pub fn against_api(c: &Connection, key: &Key, rows: Vec<Entry>) -> Result<(Vec<Entry>, usize, usize), SyncError> {
+    if key.exchange_type != crate::venue::kucoin::KUCOIN { return Ok((rows, 0, 0)); }
     let mut by: BTreeMap<DateTime<Utc>, Vec<usize>> = BTreeMap::new();
     for (i, e) in rows.iter().enumerate() {
-        if let (true, Some(at)) = (FILL_TYPES.contains(&e.entry_type), e.transacted_at) { by.entry(second(at)).or_default().push(i); }
+        if let (true, Some(at)) = ([BUY, SELL, FEE].contains(&e.entry_type), e.transacted_at) { by.entry(second(at)).or_default().push(i); }
     }
-    let mut out = HashSet::new();
+    let (mut drop, mut same, mut skipped) = (HashSet::new(), 0, 0);
     for (t, idx) in by {
-        let api: Vec<FillKey> = api_rows(c, key, t)?.iter().map(|(_, _, raw)| FillKey::api(raw)).collect::<Result<_, _>>()?;
-        let mut file: Vec<FillKey> = idx.iter().map(|&i| FillKey::of(&rows[i])).collect();
-        let mut stored = api.clone();
-        file.sort();
-        stored.sort();
-        if !file.is_empty() && file == stored && restored_rows(c, key, t)?.is_empty() { out.extend(idx); }
+        let api = api_fills(c, key, t)?;
+        if api.is_empty() { continue; }
+        let mut taken = vec![false; api.len()];
+        let trades: Vec<usize> = idx.iter().copied().filter(|&i| rows[i].entry_type != FEE).collect();
+        let mut kept_trade = false;
+        // Venue ids first, then file ids in a fixed order.
+        let (named, mut unnamed): (Vec<usize>, Vec<usize>) = trades.into_iter().partition(|&i| !file_id(rows[i].tx_id.as_deref()));
+        for i in named {
+            match api.iter().position(|a| Some(a.tx_id.as_str()) == rows[i].tx_id.as_deref()) {
+                Some(j) => { taken[j] = true; drop.insert(i); if api[j].key == FillKey::of(&rows[i]) { same += 1 } else { skipped += 1 } }
+                None => kept_trade = true,
+            }
+        }
+        unnamed.sort_by(|a, b| (FillKey::of(&rows[*a]), *a).cmp(&(FillKey::of(&rows[*b]), *b)));
+        for &i in &unnamed {
+            let e = &rows[i];
+            let cell: Vec<usize> = (0..api.len()).filter(|&j| api[j].base.as_deref() == e.base_currency.as_deref() && api[j].quote.as_deref() == e.quote_currency.as_deref()).collect();
+            if cell.is_empty() { kept_trade = true; continue; }
+            let k = FillKey::of(e);
+            match cell.iter().copied().find(|&j| !taken[j] && api[j].key == k) {
+                Some(j) => { taken[j] = true; same += 1; }
+                None => skipped += 1,
+            }
+            drop.insert(i);
+        }
+        let restored = restored_rows(c, key, t)?.iter().any(|r| r.2 == BUY || r.2 == SELL);
+        if !kept_trade && !restored {
+            for &i in idx.iter().filter(|&&i| rows[i].entry_type == FEE && file_id(rows[i].tx_id.as_deref())) { drop.insert(i); skipped += 1; }
+        }
     }
-    Ok(out)
+    Ok((rows.into_iter().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, e)| e).collect(), same, skipped))
 }
 
 fn judge(c: &Connection, key: &Key, t: DateTime<Utc>, catalogue: &Catalogue) -> Result<Judged, SyncError> {
@@ -396,7 +464,7 @@ fn rederive(c: &FencedTransaction<'_>, key: &Key, seconds: &BTreeSet<DateTime<Ut
         let unpaired_api = |t: DateTime<Utc>| ruled.get(&t).is_some_and(|j| j.reps.iter().zip(&j.used).any(|(r, u)| r.api && !u));
         let j = &ruled[t];
         let leftover: Vec<usize> = (0..j.csv.len()).filter(|i| !j.represented[*i]).collect();
-        let mut ambiguous = j.reps.iter().any(|r| r.inexact) || j.both;
+        let mut ambiguous = j.reps.iter().any(|r| r.inexact) || j.both || shared_fee(c, key, *t)?;
         let materialize = if j.restored {
             let unmatched = j.used.iter().any(|u| !u);
             if !j.withheld.is_empty() {
@@ -433,24 +501,61 @@ fn rederive(c: &FencedTransaction<'_>, key: &Key, seconds: &BTreeSet<DateTime<Ut
 /// What every writer of an HF-enabled history calls before its transaction commits (r11): the rule over the seconds it
 /// touched, then the gap row. A classic-only history is left as it is.
 pub fn flush(c: &FencedTransaction<'_>, key: &Key, seconds: BTreeSet<DateTime<Utc>>, now: DateTime<Utc>) -> Result<Stored, SyncError> {
-    flush_with(c, key, seconds, None, now)
+    flush_with(c, key, seconds, now)
 }
 
-/// `flush` after a Deltabadger CSV import (#1110): the API fills at a second where this import wrote a restore (a row
-/// past `after`, the largest id before it) are withheld first (the restore is the user's record there).
-pub fn flush_restores(c: &FencedTransaction<'_>, key: &Key, seconds: BTreeSet<DateTime<Utc>>, after: i64, now: DateTime<Utc>) -> Result<Stored, SyncError> {
-    flush_with(c, key, seconds, Some(after), now)
-}
-
-fn flush_with(c: &FencedTransaction<'_>, key: &Key, seconds: BTreeSet<DateTime<Utc>>, after: Option<i64>, now: DateTime<Utc>) -> Result<Stored, SyncError> {
-    if key.exchange_type != crate::venue::kucoin::KUCOIN || !enabled(c, &key.scope)? { return Ok(Stored::default()); }
+fn flush_with(c: &FencedTransaction<'_>, key: &Key, seconds: BTreeSet<DateTime<Utc>>, now: DateTime<Utc>) -> Result<Stored, SyncError> {
+    if key.exchange_type != crate::venue::kucoin::KUCOIN { return Ok(Stored::default()); }
     let seconds: BTreeSet<DateTime<Utc>> = seconds.into_iter().map(second).collect();
-    if let Some(after) = after {
-        for t in &seconds { if restored_rows(c, key, *t)?.iter().any(|r| r.0 > after) { withhold(c, key, *t, now)?; } }
-    }
+    settle(c, key, &seconds)?;
+    if !enabled(c, &key.scope)? { return Ok(Stored::default()); }
     let out = rederive(c, key, &seconds, now)?;
     refresh_gap(c, key, now)?;
     Ok(out)
+}
+
+/// #1110 API seniority over what earlier code stored, idempotent (cheap when nothing matches): API fills kept aside
+/// (`kucoin_withheld_fills`, written only by the hold-back the rule replaced) are stored now (each promoting the restore
+/// that is it, or inserted), and every second where an API fill and a restored trade of its market meet is settled.
+/// Run at the start of every KuCoin sync and before a Deltabadger CSV import.
+pub fn repair(c: &FencedTransaction<'_>, key: &Key, now: DateTime<Utc>) -> Result<(), SyncError> {
+    if key.exchange_type != crate::venue::kucoin::KUCOIN { return Ok(()); }
+    // Once per account: later writes settle the seconds they touch. An install Rust never migrated has no hold-back.
+    if !migrated(c)? { return Ok(()); }
+    let account = key.scope.account_sql();
+    let id: Option<i64> = c.query_row(&format!("SELECT {account}"), [], |r| r.get(0))?;
+    let Some(id) = id else { return Ok(()) };
+    let marker = format!("rust_kucoin.api_seniority:{id}");
+    if crate::app_config::get_plain(c, &marker).map_err(SyncError)?.is_some() { return Ok(()); }
+    let withheld: Vec<String> = {
+        let mut s = c.prepare(&format!("SELECT entry FROM kucoin_withheld_fills WHERE account_id = {account} ORDER BY transacted_at, tx_id"))?;
+        let rows = s.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        rows
+    };
+    let mut seconds = BTreeSet::new();
+    if !withheld.is_empty() {
+        let entries: Vec<Entry> = withheld.iter()
+            .map(|text| serde_json::from_str::<Value>(text).map_err(|e| SyncError(format!("withheld KuCoin fill: {e}"))))
+            .map(|v| v.and_then(|v| super::kucoin_ledger::fill(Raw::from_value(v)).map_err(|(why, _)| SyncError(format!("withheld KuCoin fill: {why}"))))).collect::<Result<_, _>>()?;
+        c.execute(&format!("DELETE FROM kucoin_withheld_fills WHERE account_id = {account}"), [])?;
+        seconds.extend(seconds_of(&entries));
+        let batch = std::sync::Arc::new(entries);
+        let p = super::ledger::Progress::new(super::ledger::asset_rule(c, key.exchange_id, &key.exchange_type)?, super::ledger::stored_merged(c, key)?, batch.clone());
+        super::ledger::store(c, key, 0..batch.len(), None, p, now)?;
+    }
+    // The seconds where an API fill and a restored trade or fee meet (whole seconds, as the ledger writes them).
+    let at_ = "account_transactions";
+    let met = |types: &str, sql: &str| -> Result<HashSet<String>, SyncError> {
+        let mut s = c.prepare(&format!("SELECT DISTINCT substr(transacted_at, 1, 19) FROM account_transactions WHERE user_id = ?1 AND exchange_id = ?2 AND {} \
+                                        AND entry_type IN ({types}) AND {sql}", key.scope.rows(at_)))?;
+        let rows = s.query_map(params![key.user_id, key.exchange_id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    };
+    let (api, restored) = (met(&format!("{BUY}, {SELL}"), API_ROW)?, met(&format!("{BUY}, {SELL}, {FEE}"), &provenance_less(&key.scope))?);
+    for t in api.intersection(&restored) { seconds.insert(second(time(t)?)); }
+    if !seconds.is_empty() { flush(c, key, seconds, now)?; }
+    crate::app_config::set_plain(c, &marker, "1", now).map_err(SyncError)?;
+    Ok(())
 }
 
 /// The seconds of `entries`' fill-class rows.
@@ -480,7 +585,7 @@ pub fn export_period(c: &Connection, key: &Key, rows: &[SourceRow], now: DateTim
 /// The first ClassicHf detection, ONE fenced transaction, idempotent through the marker: the marker; an `export` period
 /// for each earlier upload (each `import_rows.created_at` group passing the Spot test: a group can be narrower than its
 /// file, so the gap shows more, never less); every import_rows second and every restored second judged by the rule, which
-/// rebuilds what the classic cutoff hid (L08) and withholds API fills at restored seconds.
+/// rebuilds what the classic cutoff hid (L08); `settle` removes restored trades the API holds (#1110).
 pub fn migrate(c: &FencedTransaction<'_>, key: &Key, now: DateTime<Utc>) -> Result<bool, SyncError> {
     if enabled(c, &key.scope)? { return Ok(false); }
     add(c, key, ENABLED, (second(now), second(now)), now)?;
@@ -522,7 +627,8 @@ pub fn migrate(c: &FencedTransaction<'_>, key: &Key, now: DateTime<Utc>) -> Resu
 
 /// What a store does with each covered entry of its batch on an HF-enabled history: `true` a row already held, `false`
 /// a new row (no inherited duplicate heuristic). Entries absent from the map keep the inherited rules.
-pub(crate) struct Allocation(pub(crate) HashMap<usize, bool>);
+/// #1110: and the restored rows an API fill of the batch replaces in place (`ledger::promote`).
+pub(crate) struct Allocation(pub(crate) HashMap<usize, bool>, pub(crate) HashMap<usize, i64>);
 
 /// The legacy key: the values as the writer stores them (their doubles).
 type Legacy = (i64, Option<String>, f64, Option<String>, Option<f64>, Option<(Option<String>, f64)>);
@@ -585,14 +691,19 @@ impl Allocation {
     /// stored) for every source; for the provenance-less class (restores, the user's rows) phases 2 and 3, each exact
     /// first and then legacy (r13), sharing one set of reserved rows. Adoptions and enrichments are written here.
     pub(crate) fn new(c: &Connection, key: &Key, batch: &[Entry], range: std::ops::Range<usize>, now: DateTime<Utc>) -> Result<Option<Self>, SyncError> {
-        if key.exchange_type != crate::venue::kucoin::KUCOIN || !enabled(c, &key.scope)? { return Ok(None); }
+        if key.exchange_type != crate::venue::kucoin::KUCOIN { return Ok(None); }
+        // #1110: the API's fills are allocated on every KuCoin history (API seniority); the restore phases only on an
+        // HF-enabled one.
+        let hf = enabled(c, &key.scope)?;
         let mut out = HashMap::new();
+        let mut promote = HashMap::new();
+        let mut taken = HashSet::new();
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut restores: BTreeMap<DateTime<Utc>, Vec<usize>> = BTreeMap::new();
         let present = |e: &Entry| e.tx_id.as_deref().filter(|t| !crate::v2::blank(t)).map(str::to_string);
         for i in range {
             let e = &batch[i];
-            if !FILL_TYPES.contains(&e.entry_type) { continue; }
+            if !FILL_TYPES.contains(&e.entry_type) || (!hf && !api_entry(e)) { continue; }
             let id = present(e);
             if let Some(id) = &id {
                 // The same id twice in one batch: one fill, unless the API read it two ways (the page fails).
@@ -606,15 +717,12 @@ impl Allocation {
                 seen.insert(id.clone(), i);
             }
             if api_entry(e) || file_entry(e) {
-                let mut held = match &id { Some(_) => match conflict(c, key, e)? { Some(Ok(())) => true, Some(Err(why)) => return Err(SyncError(why)), None => false }, None => false };
-                // #1110 (Q4b): an API fill at a second holding restores is held back before it is inserted (the restore is
-                // the user's record there), never inserted and deleted.
-                let whole = |v: Option<&str>| v.is_some_and(|v| !crate::v2::blank(v));
-                if !held && api_entry(e) && whole(e.base_currency.as_deref()) && whole(e.quote_currency.as_deref()) {
-                    if let (Some(id), Some(at)) = (&id, e.transacted_at) {
-                        if !restored_rows(c, key, second(at))?.is_empty() { hold_back(c, key, id, at, &e.raw.value, now)?; held = true; }
-                    }
+                // #1110 API seniority: a restored row that is this fill (its id, or a file id and the exact values in its
+                // market and second) becomes the API's row in place, keeping its row id, bot order and membership.
+                if api_entry(e) && (e.entry_type == BUY || e.entry_type == SELL) {
+                    if let Some(row) = restore_of(c, key, e, &taken)? { taken.insert(row); promote.insert(i, row); continue; }
                 }
+                let held = match &id { Some(_) => match conflict(c, key, e)? { Some(Ok(())) => true, Some(Err(why)) => return Err(SyncError(why)), None => false }, None => false };
                 out.insert(i, held);
                 continue;
             }
@@ -622,8 +730,26 @@ impl Allocation {
             restores.entry(second(at)).or_default().push(i);
         }
         for (t, entries) in restores { allocate_second(c, key, batch, t, &entries, &mut out, now)?; }
-        Ok(Some(Self(out)))
+        Ok(Some(Self(out, promote)))
     }
+}
+
+/// The restored BUY/SELL row API fill `e` replaces: the one holding its id anywhere in the account, else one with a file
+/// id, the exact values, in its market and second (the first by row id, none `taken`). A differing one is never this
+/// fill: `settle` removes it once the fill is stored.
+fn restore_of(c: &Connection, key: &Key, e: &Entry, taken: &HashSet<i64>) -> Result<Option<i64>, SyncError> {
+    if let Some(id) = e.tx_id.as_deref().filter(|t| !crate::v2::blank(t)) {
+        let at_ = "account_transactions";
+        let row: Option<i64> = c.query_row(&format!("SELECT id FROM account_transactions WHERE user_id = ?1 AND exchange_id = ?2 AND {} AND {} AND entry_type IN ({BUY}, {SELL}) \
+                                                     AND NOT ({API_ROW}) LIMIT 1", key.scope.rows(at_), key.scope.id_is(at_, "?3")),
+                                           params![key.user_id, key.exchange_id, id], |r| r.get(0)).optional()?;
+        if let Some(row) = row.filter(|r| !taken.contains(r)) { return Ok(Some(row)); }
+    }
+    let Some(at) = e.transacted_at else { return Ok(None) };
+    let k = FillKey::of(e);
+    Ok(restored_rows(c, key, second(at))?.iter()
+        .find(|r| (r.2 == BUY || r.2 == SELL) && file_id(r.1.as_deref()) && !taken.contains(&r.0) && restored_key(r).as_ref() == Some(&k))
+        .map(|r| r.0))
 }
 
 /// r9–r13 at one second, for provenance-less entries.

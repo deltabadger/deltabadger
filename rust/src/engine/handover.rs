@@ -782,6 +782,8 @@ pub const HANDBACK_STATE: &[(Held, &str, Handback)] = {
         // unproven route sits on 2.x's own transaction row, which adopt_handback! polls while it is open.
         (AppConfig, "rust_kucoin_order:", Refuses("KuCoin HF and Unified account orders are Rust-only")),
         (AppConfig, "rust_kucoin_unresolved:", Ignored), (AppConfig, "rust_kucoin_evidence:", Ignored), (AppConfig, "rust_kucoin_origin:", Ignored),
+        // #1110: the one-time API-seniority repair ran for the account; 2.x never reads it.
+        (AppConfig, "rust_kucoin.api_seniority:", Ignored),
         (AppConfig, "rust_kucoin_hf_gap.", Ignored),
         // #710: when a key's credential was last replaced: 2.x never reads it.
         (AppConfig, "rust_key_credential_changed:", Ignored), (AppConfig, "rust_standing_wake:", Ignored),

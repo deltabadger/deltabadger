@@ -598,10 +598,10 @@ async fn l09_restore_and_api_in_either_order_count_once_and_survive_an_app_confi
         if restore_first { fx.restore(&restored); assert_eq!(fx.sync_with(&api, &fixed("2026-10-30T12:10:00Z"), false).await, Ok(true)); }
         else { assert_eq!(fx.sync_with(&api, &fixed("2026-10-30T12:10:00Z"), false).await, Ok(true)); fx.restore(&restored); }
         assert_eq!(fx.trades().len(), 1, "restore_first={restore_first}");
-        // #1110: restore first, the API fill is held back before insertion; API first, the equal restore is a duplicate and
-        // the API row stays (never moved).
-        assert_eq!(fx.count("SELECT count(*) FROM kucoin_withheld_fills"), i64::from(restore_first), "restore_first={restore_first}");
-        assert_eq!(fx.count("SELECT count(*) FROM account_transactions WHERE json_extract(raw_data, '$.createdAt') IS NOT NULL"), i64::from(!restore_first));
+        // #1110 API seniority: restore first, the API fill takes the restored row over in place; API first, the equal
+        // restore is a duplicate. Either way the one row is the API's.
+        assert_eq!(fx.count("SELECT count(*) FROM kucoin_withheld_fills"), 0, "restore_first={restore_first}");
+        assert_eq!(fx.count("SELECT count(*) FROM account_transactions WHERE json_extract(raw_data, '$.createdAt') IS NOT NULL"), 1);
         assert!(fx.ambiguous().is_empty(), "same effect");
         // An API replay of it is still once.
         assert_eq!(fx.sync_with(&api, &fixed("2026-10-30T12:20:00Z"), false).await, Ok(true));
@@ -734,7 +734,7 @@ async fn allocation_matches_exact_before_legacy_and_flags_a_precision_merge() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn api_and_an_idless_restore_with_another_quote_are_both_kept_and_flagged() {
+async fn a_differing_idless_restore_of_an_api_fill_counts_the_apis_version_in_either_order() {
     for api_first in [true, false] {
         let fx = Fx::new();
         let api = Api::new("hf", &["BTC-USDT"]);
@@ -744,8 +744,12 @@ async fn api_and_an_idless_restore_with_another_quote_are_both_kept_and_flagged(
             assert_eq!(fx.sync(&Api::new("hf", &["BTC-USDT"])).await, Ok(true)); fx.restore(&restore);
             assert_eq!(fx.sync_with(&api, &fixed("2026-10-30T12:10:00Z"), false).await, Ok(true));
         }
-        assert_eq!(fx.trades().len(), 1, "the restore is the record at its second; the API fill is withheld");
-        assert_eq!(fx.ambiguous(), vec!["2026-10-30 10:00:00".to_string()], "and they differ: flagged");
+        // #1110 API seniority: the restore is that fill as the file states it; the API's version counts, nothing flagged.
+        let trades = fx.trades();
+        assert_eq!(trades.len(), 1, "api_first={api_first}: {trades:?}");
+        assert_eq!(trades[0].3, "100", "the API's quote amount");
+        assert!(fx.ambiguous().is_empty());
+        assert_eq!(fx.count("SELECT count(*) FROM kucoin_withheld_fills"), 0);
     }
 }
 
@@ -781,7 +785,9 @@ async fn an_ambiguous_second_is_not_a_missing_period() {
     let api = Api::new("hf", &["BTC-USDT"]);
     api.hf(vec![hf_fill("BTC-USDT", "buy", "1", "100", "0", "2026-10-30T10:00:00Z")]);
     assert_eq!(fx.sync(&api).await, Ok(true));
-    fx.restore(&["2026-10-30T10:00:00Z,buy,BTC,1,USDT,200,,,kucoin,,,"]);
+    // A restored trade of another market and a standalone fee beside the API fill: the fee may hold the API fill's
+    // share, so the second is flagged.
+    fx.restore(&["2026-10-30T10:00:00Z,buy,ETH,1,USDT,10,,,kucoin,,,", "2026-10-30T10:00:00Z,fee,KCS,0.1,,,,,kucoin,,,"]);
     assert_eq!(fx.ambiguous(), vec!["2026-10-30 10:00:00".to_string()]);
     assert!(fx.uncovered().as_array().unwrap().contains(&json!(["2026-10-30 10:00:00", "2026-10-30 10:00:01"])), "{}", fx.uncovered());
     assert_eq!(fx.missing(), json!([]));
@@ -1410,28 +1416,29 @@ async fn an_account_2s_hf_migration_takes_no_number_1_import() {
     assert!(before.0 > 0, "the import is number 1's");
 }
 
-/// #1110: the first HF activation never deletes a ledger row the API wrote. A classic API fill and a different restore at
-/// one second both stay (the figures as before activation), and the second is flagged.
+/// #1110 API seniority on a classic-only history: a restore differing from a classic API fill of its market and second is
+/// that fill as the file states it: skipped; the HF activation afterwards changes nothing.
 #[tokio::test(flavor = "current_thread")]
-async fn the_hf_migration_keeps_a_classic_api_fill_beside_a_restore() {
+async fn a_classic_api_fill_wins_over_a_differing_restore_before_and_after_the_hf_migration() {
     let fx = Fx::new();
     let lf = Api::new("lf", &[]);
     lf.classic(vec![classic_fill("c1", "1", "100", "0.1", "2026-10-20T10:00:00Z")]);
     assert_eq!(fx.sync_with(&lf, &fixed("2026-10-27T00:00:00Z"), false).await, Ok(true));
-    fx.restore(&["2026-10-20T10:00:00Z,buy,BTC,2,USDT,200,USDT,0.2,kucoin,,,"]);
+    assert_eq!(fx.restore(&["2026-10-20T10:00:00Z,buy,BTC,2,USDT,200,USDT,0.2,kucoin,,,"]), 0);
     let before = fx.trades();
-    assert_eq!(before.len(), 2, "classic: both rows count");
+    assert_eq!(before.len(), 1, "classic: the API's fill counts");
+    assert_eq!(before[0].2, "1");
     let hf = Api::new("hf", &["BTC-USDT"]);
     hf.classic(vec![classic_fill("c1", "1", "100", "0.1", "2026-10-20T10:00:00Z")]);
     assert_eq!(fx.sync(&hf).await, Ok(true));
     assert_eq!(fx.count("SELECT count(*) FROM kucoin_coverage WHERE source = 'hf_enabled'"), 1, "migrated");
     assert_eq!(fx.trades(), before, "nothing deleted");
     assert_eq!(fx.count("SELECT count(*) FROM kucoin_withheld_fills"), 0);
-    assert_eq!(fx.ambiguous(), vec!["2026-10-20 10:00:00".to_string()]);
+    assert!(fx.ambiguous().is_empty());
 }
 
-/// #1110: API fills first; a restore of the same trades leaves the API's rows as they are, and a restore that differs
-/// keeps today's handling (the restore is the user's record of that second).
+/// #1110: API fills first; a restore of the same trades leaves the API's rows as they are, and a restore that differs is
+/// the API's trade as the file states it: skipped (API seniority).
 #[tokio::test(flavor = "current_thread")]
 async fn a_restore_equal_to_the_api_leaves_its_rows() {
     let fx = Fx::new();
@@ -1443,9 +1450,10 @@ async fn a_restore_equal_to_the_api_leaves_its_rows() {
     assert_eq!(fx.count(api_rows), 2);
     assert_eq!(fx.restore(&["2026-10-30T10:00:00Z,buy,BTC,1,USDT,100,USDT,0.1,kucoin,,,"]), 0, "already in the history");
     assert_eq!(fx.count(api_rows), 2, "the API's row stays");
-    assert_eq!(fx.restore(&["2026-10-30T11:00:00Z,buy,BTC,3,USDT,300,USDT,0.3,kucoin,,,"]), 1);
-    assert_eq!(fx.count(api_rows), 1, "a differing restore: today's handling (the API fill withheld behind it)");
-    assert_eq!(fx.count("SELECT count(*) FROM kucoin_withheld_fills"), 1);
+    assert_eq!(fx.restore(&["2026-10-30T11:00:00Z,buy,BTC,3,USDT,300,USDT,0.3,kucoin,,,"]), 0);
+    assert_eq!(fx.count(api_rows), 2, "the API's rows stay, the only rows");
+    assert_eq!(fx.trades().len(), 2);
+    assert_eq!(fx.count("SELECT count(*) FROM kucoin_withheld_fills"), 0);
 }
 
 /// #1110 (review): after the migration kept a classic API fill beside a restore, re-importing that restore writes nothing
@@ -1465,4 +1473,134 @@ async fn a_replayed_restore_beside_a_kept_api_fill_moves_nothing() {
     assert_eq!(fx.restore(&restore), 0);
     assert_eq!(fx.trades(), before, "the API row stays");
     assert_eq!(fx.count("SELECT count(*) FROM kucoin_withheld_fills"), 0);
+}
+
+// ---- #1110 API seniority -----------------------------------------------------------------------------------------------
+
+/// Restore first, then the API: `then` runs the second step; returns the fixture.
+async fn either_order(restore_first: bool, api: &Api, restore: &[&str]) -> Fx {
+    let fx = Fx::new();
+    assert_eq!(fx.sync(&Api::new("hf", &["BTC-USDT"])).await, Ok(true), "enable HF first");
+    if restore_first { fx.restore(restore); assert_eq!(fx.sync_with(api, &fixed("2026-10-30T12:10:00Z"), false).await, Ok(true)); }
+    else { assert_eq!(fx.sync_with(api, &fixed("2026-10-30T12:10:00Z"), false).await, Ok(true)); fx.restore(restore); }
+    fx
+}
+const API_ROWS: &str = "SELECT count(*) FROM account_transactions WHERE json_extract(raw_data, '$.createdAt') IS NOT NULL";
+
+/// A restore carrying the API fill's own id but other values is that fill: the API's values count, whichever came first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restore_with_the_api_fills_id_counts_the_apis_values() {
+    for restore_first in [true, false] {
+        let fill = hf_fill("BTC-USDT", "buy", "1", "100", "0.1", "2026-10-30T10:00:00Z");
+        let restored = format!("2026-10-30T10:00:00Z,buy,BTC,2,USDT,200,USDT,0.2,kucoin,BTC-USDT-{},,", fill["tradeId"]);
+        let api = Api::new("hf", &["BTC-USDT"]);
+        api.hf(vec![fill]);
+        let fx = either_order(restore_first, &api, &[&restored]).await;
+        let trades = fx.trades();
+        assert_eq!(trades.len(), 1, "restore_first={restore_first}: {trades:?}");
+        assert_eq!((trades[0].2.as_str(), trades[0].3.as_str()), ("1", "100"), "the API's values");
+        assert_eq!(fx.count(API_ROWS), 1);
+        assert_eq!(fx.restore(&[&restored]), 0, "a replay adds nothing");
+        assert_eq!(fx.trades(), trades);
+    }
+}
+
+/// A restore with a venue id the API never read is its own trade, beside the API's fill of that market and second.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restore_with_its_own_venue_id_is_its_own_trade() {
+    for restore_first in [true, false] {
+        let api = Api::new("hf", &["BTC-USDT"]);
+        api.hf(vec![hf_fill("BTC-USDT", "buy", "1", "100", "0", "2026-10-30T10:00:00Z")]);
+        let fx = either_order(restore_first, &api, &["2026-10-30T10:00:00Z,buy,BTC,2,USDT,200,,,kucoin,other-1,,"]).await;
+        assert_eq!(fx.trades().len(), 2, "restore_first={restore_first}");
+    }
+}
+
+/// Two identical id-less rows against one API fill: one is that fill, the other the API's trade as the file differs.
+#[tokio::test(flavor = "current_thread")]
+async fn two_identical_restores_against_one_api_fill_count_once() {
+    let api = Api::new("hf", &["BTC-USDT"]);
+    api.hf(vec![hf_fill("BTC-USDT", "buy", "1", "100", "0", "2026-10-30T10:00:00Z")]);
+    let row = "2026-10-30T10:00:00Z,buy,BTC,1,USDT,100,,,kucoin,,,";
+    let fx = Fx::new();
+    assert_eq!(fx.sync(&Api::new("hf", &["BTC-USDT"])).await, Ok(true));
+    assert_eq!(fx.sync_with(&api, &fixed("2026-10-30T12:10:00Z"), false).await, Ok(true));
+    assert_eq!(fx.restore(&[row, row]), 0);
+    assert_eq!(fx.trades().len(), 1);
+}
+
+/// Another market in the same second is not the API's: it stays, whichever came first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_restore_of_another_market_in_the_same_second_stays() {
+    for restore_first in [true, false] {
+        let api = Api::new("hf", &["BTC-USDT"]);
+        api.hf(vec![hf_fill("BTC-USDT", "buy", "1", "100", "0", "2026-10-30T10:00:00Z")]);
+        let fx = either_order(restore_first, &api, &["2026-10-30T10:00:00Z,buy,ETH,1,USDT,10,,,kucoin,,,"]).await;
+        assert_eq!(fx.trades().len(), 2, "restore_first={restore_first}");
+    }
+}
+
+/// A standalone file fee goes with the last restored trade of its second the API replaces (each API fill carries its own
+/// fee); beside a restored trade of another market it stays, and the second is flagged.
+#[tokio::test(flavor = "current_thread")]
+async fn a_standalone_file_fee_follows_the_trades_of_its_second() {
+    let fee = "2026-10-30T10:00:00Z,fee,KCS,0.05,,,,,kucoin,,,";
+    let btc = "2026-10-30T10:00:00Z,buy,BTC,1,USDT,100,,,kucoin,,,";
+    let eth = "2026-10-30T10:00:00Z,buy,ETH,1,USDT,10,,,kucoin,,,";
+    let mut seen = vec![];
+    for restore_first in [true, false] {
+        let api = Api::new("hf", &["BTC-USDT"]);
+        api.hf(vec![hf_fill("BTC-USDT", "buy", "1", "100", "0.1", "2026-10-30T10:00:00Z")]);
+        let fx = either_order(restore_first, &api, &[btc, fee]).await;
+        let trades = fx.trades();
+        assert_eq!(trades.len(), 1, "restore_first={restore_first}: only the API's fill: {trades:?}");
+        assert_eq!(trades[0].4, "0.1", "with its own fee");
+        assert_eq!(fx.restore(&[fee]), 0, "a fee-only replay of a settled second adds nothing");
+        seen.push(ledger(&fx));
+        let api = Api::new("hf", &["BTC-USDT"]);
+        api.hf(vec![hf_fill("BTC-USDT", "buy", "1", "100", "0.1", "2026-10-30T10:00:00Z")]);
+        let fx = either_order(restore_first, &api, &[btc, eth, fee]).await;
+        assert_eq!(fx.trades().len(), 3, "restore_first={restore_first}: the API fill, ETH and the fee: {:?}", fx.trades());
+        assert_eq!(fx.ambiguous(), vec!["2026-10-30 10:00:00".to_string()]);
+    }
+    assert_eq!(seen[0], seen[1]);
+}
+
+/// An API fill an earlier version held back (`kucoin_withheld_fills`) beside a differing restore: the next sync stores
+/// it and the API's version counts; again, nothing changes.
+#[tokio::test(flavor = "current_thread")]
+async fn a_withheld_api_fill_is_restored_on_the_next_sync() {
+    let fx = Fx::new();
+    assert_eq!(fx.sync(&Api::new("hf", &["BTC-USDT"])).await, Ok(true));
+    fx.restore(&["2026-10-30T10:00:00Z,buy,BTC,2,USDT,200,,,kucoin,,,"]);
+    let mut raw = hf_fill("BTC-USDT", "buy", "1", "100", "0", "2026-10-30T10:00:00Z");
+    raw["family"] = json!("ClassicHf");
+    fx.c.execute("INSERT INTO kucoin_withheld_fills (account_id, tx_id, transacted_at, entry, created_at) VALUES \
+                  ((SELECT id FROM exchange_accounts WHERE user_id = ?1 AND exchange_id = ?2 AND number = 1), ?3, '2026-10-30 10:00:00', ?4, 'now')",
+                 rusqlite::params![fx.user, fx.exchange, format!("BTC-USDT-{}", raw["tradeId"]), raw.to_string()]).unwrap();
+    // The upgrade: the one-time repair has not run for this account yet.
+    fx.c.execute("DELETE FROM app_configs WHERE key LIKE 'rust_kucoin.api_seniority:%'", []).unwrap();
+    for at in ["2026-10-30T12:10:00Z", "2026-10-30T12:20:00Z"] {
+        assert_eq!(fx.sync_with(&Api::new("hf", &["BTC-USDT"]), &fixed(at), false).await, Ok(true));
+        let trades = fx.trades();
+        assert_eq!(trades.len(), 1, "{trades:?}");
+        assert_eq!(trades[0].2, "1", "the API's fill");
+        assert_eq!(fx.count("SELECT count(*) FROM kucoin_withheld_fills"), 0);
+    }
+}
+
+/// A classic-only history: a restore of another quote at an API fill's second and amount is its own trade (the classic
+/// duplicate rule never matches a restore to an API row), whichever came first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_classic_api_fill_never_absorbs_a_restore_of_another_quote() {
+    for restore_first in [true, false] {
+        let fx = Fx::new();
+        let lf = Api::new("lf", &[]);
+        lf.classic(vec![classic_fill("c1", "1", "100", "0", "2026-10-20T10:00:00Z")]);
+        let restore = ["2026-10-20T10:00:00Z,buy,BTC,1,EUR,90,,,kucoin,,,"];
+        if restore_first { fx.restore(&restore); }
+        assert_eq!(fx.sync_with(&lf, &fixed("2026-10-27T00:00:00Z"), false).await, Ok(true));
+        if !restore_first { fx.restore(&restore); }
+        assert_eq!(fx.trades().len(), 2, "restore_first={restore_first}: {:?}", fx.trades());
+    }
 }

@@ -313,6 +313,8 @@ pub async fn sync_within<T: Transport>(db: &Db, transport: T, key_id: i64, crede
         Ok((key, produced))
     }).await?;
     let watermark = if produced { key.last_synced_at } else { None };
+    // #1110 API seniority over what earlier code stored (idempotent, every KuCoin history).
+    { let (k, now) = (key.clone(), clock.now()); super::commit_for(db, &version, move |c| super::kucoin_hf::repair(c, &k, now)).await?; }
     use crate::venue::kucoin_account::AccountMode;
     let venue = KucoinVenue::new(transport, URL).with_account_context(version.clone(), crate::venue::kucoin_account::Resolver::shared());
     // D-KUCOIN-HF-LEDGER, D-KUCOIN-UTA-LEDGER: the history routes on the detected mode; trading keeps `prepare`'s gate.
