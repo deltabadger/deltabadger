@@ -238,7 +238,9 @@ fn effect<'a>(keys: impl IntoIterator<Item = &'a FillKey>) -> Effect {
 struct Rep { order: String, key: Option<FillKey>, api: bool, inexact: bool }
 
 /// One second's rules 1–2.
-struct Judged { csv: Vec<Derived>, other: Vec<Derived>, represented: Vec<bool>, reps: Vec<Rep>, used: Vec<bool>, restored: bool, withheld: Vec<FillKey>, held: bool }
+struct Judged { csv: Vec<Derived>, other: Vec<Derived>, represented: Vec<bool>, reps: Vec<Rep>, used: Vec<bool>, restored: bool, withheld: Vec<FillKey>, held: bool,
+                /// A restored second that also holds visible API fills (kept by the migration since #1110): flagged.
+                both: bool }
 
 fn at_second(t: DateTime<Utc>) -> (String, String) { (sql_time(t), sql_time(t + Duration::seconds(1))) }
 
@@ -280,7 +282,9 @@ fn withheld_rows(c: &Connection, key: &Key, t: DateTime<Utc>) -> Result<Vec<Valu
 }
 
 /// The visible API fills at a second holding restored entries move to withheld: the restore is the user's record there.
-/// Each keeps its venue id under its account (#710), and its membership goes with its row.
+/// Each keeps its venue id under its account (#710), and its membership goes with its row. #1110: only a file import that
+/// wrote restores differing from the API runs this, over its own seconds; a sync holds a fill back before inserting it
+/// (`Allocation`), and the rule and the migration never move an API row.
 fn withhold(c: &Connection, key: &Key, t: DateTime<Utc>, now: DateTime<Utc>) -> Result<(), SyncError> {
     if restored_rows(c, key, t)?.is_empty() { return Ok(()); }
     for (id, tx_id, raw) in api_rows(c, key, t)? {
@@ -295,15 +299,47 @@ fn withhold(c: &Connection, key: &Key, t: DateTime<Utc>, now: DateTime<Utc>) -> 
     Ok(())
 }
 
+/// An API fill kept, never counted (`kucoin_withheld_fills`), under the key's account.
+fn hold_back(c: &Connection, key: &Key, tx_id: &str, at: DateTime<Utc>, raw: &Value, now: DateTime<Utc>) -> Result<(), SyncError> {
+    let account = match key.scope.account { Some(account) => account, None => crate::identity::ensure_account(c, key.user_id, key.exchange_id, now)? };
+    c.execute("INSERT INTO kucoin_withheld_fills (account_id, tx_id, transacted_at, entry, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (account_id, tx_id) DO NOTHING",
+              params![account, tx_id, sql_time(at), raw.to_string(), sql_time(now)])?;
+    Ok(())
+}
+
+/// #1110: of a Deltabadger CSV's fill-class rows, those at seconds where every such row equals, one for one, a visible API
+/// fill (exact key against the API's reading): the trades are already in the history, the API's rows untouched. A second
+/// with any other row keeps today's handling whole (the restore is the user's record there).
+pub fn api_duplicates(c: &Connection, key: &Key, rows: &[Entry]) -> Result<HashSet<usize>, SyncError> {
+    if key.exchange_type != crate::venue::kucoin::KUCOIN || !enabled(c, &key.scope)? { return Ok(HashSet::new()); }
+    let mut by: BTreeMap<DateTime<Utc>, Vec<usize>> = BTreeMap::new();
+    for (i, e) in rows.iter().enumerate() {
+        if let (true, Some(at)) = (FILL_TYPES.contains(&e.entry_type), e.transacted_at) { by.entry(second(at)).or_default().push(i); }
+    }
+    let mut out = HashSet::new();
+    for (t, idx) in by {
+        let api: Vec<FillKey> = api_rows(c, key, t)?.iter().map(|(_, _, raw)| FillKey::api(raw)).collect::<Result<_, _>>()?;
+        let mut file: Vec<FillKey> = idx.iter().map(|&i| FillKey::of(&rows[i])).collect();
+        let mut stored = api.clone();
+        file.sort();
+        stored.sort();
+        if !file.is_empty() && file == stored && restored_rows(c, key, t)?.is_empty() { out.extend(idx); }
+    }
+    Ok(out)
+}
+
 fn judge(c: &Connection, key: &Key, t: DateTime<Utc>, catalogue: &Catalogue) -> Result<Judged, SyncError> {
     let held = file::held_rows(c, key, t)?;
     let (csv, other): (Vec<Derived>, Vec<Derived>) = file::derive(&held, catalogue).into_iter().partition(|d| d.entry.raw.value["class"] == "fills");
     let restored = restored_rows(c, key, t)?;
+    let both = !restored.is_empty() && !api_rows(c, key, t)?.is_empty();
     let (reps, withheld) = if restored.is_empty() {
         let reps = api_rows(c, key, t)?.into_iter().map(|(_, tx, raw)| Ok(Rep { order: tx, key: Some(FillKey::api(&raw)?), api: true, inexact: false })).collect::<Result<Vec<_>, SyncError>>()?;
         (reps, vec![])
     } else {
-        let reps = restored.iter().map(|r| Rep { order: format!("{:020}", r.0), key: restored_key(r), api: false, inexact: r.9["amounts_inexact"] == true }).collect();
+        let mut reps: Vec<Rep> = restored.iter().map(|r| Rep { order: format!("{:020}", r.0), key: restored_key(r), api: false, inexact: r.9["amounts_inexact"] == true }).collect();
+        // #1110: API fills the migration kept beside restores represent their trades too (never materialized again).
+        for (_, tx, raw) in api_rows(c, key, t)? { reps.push(Rep { order: tx, key: Some(FillKey::api(&raw)?), api: true, inexact: false }); }
         (reps, withheld_rows(c, key, t)?.iter().map(FillKey::api).collect::<Result<Vec<_>, _>>()?)
     };
     let mut represented = vec![false; csv.len()];
@@ -323,7 +359,7 @@ fn judge(c: &Connection, key: &Key, t: DateTime<Utc>, catalogue: &Catalogue) -> 
             if let Some(&j) = rep_order.iter().find(|&&j| !used[j] && reps[j].key.as_ref() == Some(&csv_keys[i])) { used[j] = true; represented[i] = true; }
         }
     }
-    Ok(Judged { csv, other, represented, reps, used, restored: !restored.is_empty(), withheld, held: !held.is_empty() })
+    Ok(Judged { csv, other, represented, reps, used, restored: !restored.is_empty(), withheld, held: !held.is_empty(), both })
 }
 
 /// The seconds within one of `seconds`, `by` either side.
@@ -341,7 +377,6 @@ fn rederive(c: &FencedTransaction<'_>, key: &Key, seconds: &BTreeSet<DateTime<Ut
     let mut out = Stored::default();
     if seconds.is_empty() { return Ok(out); }
     let (judged_at, ruled_at) = (widen(seconds, 1), widen(seconds, 2));
-    for t in &ruled_at { withhold(c, key, *t, now)?; }
     let catalogue = Catalogue::load(c, key.exchange_id)?;
     let cutoffs = file::cutoffs(c, key)?;
     // PLAN-710-importmem A6 (r1 #3): a window at a time. A second is judged once the seconds up to one past it are read,
@@ -361,7 +396,7 @@ fn rederive(c: &FencedTransaction<'_>, key: &Key, seconds: &BTreeSet<DateTime<Ut
         let unpaired_api = |t: DateTime<Utc>| ruled.get(&t).is_some_and(|j| j.reps.iter().zip(&j.used).any(|(r, u)| r.api && !u));
         let j = &ruled[t];
         let leftover: Vec<usize> = (0..j.csv.len()).filter(|i| !j.represented[*i]).collect();
-        let mut ambiguous = j.reps.iter().any(|r| r.inexact);
+        let mut ambiguous = j.reps.iter().any(|r| r.inexact) || j.both;
         let materialize = if j.restored {
             let unmatched = j.used.iter().any(|u| !u);
             if !j.withheld.is_empty() {
@@ -398,8 +433,21 @@ fn rederive(c: &FencedTransaction<'_>, key: &Key, seconds: &BTreeSet<DateTime<Ut
 /// What every writer of an HF-enabled history calls before its transaction commits (r11): the rule over the seconds it
 /// touched, then the gap row. A classic-only history is left as it is.
 pub fn flush(c: &FencedTransaction<'_>, key: &Key, seconds: BTreeSet<DateTime<Utc>>, now: DateTime<Utc>) -> Result<Stored, SyncError> {
+    flush_with(c, key, seconds, None, now)
+}
+
+/// `flush` after a Deltabadger CSV import (#1110): the API fills at a second where this import wrote a restore (a row
+/// past `after`, the largest id before it) are withheld first (the restore is the user's record there).
+pub fn flush_restores(c: &FencedTransaction<'_>, key: &Key, seconds: BTreeSet<DateTime<Utc>>, after: i64, now: DateTime<Utc>) -> Result<Stored, SyncError> {
+    flush_with(c, key, seconds, Some(after), now)
+}
+
+fn flush_with(c: &FencedTransaction<'_>, key: &Key, seconds: BTreeSet<DateTime<Utc>>, after: Option<i64>, now: DateTime<Utc>) -> Result<Stored, SyncError> {
     if key.exchange_type != crate::venue::kucoin::KUCOIN || !enabled(c, &key.scope)? { return Ok(Stored::default()); }
-    let seconds = seconds.into_iter().map(second).collect();
+    let seconds: BTreeSet<DateTime<Utc>> = seconds.into_iter().map(second).collect();
+    if let Some(after) = after {
+        for t in &seconds { if restored_rows(c, key, *t)?.iter().any(|r| r.0 > after) { withhold(c, key, *t, now)?; } }
+    }
     let out = rederive(c, key, &seconds, now)?;
     refresh_gap(c, key, now)?;
     Ok(out)
@@ -558,7 +606,15 @@ impl Allocation {
                 seen.insert(id.clone(), i);
             }
             if api_entry(e) || file_entry(e) {
-                let held = match &id { Some(_) => match conflict(c, key, e)? { Some(Ok(())) => true, Some(Err(why)) => return Err(SyncError(why)), None => false }, None => false };
+                let mut held = match &id { Some(_) => match conflict(c, key, e)? { Some(Ok(())) => true, Some(Err(why)) => return Err(SyncError(why)), None => false }, None => false };
+                // #1110 (Q4b): an API fill at a second holding restores is held back before it is inserted (the restore is
+                // the user's record there), never inserted and deleted.
+                let whole = |v: Option<&str>| v.is_some_and(|v| !crate::v2::blank(v));
+                if !held && api_entry(e) && whole(e.base_currency.as_deref()) && whole(e.quote_currency.as_deref()) {
+                    if let (Some(id), Some(at)) = (&id, e.transacted_at) {
+                        if !restored_rows(c, key, second(at))?.is_empty() { hold_back(c, key, id, at, &e.raw.value, now)?; held = true; }
+                    }
+                }
                 out.insert(i, held);
                 continue;
             }
