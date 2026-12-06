@@ -29,8 +29,8 @@ if [ "${MAC:-true}" = true ]; then
 fi
 PLATFORMS=$(printf '%s\n' "${PACKAGES[@]%%:*}" | jq -R . | jq -sc sort)
 
-# The 13 exchanges with a ticker file in the seed bundle (rust/src/store.rs EXCHANGES without Alpaca and IBKR, r2.5).
-SEED_EXCHANGES=(binance binance_us bingx bitget bitrue bitvavo bybit coinbase gemini hyperliquid kraken kucoin mexc)
+# The 14 exchanges with a ticker file in the seed bundle (rust/src/store.rs EXCHANGES without Alpaca and IBKR, r2.5).
+SEED_EXCHANGES=(binance binance_us bingx bitget bitrue bitvavo bybit coinbase gemini hyperliquid kraken kucoin mexc okx)
 
 version() { sed -n 's/^version = "\([^"]*\)"$/\1/p' src-tauri/Cargo.toml | head -1; }
 
