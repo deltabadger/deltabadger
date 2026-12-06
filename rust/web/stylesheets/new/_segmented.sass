@@ -19,8 +19,12 @@
     width: fit-content
     border-radius: 1rem
     border: none
+    // Washed on a light page; steel and flat on a dark one (the filled variants below keep their own colour).
     background: var(--washed)
     box-shadow: var(--shadow-widget)
+    +dark
+        background: var(--steel)
+        box-shadow: none
     text-transform: uppercase
     font-size: 1.5rem
     font-weight: 600
@@ -49,7 +53,6 @@
         box-shadow: var(--shadow-rbutton-outline)
         +dark
             box-shadow: none
-            background: var(--steel)
     &--outline
         box-shadow: var(--shadow-rbutton-outline)
     &--danger
@@ -108,14 +111,13 @@
                 filter: drop-shadow(1px 1px 0 var(--silver)) !important
                 &__a, &__b
                     background: var(--washed) !important
-// On a widget, a button in the widget's own colour (the plain one, and the secondary one in light mode) is drawn with a
-// light edge, so it does not melt into it. The filled, outlined and disabled ones are told apart already. Important:
-// .buttons-no-outline sets the secondary's shadow so.
+// On a widget in light mode, a button in the widget's own colour (the plain one and the secondary one) is drawn with a
+// light edge, so it does not melt into it; in dark mode it is steel, which stands apart without one. The filled,
+// outlined and disabled ones are told apart already. Important: .buttons-no-outline sets the secondary's shadow so.
 .widget .rbutton:not(.rbutton--primary, .rbutton--danger, .rbutton--success, .rbutton--start, .rbutton--stop, .rbutton--outline, .rbutton--disabled, [disabled])
     box-shadow: inset 0 0 0 1px var(--silver), var(--shadow-basic) !important
-    &.rbutton--secondary
-        +dark
-            box-shadow: var(--shadow-basic) !important
+    +dark
+        box-shadow: none !important
 
 // The input that sits beside an .rbutton: same box, same type, so a row of both reads as one set.
 .rinput
@@ -406,6 +408,8 @@
 .buttons-no-outline
     .rbutton--secondary
         box-shadow: var(--shadow-basic) !important
+        +dark
+            box-shadow: none !important
 // The frame a link group's options load into (3.0, Rust only). It holds what the switch scopes and nothing of its
 // own, so it lays out as its children would: the flex column it sits in keeps its gaps between them.
 .scope-frame
