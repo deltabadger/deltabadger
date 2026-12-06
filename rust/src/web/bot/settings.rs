@@ -26,7 +26,7 @@ pub struct Forms<'a> {
     pub bot: &'a Bot,
     /// `bot_path(bot)`: every form PATCHes it.
     pub path: String,
-    /// BotHelper#hide_balances?: money fields are still posted, but not shown.
+    /// BotHelper#hide_balances?: money figures are not shown; a running bot's money fields are still posted, but hidden.
     pub hide_balances: bool,
     /// The bot's user's zone name, for the starting-time rule.
     pub time_zone: &'a str,
@@ -112,6 +112,11 @@ impl Forms<'_> {
         self.bot.working()
     }
 
+    /// Hide balances hides a money input only while the bot runs: a stopped bot's inputs stay editable.
+    fn hide_inputs(&self) -> bool {
+        self.hide_balances && self.locked()
+    }
+
     /// The side these forms are for: the explicit one, else the bot's direction.
     fn selling(&self) -> bool {
         self.selling.unwrap_or_else(|| self.bot.selling())
@@ -172,7 +177,7 @@ impl Forms<'_> {
 
     /// BotHelper#amount_field: a number field, or with balances hidden a hidden field that still posts the value.
     fn amount(&self, name: &str, value: Option<&str>, extra: &str) -> String {
-        if !self.hide_balances { return self.number(name, value, "any", extra, self.locked()); }
+        if !self.hide_inputs() { return self.number(name, value, "any", extra, self.locked()); }
         let key = self.key();
         let rejected = self.rejected(name);
         let value = rejected.as_deref().or(value).map(|value| format!("value=\"{}\" ", escape(value))).unwrap_or_default();
@@ -204,7 +209,7 @@ impl Forms<'_> {
         let error = self.check.and_then(|check| check.smart_interval_quote_amount.as_deref());
         let key = self.key();
         let shown = value.as_ref().map(|value| format!("value=\"{}\" ", escape(value))).unwrap_or_default();
-        let mut field = if self.hide_balances {
+        let mut field = if self.hide_inputs() {
             format!("<input {shown}{}type=\"hidden\" name=\"{key}[smart_interval_quote_amount]\" id=\"{key}_smart_interval_quote_amount\" />", if error.is_some() { "class=\" is-invalid\" " } else { "" })
         } else {
             // The number field carries the floor and its message.
@@ -247,7 +252,7 @@ impl Forms<'_> {
         let key = self.key();
         let shown = value.as_ref().map(|value| format!("value=\"{}\" ", escape(value))).unwrap_or_default();
         let error = self.field_error("smart_interval_base_amount");
-        let mut field = if self.hide_balances {
+        let mut field = if self.hide_inputs() {
             format!("<input {shown}{}type=\"hidden\" name=\"{key}[smart_interval_base_amount]\" id=\"{key}_smart_interval_base_amount\" />", if error.is_some() { "class=\" is-invalid\" " } else { "" })
         } else {
             format!("<input {shown}min=\"{}\" class=\"sinput numeric-input{}\" step=\"any\" size=\"2\" {AUTOWIDTH}{message} {NARROW}{} type=\"number\" name=\"{key}[smart_interval_base_amount]\" id=\"{key}_smart_interval_base_amount\" />",
@@ -941,7 +946,7 @@ pub fn column(c: &Connection, forms: &Forms) -> Result<String, WebError> {
     let quote = bot.quote_symbol().unwrap_or(&rejected_quote);
     let quote_asset_id = bot.setting("quote_asset_id").and_then(Value::as_i64);
     let amount = forms.rejected("quote_amount").or_else(|| bot.number("quote_amount").as_ref().and_then(input_value)).unwrap_or_else(|| "100".to_string());
-    let mut amount_field = if forms.hide_balances { forms.amount("quote_amount", Some(&amount), "") } else {
+    let mut amount_field = if forms.hide_inputs() { forms.amount("quote_amount", Some(&amount), "") } else {
         format!("<input value=\"{}\" class=\"numeric-input\" step=\"any\" size=\"2\" {AUTOWIDTH}{} type=\"number\" name=\"{key}[quote_amount]\" id=\"{key}_quote_amount\" />", escape(&amount), disabled(bot.working()), key = bot.param_key())
     };
     if let Some(error) = forms.field_error("quote_amount") {
@@ -954,11 +959,11 @@ pub fn column(c: &Connection, forms: &Forms) -> Result<String, WebError> {
         let name = if sell == 1 { "sell_amount" } else { "sell_quote_amount" };
         // A rejected submission shows what was posted, marked invalid with its error under it, as the buy amount does.
         let value = forms.rejected(name).or_else(|| bot.number(name).and_then(|n| n.to_d()).and_then(|d| input_value(&Num::Dec(d))));
-        amount_field = if forms.hide_balances { forms.amount(name, value.as_deref(), "") } else {
+        amount_field = if forms.hide_inputs() { forms.amount(name, value.as_deref(), "") } else {
             format!("<input {}class=\"numeric-input\" step=\"any\" size=\"2\" placeholder=\"0\" {AUTOWIDTH}{} type=\"number\" name=\"{key}[{name}]\" id=\"{key}_{name}\" />",
                     value.as_ref().map(|value| format!("value=\"{}\" ", escape(value))).unwrap_or_default(), if value.is_none() { " autofocus=\"autofocus\"" } else { "" }, key = bot.param_key())
         };
-        if !forms.hide_balances {
+        if !forms.hide_inputs() {
             if let Some(error) = forms.field_error(name) {
                 amount_field = amount_field.replace("class=\"numeric-input\"", "class=\"numeric-input is-invalid\"");
                 amount_field.push_str(&error_line(&error));

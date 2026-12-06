@@ -36,7 +36,7 @@
             </div>
             <span>{{ v.t("bot.signal.for")|safe }}</span>
             <div class="ticker-input ticker-input--autoscale" data-controller="form--select-display">
-{% if hide_money && !rule.percentage %}
+{% if hide_money && working && !rule.percentage %}
                 <input value="{{ rule.amount }}" type="hidden" name="bot_signal[amount]" id="bot_signal_amount" />
 {% else %}
                 <input value="{{ rule.amount }}" class="numeric-input" step="any" size="2" data-controller="autowidth-input" data-action="input-&gt;form--submit#submit input-&gt;autowidth-input#resize"{% if working %} disabled="disabled"{% endif %} placeholder="100" type="number" name="bot_signal[amount]" id="bot_signal_amount" />
