@@ -1334,6 +1334,48 @@ fn an_unreadable_file_fee_is_refused() {
     assert_eq!(write(c,&key,&live).unwrap_err().0,TWIN);assert_eq!(state(c),before);
 }
 
+/// #1118: the writers read the retained buckets one at a time and keep only what an import can reach; every refusal is
+/// still the one 2.x's whole read gave.
+fn bucket_name(key: &sync::Key, tail: &str) -> String { format!("rust_binance_a12_v1:bucket:{}:{}:{tail}", key.user_id, key.exchange_id) }
+fn api_and_file(c: &Connection, key: &sync::Key) -> [Result<sync::ledger::Outcome,sync::SyncError>; 2] {
+    let mut row=input(Source::Deposit,"d9","","BTC").entry;row.tx_id=None;row.raw=Raw::from_value(json!({"operation":"Deposit"}));
+    [write(c,key,&[input(Source::Deposit,"d2","","BTC")]),file(c,key,&[row])]
+}
+
+#[test]
+fn an_unreadable_unrelated_bucket_refuses_both_writers_and_a_later_sql_error_still_comes_first() {
+    let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+    write(c,&key,&[input(Source::Deposit,"d1","","BTC")]).unwrap();
+    // A valid bucket under another name, then unreadable text: the first in key order is the refusal.
+    let valid:String=c.query_row("SELECT value FROM app_configs WHERE key LIKE 'rust_binance_a12_v1:bucket:%'",[],|r|r.get(0)).unwrap();
+    app_config::set_plain(c,&bucket_name(&key,"!"),&valid,now()).unwrap();
+    app_config::set_plain(c,&bucket_name(&key,"\""),"not json",now()).unwrap();
+    for out in api_and_file(c,&key) {assert_eq!(out.err().map(|e|e.0),Some("Binance A12 unresolved: conflicting bucket digest".into()));}
+    // A NULL bucket after them fails the read itself, before any bucket is judged.
+    app_config::set_plain(c,&bucket_name(&key,"~"),"x",now()).unwrap();
+    c.execute("UPDATE app_configs SET value=NULL WHERE key=?1",[bucket_name(&key,"~")]).unwrap();
+    let null=sync::SyncError::from(rusqlite::Error::InvalidColumnType(1,"value".into(),rusqlite::types::Type::Null)).0;
+    for out in api_and_file(c,&key) {assert_eq!(out.err().map(|e|e.0),Some(null.clone()));}
+}
+
+#[test]
+fn a_file_row_with_a_retained_id_and_a_moved_date_still_finds_its_binding() {
+    let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+    let stored=input(Source::Deposit,"d1","","BTC");write(c,&key,std::slice::from_ref(&stored)).unwrap();
+    let mut row=stored.entry.clone();row.transacted_at=Some("2026-06-01T10:00:00Z".parse().unwrap());
+    let e=file(c,&key,&[row]).unwrap_err();
+    assert!(writer::warned(&e).is_some(),"the edited binding warns: {}",e.0);
+}
+
+#[test]
+fn a_retained_time_at_the_end_of_the_range_is_still_never_judged_against_another_kind() {
+    let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+    write(c,&key,&[input(Source::Deposit,"d1","","BTC")]).unwrap();
+    c.execute("UPDATE app_configs SET value=json_set(value,'$.bindings[0].at',9223372036854775807) WHERE key LIKE 'rust_binance_a12_v1:bucket:%'",[]).unwrap();
+    let mut row=input(Source::Withdrawal,"w1","","BTC").entry;row.tx_id=None;row.raw=Raw::from_value(json!({"operation":"Withdraw"}));
+    assert_eq!(file(c,&key,&[row]).unwrap().imported,1);
+}
+
 /// #1110 item 2: a retained dust pair one of whose rows was deleted is one stored-history refusal, whichever leg the file
 /// lists first.
 #[test]

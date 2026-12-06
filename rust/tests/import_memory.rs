@@ -123,13 +123,15 @@ fn a_long_named_grouped_swap_is_written_holding_about_its_size() {
 }
 
 /// An API deposit of 1 BTC (a retained binding), as tests/binance_writer.rs writes one.
-fn deposit(id: &str) -> writer::Input {
+fn deposit(id: &str) -> writer::Input { transfer(Source::Deposit, id, 1786960800000) }
+/// An API deposit or withdrawal (no `completeTime`) of 1 BTC at `ms`.
+fn transfer(source: Source, id: &str, ms: i64) -> writer::Input {
     let raw = json!({"id": id, "txId": format!("hash-{id}"), "coin": "BTC", "network": "BTC", "address": "addr", "addressTag": "", "amount": "1",
-                     "insertTime": 1786960800000_i64, "applyTime": "2026-08-17 10:00:00", "transactionFee": "0.01", "transId": "detail"});
-    writer::Input { event: Event::read(Source::Deposit, &raw, Context { parent: Some(""), occurred_ms: Some(1786960800000), ..Context::default() }).unwrap(), entry: Entry {
-        entry_type: 4, base_currency: Some("BTC".into()), base_amount: deltabadger::v2::BigDec::parse("1").unwrap(), quote_currency: None, quote_amount: None,
+                     "insertTime": ms, "applyTime": "2026-08-17 10:00:00", "transactionFee": "0.01", "transId": "detail"});
+    writer::Input { event: Event::read(source, &raw, Context { parent: Some(""), occurred_ms: Some(ms), ..Context::default() }).unwrap(), entry: Entry {
+        entry_type: if source == Source::Deposit { 4 } else { 5 }, base_currency: Some("BTC".into()), base_amount: deltabadger::v2::BigDec::parse("1").unwrap(), quote_currency: None, quote_amount: None,
         fee_currency: None, fee_amount: None, tx_id: Some(format!("hash-{id}")), group_id: None, description: None,
-        transacted_at: Some("2026-08-17T10:00:00Z".parse().unwrap()), raw: Raw::from_value(raw) } }
+        transacted_at: DateTime::from_timestamp_millis(ms), raw: Raw::from_value(raw) } }
 }
 
 /// E3: a unit of `legs` identical file deposits against `bindings` retained deposits that each fit every leg is the
@@ -315,4 +317,57 @@ fn file_withdrawal_against(history: usize) -> usize {
 fn a_file_withdrawal_holds_no_withdrawal_history() {
     let (few, many) = (file_withdrawal_against(50), file_withdrawal_against(5000));
     assert!(many < few + 256 * 1024, "50 stored withdrawals held {few} bytes, 5000 held {many}");
+}
+
+/// The twin's time (2026-08-17 10:00), and a time days before it.
+const AT: i64 = 1786960800000;
+const EARLIER: i64 = AT - 4 * 86_400_000;
+
+/// #1118: `history` retained BTC deposits, half five minutes before `AT` and half at `EARLIER`, as many withdrawals at
+/// `EARLIER` with no `completeTime` (no window), and the twin deposit at `AT`; then `write` over the install. What the
+/// write held at most.
+fn against_retained<T>(history: usize, write: impl FnOnce(&model::FencedTransaction<'_>, &sync::Key) -> T) -> usize {
+    let (b, _lock) = binance();
+    let c = &b.o.primary;
+    let mut retained: Vec<writer::Input> = (0..history).flat_map(|n| {
+        let at = if n % 2 == 0 { AT - 300_000 } else { EARLIER };
+        [transfer(Source::Deposit, &format!("h{n}"), at), transfer(Source::Withdrawal, &format!("h{n}"), EARLIER)]
+    }).collect();
+    retained.push(deposit("twin"));
+    let tx = model::immediate(c).unwrap();
+    writer::store(&model::fence_versions(&tx, &[]).unwrap(), &common::seed::cipher(), &b.key, &retained, now()).unwrap();
+    tx.commit().unwrap();
+    let tx = model::immediate(c).unwrap();
+    let fenced = model::fence_versions(&tx, &[]).unwrap();
+    peak(|| write(&fenced, &b.key)).1
+}
+
+/// #1118: a file of the twin's exported row (its id, at `AT`, beside the deposits five minutes before), an ETH deposit
+/// and a BTC withdrawal of another amount at `EARLIER` holds what each row can reach: a row with an id reaches its
+/// binding alone, a binding is reached by one id-less row's kind, coin and time together, and a binding with no window
+/// by no id-less row.
+#[test]
+fn a_file_row_holds_no_retained_history() {
+    let held = |history| against_retained(history, |c, key| {
+        let twin = deposit("twin").entry;
+        let mut eth = twin.clone(); eth.tx_id = None; eth.base_currency = Some("ETH".into()); eth.transacted_at = DateTime::from_timestamp_millis(EARLIER);
+        eth.raw = Raw::from_value(json!({"operation": "Deposit"}));
+        let mut out_btc = eth.clone(); out_btc.entry_type = 5; out_btc.base_currency = Some("BTC".into());
+        out_btc.base_amount = deltabadger::v2::BigDec::parse("1.5").unwrap(); out_btc.raw = Raw::from_value(json!({"operation": "Withdraw"}));
+        let (out, _) = writer::store_csv(c, &common::seed::cipher(), key, &[twin, eth, out_btc], "k", "binance", false, now()).unwrap();
+        assert_eq!((out.imported, out.duplicates), (2, 1), "the exported row is the twin; the ETH deposit and the withdrawal are new");
+    });
+    let (few, many) = (held(50), held(2000));
+    assert!(many < few + 256 * 1024, "50 retained held {few} bytes, 2000 held {many}");
+}
+
+/// #1118: one new API deposit against a long retained history holds what its own bucket holds.
+#[test]
+fn an_api_deposit_holds_no_retained_history() {
+    let held = |history| against_retained(history, |c, key| {
+        let out = writer::store(c, &common::seed::cipher(), key, &[deposit("new")], now()).unwrap();
+        assert_eq!(out.imported, 1);
+    });
+    let (few, many) = (held(50), held(2000));
+    assert!(many < few + 256 * 1024, "50 retained held {few} bytes, 2000 held {many}");
 }
