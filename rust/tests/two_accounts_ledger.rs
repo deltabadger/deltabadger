@@ -217,7 +217,9 @@ fn the_binance_writer_keeps_buckets_and_dust_pairs_per_account() {
     // A lone dust leg on account 1 near a second CSV pair's time.
     two.row(c, 0, 3, "SOL", "9", None, Some("dust_lone"), "2026-08-21 10:00:00");
     assert_eq!(csv(&k2, dust_csv("ADA", "2", "2026-08-21T10:00:00Z")).unwrap().imported, 2, "account 1's incomplete pair blocks nothing of account 2");
-    assert!(csv(&k1, dust_csv("ADA", "2", "2026-08-21T10:00:00Z")).unwrap_err().0.contains("partial existing CSV dust pair"));
+    // #1110: an unrelated pair at that second is no part of the broken group; one touching it (its SOL leg) still refuses.
+    assert_eq!(csv(&k1, dust_csv("ADA", "2", "2026-08-21T10:00:00Z")).unwrap().imported, 2);
+    assert!(csv(&k1, dust_csv("SOL", "9", "2026-08-21T10:00:00Z")).unwrap_err().0.contains("partial existing CSV dust pair"));
 }
 
 /// §6 test 4 (A12 repair): a preview names its account (version 2), and a version-1 manifest is refused with the fresh-preview
