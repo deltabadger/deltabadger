@@ -405,16 +405,19 @@ async fn a_deposit_arriving_between_pages_of_one_run_skips_no_row_of_the_next() 
 }
 
 /// A trade imported from a file (no id) at `at`: 0.5 BTC bought.
-async fn file_row(db: &Db, at: i64) { db.run(move |c, _| file_rows(c, &[(at, 0.5)]).map_err(|e| e.to_string())).await.unwrap(); }
+async fn file_row(db: &Db, at: i64) { db.run(move |c, _| file_rows_as(c, &[(at, 0.5)], true).map_err(|e| e.to_string())).await.unwrap(); }
 
 /// Trades imported from a file (no id), each `(at, BTC bought)`, in one transaction.
-fn file_rows(c: &rusqlite::Connection, rows: &[(i64, f64)]) -> rusqlite::Result<()> {
+fn file_rows(c: &rusqlite::Connection, rows: &[(i64, f64)]) -> rusqlite::Result<()> { file_rows_as(c, rows, false) }
+/// `market`: as a KuCoin file states the trade, BTC/USDT at 100 with a 0.01 USDT fee (#1110: the API's equal fill
+/// becomes this row); else no quote (no API market's: it stays beside the fills).
+fn file_rows_as(c: &rusqlite::Connection, rows: &[(i64, f64)], market: bool) -> rusqlite::Result<()> {
     let tx = c.unchecked_transaction()?;
     for &(at, amount) in rows {
         let at = deltabadger::sync::sql_time(chrono::DateTime::from_timestamp_millis(at).unwrap());
-        tx.execute("INSERT INTO account_transactions (user_id, exchange_id, entry_type, base_currency, base_amount, transacted_at, raw_data, \
-                    manual_values, transfer_link_rejected, created_at, updated_at) SELECT user_id, exchange_id, 0, 'BTC', ?2, ?1, '{}', '{}', 0, ?1, ?1 \
-                    FROM api_keys", rusqlite::params![at, amount])?;
+        tx.execute("INSERT INTO account_transactions (user_id, exchange_id, entry_type, base_currency, base_amount, quote_currency, quote_amount, fee_currency, fee_amount, \
+                    transacted_at, raw_data, manual_values, transfer_link_rejected, created_at, updated_at) SELECT user_id, exchange_id, 0, 'BTC', ?2, ?3, ?2 * 100 * ?4, ?3, 0.01 * ?4, ?1, '{}', '{}', 0, ?1, ?1 \
+                    FROM api_keys", rusqlite::params![at, amount, market.then_some("USDT"), market.then_some(1)])?;
     }
     tx.commit()
 }
