@@ -6,7 +6,7 @@
 #   validate.sh version                         the release version: src-tauri/Cargo.toml's
 #   validate.sh set-version <v>                 write <v> into src-tauri/Cargo.toml, tauri.conf.json and Cargo.lock
 #   validate.sh same-version <tag>              fail unless both version files say <tag> without its `v`
-#   validate.sh feed <dir> <tag> <critical> <base url>   write <dir>/latest.json from the three updater packages
+#   validate.sh feed <dir> <tag> <base url>   write <dir>/latest.json from the three updater packages
 #   validate.sh check <dir> <tag> <signed|unsigned> <pubkey>   the desktop assets a release publishes, or why not
 #   (feed and check: MAC=false leaves macOS out: 3.0 ships Windows + Linux, Mac joins once Apple signing is set up)
 #   validate.sh highest <series> <tag> <tag>...  `true` when <tag> is the highest stable tag of <series> (e.g. v3, v3.1)
@@ -79,7 +79,7 @@ case $cmd in
     ;;
 
   feed)
-    dir=${1:?} tag=${2:?} critical=${3:?} base=${4:?}
+    dir=${1:?} tag=${2:?} base=${3:?}
     platforms='{}'
     for entry in "${PACKAGES[@]}"; do
       key=${entry%%:*} file=${entry#*:}
@@ -88,8 +88,7 @@ case $cmd in
         '.[$k] = {url: $url, signature: ($sig | rtrimstr("\n"))}' <<< "$platforms")
     done
     jq -n --arg version "${tag#v}" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson platforms "$platforms" \
-      --argjson critical "$([ "$critical" = true ] && echo true || echo false)" \
-      '{version: $version, pub_date: $date, platforms: $platforms} + (if $critical then {critical: true} else {} end)' \
+      '{version: $version, pub_date: $date, platforms: $platforms}' \
       > "$dir/latest.json"
     ;;
 
@@ -114,8 +113,7 @@ case $cmd in
     jq -e --arg v "${tag#v}" --argjson keys "$PLATFORMS" '
       .version == $v
       and (.platforms | keys == $keys)
-      and ([.platforms[] | (.url | length > 0) and (.signature | length > 0)] | all)
-      and ((has("critical") | not) or .critical == true)' "$feed" > /dev/null \
+      and ([.platforms[] | (.url | length > 0) and (.signature | length > 0)] | all)' "$feed" > /dev/null \
       || fail "latest.json is not the platforms $PLATFORMS of version ${tag#v}: $(cat "$feed")"
     for entry in "${PACKAGES[@]}"; do
       key=${entry%%:*} file=${entry#*:}

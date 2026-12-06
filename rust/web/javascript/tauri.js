@@ -122,8 +122,8 @@ if (window.__IS_TAURI__) {
         const lines = (s, t) => {
             const pct = (key) => s.percent == null ? t[key] : t[key + 'Percent'].replace('%{percent}', s.percent);
             switch (s.state) {
-                case 'downloading': return { line: pct(s.critical ? 'textCriticalDownloading' : 'textDownloading'), critical: s.critical };
-                case 'ready': return { line: s.critical ? t.textCriticalReady : t.textReady, more: t.textReadyMore, action: 'install', critical: s.critical };
+                case 'downloading': return { line: pct('textDownloading') };
+                case 'ready': return { line: t.textReady.replace('%{version}', s.version), action: 'install' };
                 case 'failed': return { line: t['textFailed' + s.kind[0].toUpperCase() + s.kind.slice(1)], action: 'retry', link: s.kind === 'install' };
                 case 'deb-notice': return { line: t.textDeb, link: true, about: t.textAboutCheckOnly };
                 case 'manual': return { line: t.textManual, link: true, about: t.textAboutCheckOnly };
@@ -138,9 +138,7 @@ if (window.__IS_TAURI__) {
             const shown = lines(update, t);
             if (dismissed !== update.state) { dismissed = null; delete banner.dataset.dismissed; }
             banner.classList.toggle('hidden', !shown || dismissed !== null);
-            banner.classList.toggle('salert--danger', !!shown?.critical);
             banner.querySelector('[data-desktop-update-line]').textContent = shown?.line || '';
-            banner.querySelector('[data-desktop-update-more]').textContent = shown?.more || '';
             const action = banner.querySelector('[data-desktop-update-action]');
             action.classList.toggle('hidden', !shown?.action);
             action.dataset.command = shown?.action === 'install' ? 'install_update' : 'retry_update';

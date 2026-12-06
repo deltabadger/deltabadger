@@ -24,15 +24,15 @@ pub enum Kind {
     Install,
 }
 
-/// What the banner and the Settings row show (§5.3). Never a version.
+/// What the banner and the Settings row show (§5.3). Only a ready update names its version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum State {
     Idle,
     Checking,
     CheckFailed,
-    Downloading { percent: Option<u8>, critical: bool },
-    Ready { critical: bool },
+    Downloading { percent: Option<u8> },
+    Ready { version: String },
     Failed { kind: Kind },
     DebNotice,
     /// This app can't replace itself here (r4.4, r5.3): the download page instead (U14).
@@ -71,7 +71,6 @@ pub enum UserQuit {
 #[derive(Clone)]
 pub struct Package {
     pub version: String,
-    pub critical: bool,
     pub bytes: Arc<Vec<u8>>,
 }
 
@@ -197,7 +196,7 @@ impl Agent {
         let state = match &inner.package {
             None if holds_failure(&inner.state) => return,
             None => State::Idle,
-            Some(package) if inner.state == State::Checking => State::Ready { critical: package.critical },
+            Some(package) if inner.state == State::Checking => State::Ready { version: package.version.clone() },
             Some(_) => return,
         };
         self.set(&mut inner, state);
@@ -222,11 +221,11 @@ impl Agent {
             return Next::Done;
         }
         // Only a newer release replaces the one in memory (a feed can go back to an older one).
-        match inner.package.as_ref().filter(|p| !newer(version, &p.version)).map(|p| p.critical) {
-            Some(critical) => {
+        match inner.package.as_ref().filter(|p| !newer(version, &p.version)).map(|p| p.version.clone()) {
+            Some(held) => {
                 inner.busy = false;
                 if inner.state == State::Checking {
-                    self.set(&mut inner, State::Ready { critical });
+                    self.set(&mut inner, State::Ready { version: held });
                 }
                 Next::Done
             }
@@ -243,20 +242,20 @@ impl Agent {
         }
     }
 
-    pub fn downloading(&self, critical: bool, percent: Option<u8>) {
+    pub fn downloading(&self, percent: Option<u8>) {
         let mut inner = self.lock();
         if self.open() {
-            self.set(&mut inner, State::Downloading { percent, critical });
+            self.set(&mut inner, State::Downloading { percent });
         }
     }
 
     pub fn downloaded(&self, package: Package) {
         let mut inner = self.lock();
         inner.busy = false;
-        let critical = package.critical;
+        let version = package.version.clone();
         inner.package = Some(package);
         if self.open() && !holds_failure(&inner.state) {
-            self.set(&mut inner, State::Ready { critical });
+            self.set(&mut inner, State::Ready { version });
         }
     }
 
@@ -581,8 +580,7 @@ pub async fn check<R: tauri::Runtime>(app: &tauri::AppHandle<R>, agent: &Agent, 
             return agent.snapshot();
         }
     };
-    let critical = critical(&update.raw_json);
-    log(&format!("desktop: update: {} is available{}", update.version, if critical { " (critical)" } else { "" }));
+    log(&format!("desktop: update: {} is available", update.version));
     let Next::Download { visible } = agent.found(&update.version, deb) else { return agent.snapshot() };
     if let Err(why) = can_install_here(&|k| std::env::var(k).ok()) {
         log(&format!("desktop: update: can't install in place here: {why}"));
@@ -590,7 +588,7 @@ pub async fn check<R: tauri::Runtime>(app: &tauri::AppHandle<R>, agent: &Agent, 
         return agent.snapshot();
     }
     if visible {
-        agent.downloading(critical, None);
+        agent.downloading(None);
     }
     // The check's 30 s is the whole request's; the download is bounded by its connect and read deadlines instead.
     update.timeout = None;
@@ -601,14 +599,14 @@ pub async fn check<R: tauri::Runtime>(app: &tauri::AppHandle<R>, agent: &Agent, 
             let percent = (got.saturating_mul(100) / total).min(100) as u8;
             if shown != Some(percent) {
                 shown = Some(percent);
-                agent.downloading(critical, Some(percent));
+                agent.downloading(Some(percent));
             }
         }
     };
     match update.download(progress, || {}).await {
         Ok(bytes) => {
             log("desktop: update: downloaded and verified");
-            agent.downloaded(Package { version: update.version.clone(), critical, bytes: Arc::new(bytes) });
+            agent.downloaded(Package { version: update.version.clone(), bytes: Arc::new(bytes) });
         }
         Err(error) => {
             let kind = kind_of(&error);
@@ -647,9 +645,6 @@ fn newer(candidate: &str, held: &str) -> bool {
         _ => false,
     }
 }
-
-/// `"critical": true` at the top of latest.json (§3); anything else is not critical.
-pub fn critical(raw: &serde_json::Value) -> bool { raw.get("critical") == Some(&serde_json::Value::Bool(true)) }
 
 #[cfg(test)]
 mod tests;

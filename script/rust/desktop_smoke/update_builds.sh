@@ -132,5 +132,5 @@ cp "$out/$package" "$feed/$name"; cp "$out/$package.sig" "$feed/$name.sig"
 for other in Deltabadger_windows-x86_64-setup.exe Deltabadger_linux-x86_64.AppImage Deltabadger_darwin-aarch64.app.tar.gz; do
   [ "$other" = "$name" ] || echo "not this platform's" > "$feed/$other.sig"
 done
-bash script/release/validate.sh feed "$feed" "v$next" false http://127.0.0.1:8765
+bash script/release/validate.sh feed "$feed" "v$next" http://127.0.0.1:8765
 ls -l "$out"

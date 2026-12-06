@@ -131,19 +131,16 @@ impl Ctx {
         if !self.desktop() {
             return String::new();
         }
-        const LINES: [&str; 18] = [
-            "about", "about_check_only", "downloading", "downloading_percent", "ready", "ready_more", "critical_ready",
-            "critical_downloading", "critical_downloading_percent", "failed_download", "failed_verify", "failed_space",
-            "failed_install", "deb", "manual", "restart", "try_again", "download_page",
+        const LINES: [&str; 14] = [
+            "about", "about_check_only", "downloading", "downloading_percent", "ready", "failed_download", "failed_verify",
+            "failed_space", "failed_install", "deb", "manual", "restart", "try_again", "download_page",
         ];
-        // U2/U3's second line names where Quit is (PLAN-B7 r6 Q6): the app menu on macOS, the tray icon's menu elsewhere.
-        let key = |k: &str| if k == "ready_more" && !cfg!(target_os = "macos") { "ready_more_tray".to_string() } else { k.to_string() };
-        let mut texts: String = LINES.iter().map(|k| format!(" data-text-{}=\"{}\"", k.replace('_', "-"), self.t(&format!("desktop_update.{}", key(k))))).collect();
+        let mut texts: String = LINES.iter().map(|k| format!(" data-text-{}=\"{}\"", k.replace('_', "-"), self.t(&format!("desktop_update.{k}")))).collect();
         for (name, key) in [("checking", "checking"), ("up-to-date", "up_to_date"), ("check-failed", "check_failed"), ("check-now", "check_now")] {
             texts.push_str(&format!(" data-text-{name}=\"{}\"", self.t(&format!("settings.app_update.{key}"))));
         }
         format!(
-            "<div id=\"desktop_update\" class=\"salert salert--download hidden\" role=\"status\" data-desktop-update-banner{texts}>\n  <p data-desktop-update-line></p>\n  <p data-desktop-update-more></p>\n  <div>\n    <button type=\"button\" class=\"rbutton rbutton--secondary hidden\" data-desktop-update-action></button>\n    <a class=\"hidden\" target=\"_blank\" rel=\"noopener\" href=\"{}\" data-desktop-update-link>{}</a>\n  </div>\n</div>\n",
+            "<div id=\"desktop_update\" class=\"salert salert--download hidden\" role=\"status\" data-desktop-update-banner{texts}>\n  <p data-desktop-update-line></p>\n  <div>\n    <button type=\"button\" class=\"rbutton rbutton--secondary hidden\" data-desktop-update-action></button>\n    <a class=\"hidden\" target=\"_blank\" rel=\"noopener\" href=\"{}\" data-desktop-update-link>{}</a>\n  </div>\n</div>\n",
             crate::jobs::app_update::RELEASES_URL,
             self.t("desktop_update.download_page")
         )
