@@ -27,6 +27,7 @@ struct Bucket { version: u8, legacy: String, bindings: Vec<Binding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] file_twins: Vec<FileTwin> }
 #[derive(Clone, Serialize, Deserialize)]
 struct FileTwin { event: Event, group: String }
+mod dust;
 fn refused(reason: &str) -> SyncError { SyncError(format!("Binance A12 unresolved: {reason}")) }
 /// Only named import identity refusals are validation failures. Ownership, SQL and
 /// unexpected errors remain errors even if they mention A12.
@@ -376,19 +377,38 @@ pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries:
             || loose.iter().any(|(kind,coin,t)|*kind==k.0 && coin.is_none_or(|c|c==a.coin) && t.is_none_or(inside)))
     };
     let mut bindings=vec![];
-    for_each_bucket(c,key,|b|bindings.extend(b.bindings.into_iter().filter(|a|reach(a))))?;
+    // #1110: a reached dust leg brings its pair's other leg (one bucket holds both): a dust statement is the whole pair.
+    for_each_bucket(c,key,|b| {
+        let pairs:HashSet<String>=b.bindings.iter().filter(|a|reach(a)).filter_map(|a|a.event.pair_key().map(|p|p.tuple().to_string())).collect();
+        bindings.extend(b.bindings.into_iter().filter(|a|reach(a) || a.event.pair_key().is_some_and(|p|pairs.contains(p.tuple()))));
+    })?;
     let mut units:BTreeMap<crate::sync::activities::Text,(usize,Vec<&Entry>)>=BTreeMap::new();
     for (n,e) in entries.iter().enumerate(){units.entry(e.group_id.clone().unwrap_or_else(||format!("row:{n}").into())).or_insert_with(||(n,vec![])).1.push(e);}
     let mut out=Outcome::default();let mut used=HashSet::new();let mut fallback=vec![];
     let (mut warn,mut stripped)=(vec![],vec![]);
     let mut units:Vec<_>=units.into_values().collect();units.sort_by_key(|(n,_)|*n);
+    // #1110: the file's dust conversions, judged whole against the stored ones (binance_writer/dust.rs).
+    let max_id:i64=c.query_row("SELECT coalesce(max(id),0) FROM account_transactions",[],|r|r.get(0))?;
+    let dust_units:Vec<usize>=(0..units.len()).filter(|&u|dust::is_dust(&units[u].1)).collect();
+    let verdicts=dust::judge(c,key,&bindings,&dust_units.iter().map(|&u|units[u].1.clone()).collect::<Vec<_>>())?;
+    let mut verdict_of:HashMap<usize,dust::Verdict>=dust_units.iter().map(|&u|units[u].0).zip(verdicts).collect();
+    let mut fresh=vec![];
     for (first,rows) in &units {
-        let dust=rows.iter().any(|e|e.group_id.as_deref().is_some_and(|g|g.starts_with("dust")) || e.raw.value["operation"]=="Small Assets Exchange BNB");
-        // D-BINANCE-DUST-WARNS: a dust leg without its pair is the file's statement: warned, or (accepted) written plain.
-        if dust && (rows.len()!=2 || rows.iter().filter(|e|e.entry_type==2).count()!=1 || rows.iter().filter(|e|e.entry_type==3).count()!=1) {
-            if !accept {warn.push((*first,DUST_UNIT));continue}
-            stripped.push((*first,false,DUST_UNIT));continue;
+        if let Some(verdict)=verdict_of.remove(first) {
+            match verdict {
+                dust::Verdict::Duplicate(ids)=>{used.extend(ids);out.duplicates+=rows.len();}
+                dust::Verdict::Skipped=>out.skipped+=rows.len(),
+                dust::Verdict::Warn(kind)=>{if accept {stripped.push((*first,true,kind))} else {warn.push((*first,kind))}}
+                dust::Verdict::New=>fresh.push(*first),
+            }
+            continue;
         }
+        // Rule P6's warning, unless (#1110 N1) the unit is rows the user already accepted: then it is those rows.
+        let mut p6=|used:&mut HashSet<i64>,out:&mut Outcome| -> Result<(),SyncError> {
+            if let Some(ids)=dust::accepted_twin(c,key,rows,used)? {used.extend(ids);out.duplicates+=rows.len();}
+            else if accept {stripped.push((*first,false,""))} else {warn.push((*first,""))}
+            Ok(())
+        };
         let window=|a:&Binding|->Option<(i64,i64)> {
             if a.kind==5 {let at=chrono::NaiveDateTime::parse_from_str(a.raw["completeTime"].as_str()?,"%Y-%m-%d %H:%M:%S").ok()?.and_utc().timestamp_millis();Some((at-1000,at+1000))}
             else if a.kind==4 {Some((a.at,a.at+600_000))}else{Some((a.at-1000,a.at+1000))}
@@ -401,45 +421,27 @@ pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries:
                 e.fee_currency.as_deref()==a.after["fee_currency"].as_str() &&
                 e.fee_amount.as_ref().map(BigDec::to_s_f)==a.after["fee_amount"].as_f64().map(|v|BigDec::from_f64(v).map(|d|d.to_s_f())).transpose().ok().flatten()
         };
-        let unbound=|e:&&Entry|e.tx_id.as_deref().is_some_and(|id|(id.starts_with("binance-a12-v1:") || id.starts_with("dust-a12-v1-")) && !bindings.iter().any(|a|a.tx_id==id));
+        let unbound=|e:&&Entry|e.tx_id.as_deref().is_some_and(|id|dust::reserved(id) && !bindings.iter().any(|a|a.tx_id==id));
         let edited=|e:&&Entry|e.tx_id.as_ref().and_then(|id|bindings.iter().find(|a| &a.tx_id==id)).is_some_and(|a|!exact(a,e));
         // Rule P6: no binding here, or an edited amount: warned, or (accepted) written plain.
-        if rows.iter().any(|e|unbound(e)||edited(e)) {
-            if !accept {warn.push((*first,""));continue}
-            stripped.push((*first,dust,""));continue;
-        }
+        if rows.iter().any(|e|unbound(e)||edited(e)) {p6(&mut used,&mut out)?;continue}
         let fits=|a:&Binding,e:&Entry|->bool {
             if let Some(id)=&e.tx_id {return id==&a.tx_id && exact(a,e)}
             let same_kind=a.kind==e.entry_type || ([6,7].contains(&a.kind) && [6,7].contains(&e.entry_type));
-            let amount=if dust && e.entry_type==2 {&a.net}else{&a.amount};
             same_kind && e.base_currency.as_deref()==Some(&a.coin) && e.transacted_at.is_some_and(|t|window(a).is_some_and(|(from,to)|t.timestamp_millis()>=from && t.timestamp_millis()<=to)) &&
-                BigDec::parse(amount).is_ok_and(|n|if dust && e.entry_type==2 {let unit=BigDec::parse("0.00000001").unwrap();e.base_amount>=&n-&unit && e.base_amount<=&n+&unit}
-                    else if a.kind==5 {a.raw["transactionFee"].as_str().and_then(|v|BigDec::parse(v).ok()).is_some_and(|fee|e.base_amount==&n+&fee)}else{e.base_amount==n})
+                BigDec::parse(&a.amount).is_ok_and(|n|if a.kind==5 {a.raw["transactionFee"].as_str().and_then(|v|BigDec::parse(v).ok()).is_some_and(|fee|e.base_amount==&n+&fee)}else{e.base_amount==n})
         };
-        let candidates:Vec<Vec<&Binding>>=if dust {
-            bindings.iter().filter(|a|fits(a,rows[0])).filter_map(|a| {
-                let matches:Vec<_>=rows.iter().map(|e|bindings.iter().filter(|b|b.event.pair_key()==a.event.pair_key() && fits(b,e)).collect::<Vec<_>>()).collect();
-                matches.iter().all(|m|m.len()==1).then(||matches.into_iter().map(|m|m[0]).collect())
-            }).collect()
-        }else{
-            // PLAN-710-importmem E3: one leg at a time; the first leg two bindings fit is the ambiguity, the rest unread.
-            let (mut one,mut several)=(Vec::with_capacity(rows.len()),false);
-            for e in rows.iter() {let mut fit=bindings.iter().filter(|a|fits(a,e));let first=fit.next();if fit.next().is_some() {several=true;break} one.push(first);}
-            if several {vec![vec![],vec![]]} else {one.into_iter().collect::<Option<Vec<_>>>().map_or_else(Vec::new,|pair|vec![pair])}
-        };
+        // PLAN-710-importmem E3: one leg at a time; the first leg two bindings fit is the ambiguity, the rest unread.
+        let (mut one,mut several)=(Vec::with_capacity(rows.len()),false);
+        for e in rows.iter() {let mut fit=bindings.iter().filter(|a|fits(a,e));let first=fit.next();if fit.next().is_some() {several=true;break} one.push(first);}
+        let candidates:Vec<Vec<&Binding>>=if several {vec![vec![],vec![]]} else {one.into_iter().collect::<Option<Vec<_>>>().map_or_else(Vec::new,|pair|vec![pair])};
         // Rule P6: more than one retained candidate: warned, or (accepted) written plain.
-        if candidates.len()>1 {
-            if !accept {warn.push((*first,""));continue}
-            stripped.push((*first,dust,""));continue;
-        }
+        if candidates.len()>1 {p6(&mut used,&mut out)?;continue}
         if let Some(pair)=candidates.first() {
             if pair.iter().any(|a|a.suppressed) {if pair.iter().any(|a|!a.suppressed){return Err(refused("partial suppressed pair"))}out.skipped+=rows.len();continue}
             // Rule P6: a retained event another unit of the file already matched cannot be this unit too: warned, or
             // (accepted) written plain.
-            if pair.iter().any(|a|used.contains(&a.row_id)) {
-                if !accept {warn.push((*first,""));continue}
-                stripped.push((*first,dust,""));continue;
-            }
+            if pair.iter().any(|a|used.contains(&a.row_id)) {p6(&mut used,&mut out)?;continue}
             used.extend(pair.iter().map(|a|a.row_id));
             for a in pair {let row=match image(c,a.row_id) {
                 Ok(row)=>row,
@@ -451,14 +453,10 @@ pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries:
                 if let Some(raw)=raw.as_object_mut(){raw.remove("file_twin_at");}
                 if !a.event.legacy(&raw,a.at).is_ok_and(|e|e.equivalent(&a.event)) {return Err(refused("CSV candidate identity changed"))}
             }
-            // #1110: every alias row is read before any group is counted, so a deleted leg is one refusal in either leg order.
-            for a in pair {
-                if dust && c.query_row(&format!("SELECT count(*) FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND group_id=?3",mine(key)),params![key.user_id,key.exchange_id,a.group],|r|r.get::<_,i64>(0))?!=2 {return Err(refused("CSV candidate is not one whole pair"))}
-            }
             out.duplicates+=rows.len();continue;
         }
-        // Partial evidence must not fall through to the per-leg matcher (equal BNB alone is
-        // common; an unmatched outgoing leg cannot exclude a suppression with missing evidence).
+        // Partial evidence must not fall through to the per-leg matcher (an unmatched leg cannot exclude a suppression
+        // with missing evidence).
         if bindings.iter().any(|a|a.suppressed && rows.iter().any(|e| {
             (a.kind==e.entry_type || ([6,7].contains(&a.kind) && [6,7].contains(&e.entry_type))) &&
             e.base_currency.as_deref().is_none_or(|coin|coin==a.coin) &&
@@ -466,101 +464,36 @@ pub fn store_csv(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, entries:
         })) {
             // A unit a suppressed event of the stored history could be, no binding proving it: the file's statement, warned
             // (rule P6), or (accepted) written plain.
-            if !accept {warn.push((*first,""));continue}
-            stripped.push((*first,dust,""));continue;
-        }
-        if dust {
-            // D-BINANCE-DUST-WARNS: a pair whose stored pair another of the file's pairs matched is the file's statement.
-            let imported = match csv_dust(c, key, rows, &mut used, Some(origin), now) {
-                Err(e) if csv_refusal(&e)==Some("CSV identities are not one-to-one") => { if !accept {warn.push((*first,DUST_UNIT));continue} stripped.push((*first,true,DUST_UNIT));continue }
-                other => other?,
-            };
-            if imported {out.imported+=2;mark(c,now)?;invalidate(c,key.user_id)?;}else{out.duplicates+=2;}
-            continue;
+            p6(&mut used,&mut out)?;continue;
         }
         fallback.extend(rows.iter().map(|e|(*e).clone()));
     }
     if !warn.is_empty() {return Err(SyncError(format!("{WARN}{}",warn.iter().map(|(n,kind)|format!("{unit}:{n}{kind}")).collect::<Vec<_>>().join(","))))}
+    let rows_of=|first:&usize|units.iter().find(|(n,_)|n==first).map(|(_,rows)|rows.clone()).unwrap_or_default();
+    for first in &fresh {dust::insert_new(c,key,&rows_of(first),origin,&mut used,now)?;out.imported+=2;mark(c,now)?;invalidate(c,key.user_id)?;}
+    // #1110: rows this run claimed or wrote are no evidence for a later pass.
+    let taken=|used:&HashSet<i64>| -> Result<HashSet<i64>,SyncError> {
+        let mut s=c.prepare("SELECT id FROM account_transactions WHERE id>?1")?;
+        let mut taken:HashSet<i64>=s.query_map([max_id],|r|r.get(0))?.collect::<Result<_,_>>()?;taken.extend(used.iter().copied());Ok(taken)
+    };
     // Keep the ledger's stored-row and repeat counters for the whole file.
     if !fallback.is_empty() {
-        let before=c.total_changes();let result=ledger::store_file(c,key,fallback,origin,now)?;
+        let before=c.total_changes();let result=ledger::store_file_besides(c,key,fallback,origin,&taken(&used)?,now)?;
         out.imported+=result.imported;out.duplicates+=result.duplicates;out.skipped+=result.skipped;
         if c.total_changes()!=before {mark(c,now)?;invalidate(c,key.user_id)?;}
     }
     // The accepted units, their retained ids stripped: plain file rows a later API read never pairs with (rule Q3).
-    let (mut plain,mut pairs)=(vec![],vec![]);
-    for (first,dust,kind) in &stripped {
-        // A lone dust leg (D-BINANCE-DUST-WARNS) keeps no dust group a later read would take for a broken pair.
-        let lone=!*dust && !kind.is_empty();
-        let rows:Vec<Entry>=units.iter().find(|(n,_)|n==first).map(|(_,rows)|rows.iter().map(|e|Entry{tx_id:None,group_id:if lone {None} else {e.group_id.clone()},..(*e).clone()}).collect()).unwrap_or_default();
-        if *dust {pairs.push(rows)} else {plain.extend(rows)}
-    }
-    for rows in &pairs {
-        let refs:Vec<&Entry>=rows.iter().collect();
-        if csv_dust_from(c,key,&refs,&mut used,Some(crate::tracker::import::BINANCE_ACCEPTED),true,now)? {out.imported+=2;mark(c,now)?;invalidate(c,key.user_id)?;}else{out.duplicates+=2;}
+    let mut plain=vec![];
+    for (first,dust,_) in &stripped {
+        let rows=rows_of(first);
+        if *dust {out.imported+=dust::insert_accepted(c,key,&rows,&mut used,now)?;mark(c,now)?;invalidate(c,key.user_id)?;}
+        else {plain.extend(rows.iter().map(|e|Entry{tx_id:None,..(*e).clone()}));}
     }
     if !plain.is_empty() {
-        // The retained events other units matched are taken: no evidence against an accepted row.
-        let before=c.total_changes();let result=ledger::store_file_besides(c,key,plain,crate::tracker::import::BINANCE_ACCEPTED,&used,now)?;
+        let before=c.total_changes();let result=ledger::store_file_besides(c,key,plain,crate::tracker::import::BINANCE_ACCEPTED,&taken(&used)?,now)?;
         out.imported+=result.imported;out.duplicates+=result.duplicates;out.skipped+=result.skipped;
         if c.total_changes()!=before {mark(c,now)?;invalidate(c,key.user_id)?;}
     }
     Ok((out,stripped.into_iter().map(|(n,_,kind)|format!("{unit}:{n}{kind}")).collect()))
 }
 
-
-/// File-only dust has no venue parent ID. Keep its tx_ids nil, so a later API read
-/// must resolve the possible CSV twin instead of speculatively creating another pair.
-fn csv_dust(c:&FencedTransaction<'_>, key:&Key, rows:&[&Entry], used:&mut HashSet<i64>, origin:Option<&str>, now:DateTime<Utc>) -> Result<bool,SyncError> {
-    csv_dust_from(c,key,rows,used,origin,false,now)
-}
-/// `csv_dust`; `accepted`: a pair the user imported past the warning (rule P6) is the user's statement: never matched
-/// against a stored pair, written as its own.
-#[allow(clippy::too_many_arguments)]
-fn csv_dust_from(c:&FencedTransaction<'_>, key:&Key, rows:&[&Entry], used:&mut HashSet<i64>, origin:Option<&str>, accepted:bool, now:DateTime<Utc>) -> Result<bool,SyncError> {
-    let out=rows.iter().find(|e|e.entry_type==3).ok_or_else(||refused("missing CSV outgoing leg"))?;
-    let inn=rows.iter().find(|e|e.entry_type==2).ok_or_else(||refused("missing CSV incoming leg"))?;
-    if inn.base_currency.as_deref()!=Some("BNB") || out.base_currency.as_deref()==Some("BNB") ||
-        out.transacted_at.is_none() || out.transacted_at!=inn.transacted_at || !out.base_amount.is_positive() || !inn.base_amount.is_positive() {
-        return Err(refused("ambiguous CSV dust pair"));
-    }
-    let at=out.transacted_at.unwrap();
-    let partial:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM account_transactions a WHERE a.user_id=?1 AND a.exchange_id=?2 AND {} AND a.group_id LIKE 'dust%' AND a.transacted_at BETWEEN ?3 AND ?4 AND (SELECT count(*) FROM account_transactions b WHERE b.user_id=a.user_id AND b.exchange_id=a.exchange_id AND {} AND b.group_id=a.group_id)!=2)",key.scope.rows("a"),key.scope.rows("b")),
-        params![key.user_id,key.exchange_id,super::sql_time(at-chrono::Duration::seconds(1)),super::sql_time(at+chrono::Duration::seconds(1))],|r|r.get(0))?;
-    if partial {return Err(refused("partial existing CSV dust pair"));}
-    let mut stmt=c.prepare(&format!("SELECT id,group_id FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND transacted_at BETWEEN ?3 AND ?4 AND entry_type=3 AND base_currency=?5 AND base_amount=?6",mine(key)))?;
-    let candidates=stmt.query_map(params![key.user_id,key.exchange_id,super::sql_time(at-chrono::Duration::seconds(1)),super::sql_time(at+chrono::Duration::seconds(1)),out.base_currency,ledger::amount_sql(&key.exchange_type,&out.base_amount)],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
-    if !candidates.is_empty() && !accepted {
-        if candidates.len()!=1 {return Err(refused("ambiguous CSV dust identity"));}
-        let (id,Some(group))=&candidates[0] else {return Err(refused("partial existing CSV dust pair"));};
-        let mut stmt=c.prepare(&format!("SELECT id FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND group_id=?3 ORDER BY id",mine(key)))?;
-        let ids=stmt.query_map(params![key.user_id,key.exchange_id,group],|r|r.get::<_,i64>(0))?.collect::<Result<Vec<_>,_>>()?;
-        if ids.len()!=2 || !ids.contains(id) {return Err(refused("partial existing CSV dust pair"));}
-        let stored=ids.iter().map(|id|image(c,*id)).collect::<Result<Vec<_>,_>>()?;
-        let same=|a:&Value,e:&Entry| {
-            let decimal=|k:&str| a[k].as_f64().and_then(|v|BigDec::from_f64(v).ok());
-            a["tx_id"]==serde_json::json!(e.tx_id) && a["entry_type"]==e.entry_type && a["base_currency"]==serde_json::json!(e.base_currency) &&
-                // Compare both sides through the same double/16-significant-digit readback as storage.
-                decimal("base_amount")==BigDec::from_f64(e.base_amount.to_f()).ok() &&
-                decimal("fee_amount")==e.fee_amount.as_ref().and_then(|v|BigDec::from_f64(v.to_f()).ok()) &&
-                a["fee_currency"]==serde_json::json!(e.fee_currency) && a["transacted_at"]==super::sql_time(at)
-        };
-        if rows.iter().all(|e|stored.iter().filter(|a|same(a,e)).count()==1) {
-            if ids.iter().any(|id|!used.insert(*id)) {return Err(refused("CSV identities are not one-to-one"));}
-            return Ok(false);
-        }
-        return Err(refused("CSV dust identity has no proven whole-pair match"));
-    }
-    if rows.iter().any(|e|e.tx_id.as_deref().is_some_and(|id|id.contains("a12"))) {return Err(refused("exported identity has no retained binding"));}
-    let tuple=serde_json::json!([key.user_id,key.exchange_id,out.group_id,out.base_currency,out.base_amount.to_s_f(),inn.base_amount.to_s_f(),at.timestamp_micros()]).to_string();
-    let group=format!("dustcsv_a12_v1_{}",hash(&tuple));
-    let occupied:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND group_id=?3)",mine(key)),params![key.user_id,key.exchange_id,group],|r|r.get(0))?;
-    if occupied {return Err(refused("CSV group is already occupied"));}
-    // #1110: a leg naming an id the account holds, or both legs one id, is the file's statement, not a UNIQUE error.
-    let ids:Vec<&str>=rows.iter().filter_map(|e|e.tx_id.as_deref()).collect();
-    if ids.len()==2 && ids[0]==ids[1] || ids.iter().try_fold(false,|held,id|Ok::<_,rusqlite::Error>(held || crate::venue_ids::known(c,&key.scope,id)?))? {
-        return Err(refused("CSV dust identity has no proven whole-pair match"));
-    }
-    for e in rows {let mut e=(*e).clone();e.group_id=Some(group.as_str().into());used.insert(insert_from(c,key,&e,origin,now)?);}
-    Ok(true)
-}

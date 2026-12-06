@@ -383,6 +383,9 @@ fn two_same_amount_deposits_in_one_api_deposits_window_warn_and_write_on_the_ans
     assert!(matches!(done,Answer::Written{imported:1,duplicates:1,..}),"{done:?}");assert_eq!(count(c),rows+1);
     let accepted:i64=c.query_row("SELECT count(*) FROM import_row_origins WHERE import_kind='binance_accepted'",[],|r|r.get(0)).unwrap();
     assert_eq!(accepted,1);
+    // #1110 N1: the same file again is already in the history (the accepted deposit is the second's twin).
+    let again=import(c,&key,"binance",file).unwrap();
+    assert!(matches!(again,Answer::Written{imported:0,duplicates:2,..}),"{again:?}");assert_eq!(count(c),rows+1);
 }
 
 // Prices and tax settings are fixed by the unchanged accounting recording. The
@@ -659,9 +662,9 @@ async fn production_import_route_explains_identity_refusals_after_rollback() {
         let (content_type,body)=web::multipart(&[("format",format)],&[("file","history_UTC.csv",file.as_bytes())]);
         let answer=browser.send_bytes(&app,"POST","/tracker/import",Some(body),Csrf::Header,&[("content-type",&content_type)]).await;
         assert!(answer.body.contains("id=\"modal\""));
-        // D-BINANCE-DUST-WARNS: a dust leg without its pair, or a file pair another of the file's pairs already matched, is the
-        // file's statement: warned (nothing written), never refused.
-        if ["partial CSV dust pair","CSV identities are not one-to-one"].contains(&reason) {
+        // D-BINANCE-DUST-WARNS: a dust leg without its pair, a file pair another of the file's pairs already matched, or (#1110)
+        // a pair whose stored pair differs, is the file's statement: warned (nothing written), never refused.
+        if ["partial CSV dust pair","CSV identities are not one-to-one","CSV dust identity has no proven whole-pair match"].contains(&reason) {
             assert_eq!(answer.status,200,"{reason}: {}",answer.body);
             assert!(answer.body.contains("small-balance conversions"),"{reason}: {}",answer.body);
             assert_eq!(state(c),before,"{reason}: nothing written before the answer");
@@ -1396,20 +1399,167 @@ fn a_deleted_retained_dust_leg_gives_one_refusal_in_either_leg_order() {
 }
 
 /// #1110 item 3: a dust pair whose leg names an id the account holds, or whose two legs share one id, is the file's
-/// refusal (rolled back), never a database error.
+/// statement: warned (nothing written, never a database error); on the answer its rows are written, ids stripped, and the
+/// same file again is already in the history.
 #[test]
-fn a_dust_pair_naming_a_held_or_shared_id_is_the_files_refusal_not_a_database_error() {
-    use deltabadger::tracker::import::run::Answer;
+fn a_dust_pair_naming_a_held_or_shared_id_warns_and_its_answer_is_history() {
+    use deltabadger::tracker::import::run::{self, Answer, Warning};
     let head=deltabadger::web::tracker::CSV_HEADERS.join(",");
     let file=|out:&str,oid:&str,iid:&str| format!("{head}\n2026-08-17T10:00:00Z,swap_out,LTC,{out},,,,,binance,{oid},dust_x,\n2026-08-17T10:00:00Z,swap_in,BNB,0.09,,,,,binance,{iid},dust_x,\n");
-    let refused=|a:&Result<Answer,sync::SyncError>|matches!(a,Ok(Answer::Refused(r)) if r=="CSV dust identity has no proven whole-pair match");
-    let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
-    let before=state(c);let answer=import(c,&key,"deltabadger",&file("1","ref-1","ref-1"));
-    assert!(refused(&answer),"one id on both legs: {answer:?}");assert_eq!(state(c),before);
-    let answer=import(c,&key,"deltabadger",&file("1","o1","i1"));
-    assert!(matches!(answer,Ok(Answer::Written{imported:2,..})),"{answer:?}");
-    let before=state(c);let answer=import(c,&key,"deltabadger",&file("2","o1","i1"));
-    assert!(refused(&answer),"a held id, its amount changed: {answer:?}");assert_eq!(state(c),before);
-    let answer=import(c,&key,"deltabadger",&file("3","o2","i1"));
-    assert!(refused(&answer),"a held incoming id beside a fresh outgoing one: {answer:?}");assert_eq!(state(c),before);
+    // One install per case: an answer is used once, and two files of one shape share one question.
+    for (case,text) in [("one id on both legs",file("1","ref-1","ref-1")),("an id the account holds",file("3","o1","i1")),("one held id, one new",file("4","o2","i1"))] {
+        let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+        deltabadger::identity::key(c,&common::seed::cipher(),now()).unwrap();
+        // The account exists first (an answer binds the account its question routed to).
+        assert!(matches!(import(c,&key,"deltabadger",&file("2","o1","i1")).unwrap(),Answer::Written{imported:2,..}));
+        let before=(state(c),count(c));
+        let asked=import(c,&key,"deltabadger",&text).unwrap();
+        let Answer::Warned(warnings,choices)=asked else {panic!("{case}: {asked:?}")};
+        assert!(warnings.contains(&Warning::Dust),"{case}: {warnings:?}");assert_eq!(state(c),before.0,"{case}: nothing written before the answer");
+        let done=run::import(c,&common::seed::cipher(),key.user_id,"deltabadger",text.as_bytes(),Some("+00:00"),Some(&choices.last().unwrap().value),now()).unwrap();
+        assert!(matches!(done,Answer::Written{imported:2,..}),"{case}: {done:?}");assert_eq!(count(c),before.1+2);
+        let again=import(c,&key,"deltabadger",&text).unwrap();
+        assert!(matches!(again,Answer::Written{imported:0,..}),"{case}: the answered file is history: {again:?}");
+        let stripped:i64=c.query_row("SELECT count(*) FROM account_transactions a JOIN import_row_origins o ON o.transaction_id=a.id WHERE o.import_kind='binance_accepted' AND a.tx_id IS NULL AND a.group_id GLOB 'dustacc_a12_v1_*'",[],|r|r.get(0)).unwrap();
+        assert_eq!(stripped,2,"{case}");
+    }
+}
+
+/// A Deltabadger CSV of dust rows `(type, coin, amount, fee, id, group)` at 10:00:00.
+fn dust_csv(rows:&[(&str,&str,&str,&str,&str,&str)])->String {
+    let mut text=deltabadger::web::tracker::CSV_HEADERS.join(",")+"\n";
+    for (kind,coin,amount,fee,id,group) in rows {
+        let fee=if fee.is_empty() {",".to_string()} else {format!("BNB,{fee}")};
+        text+=&format!("2026-08-17T10:00:00Z,{kind},{coin},{amount},,,{fee},binance,{id},{group},\n");
+    }
+    text
+}
+/// The file is warned about (dust copy, nothing written); "import anyway" writes `expect` rows.
+fn warned_then_accepted(c:&Connection,key:&sync::Key,format:&str,text:&str,expect:usize) {
+    use deltabadger::tracker::import::run::{self, Answer, Warning};
+    let (before,rows)=(state(c),count(c));
+    // Each upload its own subject, as a parked upload has (an answer is used once).
+    let subject=format!("upload-{text}");
+    let run=|chosen:&str|run::write(c,&common::seed::cipher(),key.user_id,format,run::read(format,text.as_bytes(),Some("+00:00")).unwrap(),&subject,Some(chosen),now()).unwrap();
+    let asked=run(&key.id.to_string());
+    let Answer::Warned(warnings,choices)=asked else {panic!("{asked:?}")};
+    assert!(warnings.contains(&Warning::Dust),"{warnings:?}");assert_eq!(state(c),before,"nothing written before the answer");
+    let done=run(&choices.last().unwrap().value);
+    assert!(matches!(done,Answer::Written{imported,..} if imported==expect),"{done:?}");assert_eq!(count(c),rows+expect as i64);
+}
+fn nothing_new(c:&Connection,key:&sync::Key,format:&str,text:&str) {
+    let rows=count(c);
+    let again=import(c,key,format,text).unwrap();
+    assert!(matches!(again,deltabadger::tracker::import::run::Answer::Written{imported:0,..}),"{again:?}");assert_eq!(count(c),rows);
+}
+fn new_install()->(tempfile::TempDir,deltabadger::store::Opened,sync::Key,lease::EngineLock) {
+    let (dir,o,s)=common::install();let key=key(&o.primary,&s);let lock=claim(&o.primary,dir.path());
+    deltabadger::identity::key(&o.primary,&common::seed::cipher(),now()).unwrap();(dir,o,key,lock)
+}
+
+/// #1110 D1/D2: a pair differing from the stored pair (incoming amount, or only its fee) is the file's statement: warned,
+/// written on the answer as one accepted conversion; every version of the file then is already in the history.
+#[test]
+fn a_changed_dust_pair_warns_and_every_version_is_history_after_the_answer() {
+    let original=dust_csv(&[("swap_out","LTC","1","","","dust_x"),("swap_in","BNB","0.09","","","dust_x")]);
+    for changed in [original.replace("0.09","0.08"),dust_csv(&[("swap_out","LTC","1","","","dust_x"),("swap_in","BNB","0.09","0.001","","dust_x")])] {
+        let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+        assert!(matches!(import(c,&key,"deltabadger",&original).unwrap(),deltabadger::tracker::import::run::Answer::Written{imported:2,..}));
+        warned_then_accepted(c,&key,"deltabadger",&changed,2);
+        let groups:i64=c.query_row("SELECT count(DISTINCT group_id) FROM account_transactions WHERE group_id GLOB 'dustacc_a12_v1_*'",[],|r|r.get(0)).unwrap();
+        assert_eq!(groups,1,"one accepted conversion");
+        nothing_new(c,&key,"deltabadger",&changed);nothing_new(c,&key,"deltabadger",&original);
+    }
+}
+
+/// #1110: a unit not one whole pair (four legs, one group) on an empty history: warned; the answer writes it as one
+/// accepted group, which the same file then is.
+#[test]
+fn a_four_leg_dust_group_is_one_accepted_conversion() {
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    let text=dust_csv(&[("swap_out","LTC","1","","","dust_w"),("swap_out","ETH","2","","","dust_w"),("swap_in","BNB","0.09","","","dust_w"),("swap_in","BNB","0.01","","","dust_w")]);
+    warned_then_accepted(c,&key,"deltabadger",&text,4);
+    let groups:Vec<String>=c.prepare("SELECT DISTINCT group_id FROM account_transactions WHERE group_id IS NOT NULL").unwrap().query_map([],|r|r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert!(matches!(&groups[..],[g] if g.starts_with("dustacc_a12_v1_")),"{groups:?}");
+    nothing_new(c,&key,"deltabadger",&text);
+}
+
+/// #1110: a whole pair naming ids nothing holds is new; its file again is history.
+#[test]
+fn a_new_named_dust_pair_is_imported_once() {
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    let text=dust_csv(&[("swap_out","LTC","1","","manual-a12-out","dust_m"),("swap_in","BNB","0.09","","manual-a12-in","dust_m")]);
+    assert!(matches!(import(c,&key,"deltabadger",&text).unwrap(),deltabadger::tracker::import::run::Answer::Written{imported:2,..}));
+    nothing_new(c,&key,"deltabadger",&text);
+}
+
+/// #1110 (one assignment, whatever the file's order): accepted pairs BTC→0.01 and ETH→0.02 at one second; a file of the
+/// originals in either order is history; a pair matching neither warns.
+#[test]
+fn accepted_pairs_at_one_second_are_assigned_whole() {
+    let btc=[("swap_out","BTC","1","","","dust_b"),("swap_in","BNB","0.01","","","dust_b")];
+    let eth=[("swap_out","ETH","1","","","dust_e"),("swap_in","BNB","0.02","","","dust_e")];
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    // Two accepted pairs (an edited-to-zero leg makes each the file's statement).
+    for pair in [&btc,&eth] {
+        let zero=dust_csv(&[pair[0],(pair[1].0,pair[1].1,"0",pair[1].3,pair[1].4,pair[1].5)]);
+        warned_then_accepted(c,&key,"deltabadger",&zero,2);
+        let corrected=dust_csv(pair);
+        warned_then_accepted(c,&key,"deltabadger",&corrected,2);
+    }
+    let both=[btc[0],btc[1],eth[0],eth[1]];let reversed=[eth[0],eth[1],btc[0],btc[1]];
+    nothing_new(c,&key,"deltabadger",&dust_csv(&both));nothing_new(c,&key,"deltabadger",&dust_csv(&reversed));
+    let crossed=dust_csv(&[btc[0],("swap_in","BNB","0.02","","","dust_b")]);
+    assert!(matches!(import(c,&key,"deltabadger",&crossed).unwrap(),deltabadger::tracker::import::run::Answer::Warned(..)));
+}
+
+/// #1110 (perfect assignment): two stored id-less pairs whose outgoing amounts one double cannot tell apart are each their
+/// own export's duplicate, in one file.
+#[test]
+fn near_equal_stored_pairs_are_each_their_own_duplicate() {
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    let a=[("swap_out","LTC","123456789.12345678","","","dust_a"),("swap_in","BNB","0.09","","","dust_a")];
+    let b=[("swap_out","LTC","123456789.12345679","","","dust_b"),("swap_in","BNB","0.09","","","dust_b")];
+    for pair in [&a,&b] {
+        let rows=count(c);let done=import(c,&key,"deltabadger",&dust_csv(pair)).unwrap();
+        if !matches!(done,deltabadger::tracker::import::run::Answer::Written{imported:2,..}) {warned_then_accepted(c,&key,"deltabadger",&dust_csv(pair),2);}
+        assert_eq!(count(c),rows+2);
+    }
+    nothing_new(c,&key,"deltabadger",&dust_csv(&[a[0],a[1],b[0],b[1]]));
+}
+
+/// #1110 D1 (stored-state faults refuse): a stored dust group missing a leg, which the file touches, refuses the file;
+/// a retained pair a leg of which was deleted refuses it too (the file never doubles it).
+#[test]
+fn a_broken_stored_dust_pair_refuses_the_file() {
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    let text=dust_csv(&[("swap_out","LTC","1","","","dust_x"),("swap_in","BNB","0.09","","","dust_x")]);
+    assert!(matches!(import(c,&key,"deltabadger",&text).unwrap(),deltabadger::tracker::import::run::Answer::Written{imported:2,..}));
+    c.execute("DELETE FROM account_transactions WHERE entry_type=2",[]).unwrap();
+    let before=state(c);
+    let refused=import(c,&key,"deltabadger",&text.replace("0.09","0.08"));
+    assert!(matches!(&refused,Ok(deltabadger::tracker::import::run::Answer::Refused(r)) if r.contains("partial existing CSV dust pair")) || matches!(&refused,Err(e) if format!("{e:?}").contains("partial existing CSV dust pair")),"{refused:?}");
+    assert_eq!(state(c),before);
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    write(c,&key,&pair("p1","BTC")).unwrap();
+    c.execute("DELETE FROM account_transactions WHERE entry_type=2",[]).unwrap();
+    let before=state(c);
+    let refused=import(c,&key,"binance",&dust_file(&["BTC"]));
+    assert!(matches!(&refused,Ok(deltabadger::tracker::import::run::Answer::Refused(r)) if r.contains("deleted row")) || matches!(&refused,Err(e) if format!("{e:?}").contains("deleted row")),"{refused:?}");
+    assert_eq!(state(c),before);
+}
+
+/// #1110: an id-less Deltabadger pair equal to a retained API pair (gross 0.1, fee 0.01) is its duplicate; a different fee,
+/// or a fee on the outgoing leg, is the file's statement (warned, accepted on the answer, then history).
+#[test]
+fn an_idless_pair_against_an_api_pair_is_a_duplicate_or_the_files_statement() {
+    let (_dir,o,key,_lock)=new_install();let c=&o.primary;
+    write(c,&key,&pair("p1","BTC")).unwrap();
+    let same=dust_csv(&[("swap_out","BTC","1","","","dust_f"),("swap_in","BNB","0.1","0.01","","dust_f")]);
+    nothing_new(c,&key,"deltabadger",&same);
+    for changed in [dust_csv(&[("swap_out","BTC","1","","","dust_f"),("swap_in","BNB","0.1","0.02","","dust_f")]),
+                    dust_csv(&[("swap_out","BTC","1","0.01","","dust_f"),("swap_in","BNB","0.1","","","dust_f")])] {
+        warned_then_accepted(c,&key,"deltabadger",&changed,2);nothing_new(c,&key,"deltabadger",&changed);
+    }
+    nothing_new(c,&key,"deltabadger",&same);
 }
