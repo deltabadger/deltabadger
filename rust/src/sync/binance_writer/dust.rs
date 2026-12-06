@@ -73,6 +73,14 @@ struct Statement {
     bindings: Vec<usize>,
     /// A stored dust group that is not one whole conversion (a leg deleted): touching it refuses.
     broken: bool,
+    /// A file pair the API adopted (a retained file twin's group): the API's evidence, as a retained pair is.
+    twin: bool,
+    /// The adopting API conversion's time (ms), when the twin kept it.
+    api_ms: Option<i64>,
+}
+impl Statement {
+    /// #1110 API seniority: the API's own conversion (a retained pair, or the file pair it adopted).
+    fn api(&self) -> bool { !self.bindings.is_empty() || self.twin }
 }
 
 fn fee_of(e: &Entry) -> Option<(Option<String>, BigDec)> {
@@ -188,7 +196,7 @@ fn validate(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], pair: &[
 }
 
 /// The statements near the file's dust: retained pairs among `bindings`, stored dust groups and groupless dust rows.
-fn statements(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], seconds: &HashSet<i64>) -> Result<Vec<Statement>, SyncError> {
+fn statements(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], twins: &HashMap<String, Option<i64>>, seconds: &HashSet<i64>) -> Result<Vec<Statement>, SyncError> {
     let mut out = vec![];
     let mut pairs: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, a) in bindings.iter().enumerate() { if let Some(p) = a.event.pair_key() { pairs.entry(p.tuple().to_string()).or_default().push(i); } }
@@ -206,7 +214,7 @@ fn statements(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], second
         }).collect::<Result<Vec<_>, SyncError>>()?;
         bound.extend(pair.iter().map(|&i| bindings[i].row_id));
         let suppressed = pair.iter().filter(|&&i| bindings[i].suppressed).count();
-        out.push(Statement { legs, rows: pair.iter().map(|&i| bindings[i].row_id).collect(), accepted: false, suppressed: suppressed > 0, partial: suppressed > 0 && suppressed < pair.len(), bindings: pair, broken: false });
+        out.push(Statement { legs, rows: pair.iter().map(|&i| bindings[i].row_id).collect(), accepted: false, suppressed: suppressed > 0, partial: suppressed > 0 && suppressed < pair.len(), bindings: pair, broken: false, twin: false, api_ms: None });
     }
     let accepted = if crate::tracker::import::origins_ready(c)? {
         format!("EXISTS(SELECT 1 FROM import_row_origins o WHERE o.transaction_id=a.id AND o.import_kind='{}')", crate::tracker::import::BINANCE_ACCEPTED)
@@ -255,14 +263,14 @@ fn statements(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], second
         Ok(Leg { kind: r.2, coin: r.3.clone(), amount: Amount::Stored(r.4), fee, quote: (r.5.clone(), r.6.map(Amount::Stored)), group: None, ms: at.timestamp_millis(),
                  api: r.1.is_some() && !r.12, id: r.1.clone(), net, second: at.timestamp() })
     };
-    for rows in groups.into_values() {
+    for (group, rows) in groups {
         let legs = rows.iter().map(leg).collect::<Result<Vec<_>, _>>()?;
         // An accepted group is the file's statement as the user gave it, whole whatever its shape.
         let accepted = rows.iter().all(|r| r.11);
         let broken = !accepted && (legs.len() < 2 || !legs.iter().any(|l| l.kind == 2 && l.coin == "BNB") || !legs.iter().any(|l| l.kind == 3 && l.coin != "BNB"));
-        out.push(Statement { accepted, rows: rows.iter().map(|r| r.0).collect(), legs, suppressed: false, partial: false, bindings: vec![], broken });
+        out.push(Statement { accepted, rows: rows.iter().map(|r| r.0).collect(), legs, suppressed: false, partial: false, bindings: vec![], broken, twin: !broken && twins.contains_key(&group), api_ms: twins.get(&group).copied().flatten() });
     }
-    for r in &lone { out.push(Statement { legs: vec![leg(r)?], rows: vec![r.0], accepted: r.11, suppressed: false, partial: false, bindings: vec![], broken: false }); }
+    for r in &lone { out.push(Statement { legs: vec![leg(r)?], rows: vec![r.0], accepted: r.11, suppressed: false, partial: false, bindings: vec![], broken: false, twin: false, api_ms: None }); }
     // Deterministic: by time, then row.
     out.sort_by_key(|s| (s.legs.iter().map(|l| l.ms).min().unwrap_or_default(), s.rows.iter().min().copied().unwrap_or_default()));
     Ok(out)
@@ -277,9 +285,9 @@ fn content(rows: &[&Entry]) -> String {
 }
 
 /// The verdict of each dust unit (`units`: each unit's rows), in `units`' order; a stored-state refusal fails the file.
-pub(super) fn judge(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], units: &[Vec<&Entry>]) -> Result<Vec<Verdict>, SyncError> {
+pub(super) fn judge(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], twins: &HashMap<String, Option<i64>>, units: &[Vec<&Entry>]) -> Result<Vec<Verdict>, SyncError> {
     let seconds: HashSet<i64> = units.iter().flatten().filter_map(|e| e.transacted_at).map(|t| t.timestamp()).collect();
-    let stored = statements(c, key, bindings, &seconds)?;
+    let stored = statements(c, key, bindings, twins, &seconds)?;
     let mut order: Vec<usize> = (0..units.len()).collect();
     let keys: Vec<String> = units.iter().map(|u| content(u)).collect();
     order.sort_by(|a, b| keys[*a].cmp(&keys[*b]).then(a.cmp(b)));
@@ -294,6 +302,8 @@ pub(super) fn judge(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], 
     };
     let names = |rows: &[&Entry], s: &Statement| rows.iter().any(|e| e.tx_id.as_deref().is_some_and(|id| s.legs.iter().any(|l| l.id.as_deref() == Some(id))));
     let mut verdicts: Vec<Option<Verdict>> = vec![None; units.len()];
+    // #1110 API seniority: an API conversion a unit is (whole), or names, is that unit's; no other unit uses it.
+    let mut held: HashSet<usize> = statement_of.iter().flatten().copied().collect();
     for (u, rows) in units.iter().enumerate() {
         // A retained pair the unit names is checked whatever the unit comes to (an accepted twin hides no deleted leg).
         for j in (0..stored.len()).filter(|&j| !stored[j].bindings.is_empty() && names(rows, &stored[j])) { check(j)?; }
@@ -303,6 +313,58 @@ pub(super) fn judge(c: &FencedTransaction<'_>, key: &Key, bindings: &[Binding], 
             verdicts[u] = Some(if s.suppressed { Verdict::Skipped } else { Verdict::Duplicate(s.rows.clone()) });
             continue;
         }
+        // A unit naming the API's leg it is not (an edited or row-limited export of synced history): the API's version.
+        if let Some(j) = (0..stored.len()).find(|&j| stored[j].api() && !stored[j].suppressed && names(rows, &stored[j])) {
+            held.insert(j);
+            verdicts[u] = Some(Verdict::Skipped);
+        }
+    }
+    // Then one to one, the API conversions left to the units' outgoing coins (same coin within the API's window; equal
+    // amounts first): a unit holding one is the API's conversion as the file states it (owner, 2026-12-06: same coin and
+    // time is the same trade), skipped whole.
+    // In the units' content order (and each unit's legs by content): the file's row order decides nothing.
+    let legs_of = |u: usize| { let mut l: Vec<&Entry> = units[u].clone(); l.sort_by_cached_key(|e| content(&[*e])); l };
+    let outgoing: Vec<(usize, &Entry)> = order.iter().copied().filter(|&u| verdicts[u].is_none())
+        .flat_map(|u| legs_of(u).into_iter().filter(|e| e.entry_type == 3 && e.base_currency.as_deref() != Some("BNB")).map(move |e| (u, e))).collect();
+    let details: Vec<(usize, &Leg)> = (0..stored.len()).filter(|j| stored[*j].api() && !stored[*j].suppressed && !held.contains(j))
+        .flat_map(|j| stored[j].legs.iter().filter(|l| l.kind == 3 && l.coin != "BNB").map(move |l| (j, l))).collect();
+    // An adopted file pair's legs are the file's; its API time (or, a twin kept before, the second either side) counts.
+    let near = |e: &Entry, j: usize, l: &Leg| e.base_currency.as_deref() == Some(l.coin.as_str())
+        && ms(e).is_some_and(|t| (l.api && (t - l.ms).abs() <= 1000) || t.div_euclid(1000) == l.second
+            || stored[j].twin && match stored[j].api_ms { Some(at) => (t - at).abs() <= 1000, None => (t.div_euclid(1000) - l.second).abs() <= 1 });
+    let mut owner: Vec<Option<usize>> = vec![None; details.len()];
+    for strict in [true, false] {
+        let free: Vec<usize> = (0..outgoing.len()).filter(|i| !owner.contains(&Some(*i))).collect();
+        let open: Vec<usize> = (0..details.len()).filter(|d| owner[*d].is_none()).collect();
+        let got = matching(free.len(), open.len(), |i, d| { let (e, (j, l)) = (outgoing[free[i]].1, details[open[d]]); near(e, j, l) && (!strict || l.amount.is(&e.base_amount)) });
+        for (i, d) in got.into_iter().enumerate() { if let Some(d) = d { owner[open[d]] = Some(free[i]); } }
+    }
+    for (d, i) in owner.iter().enumerate() {
+        let Some(i) = i else { continue };
+        let j = details[d].0;
+        held.insert(j);
+        check(j)?;
+        verdicts[outgoing[*i].0] = Some(Verdict::Skipped);
+    }
+    // A unit with no outgoing coin (a lone BNB credit) at an API conversion's time no other unit took is that
+    // conversion's credit as the file states it.
+    let credits: Vec<(usize, &Entry)> = order.iter().copied().filter(|&u| verdicts[u].is_none() && !units[u].iter().any(|e| e.entry_type == 3))
+        .flat_map(|u| legs_of(u).into_iter().filter(|e| [2, 11].contains(&e.entry_type) && e.base_currency.as_deref() == Some("BNB")).map(move |e| (u, e))).collect();
+    let receipts: Vec<(usize, &Leg)> = (0..stored.len()).filter(|j| stored[*j].api() && !stored[*j].suppressed && !held.contains(j))
+        .flat_map(|j| stored[j].legs.iter().filter(|l| l.kind == 2 && l.coin == "BNB").map(move |l| (j, l))).collect();
+    for (i, d) in matching(credits.len(), receipts.len(), |i, d| near(credits[i].1, receipts[d].0, receipts[d].1)).into_iter().enumerate() {
+        let Some(d) = d else { continue };
+        check(receipts[d].0)?;
+        verdicts[credits[i].0] = Some(Verdict::Skipped);
+    }
+    // A unit the API's conversion settled still answers for the stored state it touches (a broken pair refuses).
+    for u in (0..units.len()).filter(|&u| statement_of[u].is_none() && verdicts[u].is_some()) {
+        let touched: Vec<usize> = (0..stored.len()).filter(|&j| touches(&units[u], &stored[j])).collect();
+        for &j in &touched { check(j)?; }
+        if touched.iter().any(|&j| stored[j].broken) { return Err(refused("partial existing CSV dust pair")) }
+    }
+    for (u, rows) in units.iter().enumerate() {
+        if verdicts[u].is_some() { continue; }
         let touched: Vec<usize> = (0..stored.len()).filter(|&j| touches(rows, &stored[j])).collect();
         for &j in &touched { check(j)?; }
         if touched.iter().any(|&j| stored[j].broken) { return Err(refused("partial existing CSV dust pair")) }

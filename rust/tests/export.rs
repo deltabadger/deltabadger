@@ -605,6 +605,7 @@ const RELAYED: &[(&str, &str, &str)] = &[
     ("src/lease.rs", "key", "upsert: engine_lease and the rust_*_at markers, named by its callers"),
     ("src/engine/rules.rs", "key", "write_journal: rust_rule_import / rust_rule_job_cleanup, named by its callers"),
     ("src/engine/reconcile.rs", "&key", "rust_kucoin_origin:<tx>, built on the line before"),
+    ("src/sync/kucoin_hf.rs", "&marker", "rust_kucoin.api_seniority:<account>, built above"),
     ("src/web/tracker/first_sync.rs", "crate::tracker::cache::key(8)", "rust_tracker_ledger.<owner>"),
     ("src/web/tracker/first_sync.rs", "crate::tracker::cache::key(7)", "rust_tracker_ledger.<owner>"),
 ];

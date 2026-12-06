@@ -405,6 +405,7 @@ pub const APP_CONFIGS: &[(Key, &str)] = &[
     (Key::Prefix("rust_key_credential_changed:"), "when a key's credential was last replaced (#710 duplicate evidence)"),
     (Key::Prefix("rust_standing_wake:"), "when a candidate duplicate's partner was last woken to read its balances"),
     (Key::Prefix("rust_binance_a12_v1:"), "the Binance history repair's journal and marker"),
+    (Key::Prefix("rust_kucoin.api_seniority:"), "the KuCoin one-time API-seniority repair's marker (the ledger it repaired ships)"),
     (Key::Prefix("rust_binance_repair_gaps."), "Binance history gaps"),
     (Key::Exact("rust_rules_fired_at"), "when rules last ran"),
     (Key::Exact("rust_rule_import"), "the 2.x rule logs the takeover imported"),
