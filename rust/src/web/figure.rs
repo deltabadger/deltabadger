@@ -332,7 +332,8 @@ pub fn account(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, l
         Err(FiguresError::NotComputed(reason)) if reason == FX_UNAVAILABLE => totals::Denomination { currency: "USD".into(), rate: crate::figures::dec::Dec::one() },
         other => other?,
     };
-    budget::within(|| denominate_value(&out, &d))
+    // The formatting's own steps (comparisons, counted but not refused where they happen) are held to the budget too.
+    budget::within(|| { let shown = denominate_value(&out, &d)?; budget::check()?; Ok(shown) })
 }
 /// Where each bot's metrics take a form token: (bot id, byte offsets into its `metrics`).
 pub(crate) type Slots = Vec<(String, Vec<usize>)>;
