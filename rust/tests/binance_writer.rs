@@ -1375,3 +1375,41 @@ fn a_retained_time_at_the_end_of_the_range_is_still_never_judged_against_another
     let mut row=input(Source::Withdrawal,"w1","","BTC").entry;row.tx_id=None;row.raw=Raw::from_value(json!({"operation":"Withdraw"}));
     assert_eq!(file(c,&key,&[row]).unwrap().imported,1);
 }
+
+/// #1110 item 2: a retained dust pair one of whose rows was deleted is one stored-history refusal, whichever leg the file
+/// lists first.
+#[test]
+fn a_deleted_retained_dust_leg_gives_one_refusal_in_either_leg_order() {
+    use deltabadger::tracker::import::run::Answer;
+    for gone in [2,3] { for flip in [false,true] {
+        let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+        write(c,&key,&pair("p1","BTC")).unwrap();
+        c.execute("DELETE FROM account_transactions WHERE entry_type=?1",[gone]).unwrap();
+        // A Deltabadger CSV keeps the file's leg order (the Binance reader always puts the outgoing leg first).
+        let (out,inn)=("2026-08-17T10:00:00Z,swap_out,BTC,1,,,,,binance,,dust_x,","2026-08-17T10:00:00Z,swap_in,BNB,0.09,,,,,binance,,dust_x,");
+        let file=format!("{}\n{}\n{}\n",deltabadger::web::tracker::CSV_HEADERS.join(","),if flip {inn} else {out},if flip {out} else {inn});
+        let before=state(c);
+        let answer=import(c,&key,"deltabadger",&file);
+        assert!(matches!(&answer,Ok(Answer::Refused(r)) if r=="CSV alias points to deleted row"),"gone {gone}, flipped {flip}: {answer:?}");
+        assert_eq!(state(c),before);
+    }}
+}
+
+/// #1110 item 3: a dust pair whose leg names an id the account holds, or whose two legs share one id, is the file's
+/// refusal (rolled back), never a database error.
+#[test]
+fn a_dust_pair_naming_a_held_or_shared_id_is_the_files_refusal_not_a_database_error() {
+    use deltabadger::tracker::import::run::Answer;
+    let head=deltabadger::web::tracker::CSV_HEADERS.join(",");
+    let file=|out:&str,oid:&str,iid:&str| format!("{head}\n2026-08-17T10:00:00Z,swap_out,LTC,{out},,,,,binance,{oid},dust_x,\n2026-08-17T10:00:00Z,swap_in,BNB,0.09,,,,,binance,{iid},dust_x,\n");
+    let refused=|a:&Result<Answer,sync::SyncError>|matches!(a,Ok(Answer::Refused(r)) if r=="CSV dust identity has no proven whole-pair match");
+    let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+    let before=state(c);let answer=import(c,&key,"deltabadger",&file("1","ref-1","ref-1"));
+    assert!(refused(&answer),"one id on both legs: {answer:?}");assert_eq!(state(c),before);
+    let answer=import(c,&key,"deltabadger",&file("1","o1","i1"));
+    assert!(matches!(answer,Ok(Answer::Written{imported:2,..})),"{answer:?}");
+    let before=state(c);let answer=import(c,&key,"deltabadger",&file("2","o1","i1"));
+    assert!(refused(&answer),"a held id, its amount changed: {answer:?}");assert_eq!(state(c),before);
+    let answer=import(c,&key,"deltabadger",&file("3","o2","i1"));
+    assert!(refused(&answer),"a held incoming id beside a fresh outgoing one: {answer:?}");assert_eq!(state(c),before);
+}
