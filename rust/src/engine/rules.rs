@@ -48,7 +48,11 @@ const DEFINITIVE: &[(&str, &[i64], &[&str])] = &[
   "Invalid data sent for a parameter.", "Data sent for parameter `%s` is not valid.", "Param `%s` or `%s` must be sent, but both were empty/null!"
  ]),
  ("Kraken", &[], &[
-  "EFunding:Max fee exceeded", "EBM:limit exceeded:CAL", "EGeneral:Invalid arguments", "EGeneral:Invalid arguments:%s",
+  "EFunding:Max fee exceeded", "EBM:limit exceeded:CAL",
+  // Not in Kraken's error guide; 2.x met them hundreds of times on dust (amount below the minimum, fee above the
+  // amount). Kraken's guide: "if [error is] non-empty, the request failed".
+  "EFunding:Invalid amount:Amount too small", "EFunding:Fee amount is greater than asset amount",
+  "EGeneral:Invalid arguments", "EGeneral:Invalid arguments:%s",
   "EGeneral:Permission denied", "EAPI:Invalid key", "EAPI:Invalid signature", "EAPI:Invalid nonce",
   "EGeneral:Temporary lockout", "EAPI:Insufficient funds", "EOrder:Insufficient funds"
  ]),

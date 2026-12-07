@@ -263,7 +263,7 @@ impl ReqwestTransport {
     /// The venue's label goes in BEFORE redaction, so the whole printed line is what gets scrubbed (a relabel after the scrub
     /// could rebuild a credential). `diagnostic` is shadowed by the labelling closure so the pinned sink line stays verbatim.
     pub fn failure_line(&self, response: &HttpResponse) -> String {
-        let diagnostic = |status: Option<u16>, body: &str| diagnostic(status, body).replacen("[Alpaca]", &format!("[{}]", self.wire.label()), 1);
+        let diagnostic = |status: Option<u16>, body: &str| format!("[{}] {}", self.wire.label(), diagnostic(status, body));
         self.redact_diagnostic(&diagnostic(Some(response.status),&response.body))
     }
     /// Answers every request with NotSent and sends nothing (a venue this build must not reach).
@@ -544,9 +544,10 @@ impl Transport for ScriptedTransport {
 }
 
 
-/// R1: free-text venue bodies never enter a log, regardless of their encoding.
+/// R1: free-text venue bodies never enter a log, regardless of their encoding. No venue label: the caller's line names
+/// the venue (a key check's line said "[Interactive Brokers] … [Alpaca] HTTP unavailable").
 pub fn diagnostic(status: Option<u16>, body: &str) -> String {
     let code=match serde_json::from_str::<Value>(body){Ok(v)=>v.get("code").and_then(Value::as_u64),Err(_)=>None};
     let status=match status{Some(v)=>v.to_string(),None=>"unavailable".into()};
-    match code { Some(code)=>format!("[Alpaca] HTTP {status}; code {code}; venue response diagnostic omitted"), None=>format!("[Alpaca] HTTP {status}; venue response diagnostic omitted") }
+    match code { Some(code)=>format!("HTTP {status}; code {code}; venue response diagnostic omitted"), None=>format!("HTTP {status}; venue response diagnostic omitted") }
 }
