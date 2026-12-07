@@ -1842,6 +1842,59 @@ impl Connect for LocalBinance {
     fn binance_pacing(&self) -> deltabadger::sync::binance_ledger::Pacing { deltabadger::sync::binance_ledger::Pacing::NONE }
 }
 
+/// Binance answers a trade list with its rate limit (429, -1003, Retry-After). The read stops there, and nothing more
+/// goes to Binance from this process before the Retry-After, whichever job asks. A short one is waited out inside the
+/// run, which then reads again and completes: no sync error, no "Sync failed". A ban too long to wait out is the key's
+/// sync error.
+#[tokio::test(flavor = "current_thread")]
+async fn a_rate_limited_binance_sync_reads_again_after_the_retry_after() {
+    use wiremock::{matchers::{method, path, path_regex}, Mock, MockServer, ResponseTemplate};
+    for (retry_after, completes) in [("1", true), ("7200", false)] {
+        let (dir, o, s) = common::install();
+        let c = o.primary;
+        c.execute("UPDATE exchanges SET type = 'Exchanges::Binance', name = 'Binance' WHERE id = ?1", [s.exchange_id]).unwrap();
+        let lock = deltabadger::lease::lock(&deltabadger::store::Paths::from_env(&|_|None,dir.path()),chrono::Utc::now()).unwrap();
+        deltabadger::lease::claim(&lock,&c,&seed::cipher(),"binance-throttle-test",chrono::Utc::now()).unwrap();
+        // A server of its own, not the pool's: its address stays quiet in this process's gate after the test.
+        let server = MockServer::builder().start().await;
+        let reply = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+        Mock::given(method("GET")).and(path("/api/v3/exchangeInfo")).respond_with(reply(json!({ "symbols": [
+            { "symbol": "BTCUSDT", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "USDT" }, { "symbol": "BTCEUR", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "EUR" }] }))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/api/v3/account")).respond_with(reply(json!({ "balances": [{ "asset": "BTC", "free": "0.1", "locked": "0" }] }))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/sapi/v1/convert/tradeFlow")).respond_with(reply(json!({ "list": [], "moreData": false }))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/sapi/v1/fiat/payments")).respond_with(reply(json!({ "data": [], "total": 0 }))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/sapi/v1/asset/dribblet")).respond_with(reply(json!({ "total": 0, "userAssetDribblets": [] }))).mount(&server).await;
+        Mock::given(method("GET")).and(path_regex("^/sapi/v1/(asset/assetDividend|simple-earn/.*)$")).respond_with(reply(json!({ "rows": [], "total": 0 }))).mount(&server).await;
+        Mock::given(method("GET")).and(path_regex("^/sapi/v1/capital/(deposit/hisrec|withdraw/history)$")).respond_with(reply(json!([]))).mount(&server).await;
+        // The first trade list only. The limit is told by its status: the waited-out one has no body, as a proxy's own 429.
+        let limit = r#"{"code":-1003,"msg":"Too much request weight used; current limit is 6000 request weight per 1 MINUTE."}"#;
+        let throttle = ResponseTemplate::new(429).insert_header("Retry-After", retry_after).insert_header("x-mbx-used-weight-1m", "6020");
+        Mock::given(method("GET")).and(path("/api/v3/myTrades")).respond_with(if completes { throttle } else { throttle.set_body_string(limit) }).up_to_n_times(1).mount(&server).await;
+        Mock::given(method("GET")).and(path("/api/v3/myTrades")).respond_with(reply(json!([]))).mount(&server).await;
+        drop(c);
+        ran_at(dir.path(), s.api_key_id, "2026-09-19T02:00:05Z", "2026-09-19T02:30:05Z");
+        let db = Db::new(Connection::open(dir.path().join("production.sqlite3")).unwrap(), seed::cipher());
+        let job = LedgerSync::new(LocalBinance(server.uri()), s.api_key_id);
+        let clock = FixedClock("2026-09-20T02:00:00Z".parse().unwrap());
+        let outcome = jobs::run_within_deadline(&job, cx(&db, &clock), vec![Wake::Manual(None)]).await;
+        let key = s.api_key_id;
+        let error: Option<String> = db.run(move |c, _| c.query_row("SELECT last_sync_error FROM api_keys WHERE id = ?1", [key], |r| r.get(0)).map_err(|e| e.to_string())).await.unwrap();
+        let trades = server.received_requests().await.unwrap().iter().filter(|r| r.url.path() == "/api/v3/myTrades").count();
+        if completes {
+            assert_eq!((outcome, error, trades), (Outcome::Done, None, 3), "the limit is waited out and both pairs are read");
+        } else {
+            assert_eq!(error.as_deref(), Some(limit), "a ban is the key's sync error, in Binance's words as 2.x records them");
+            assert_eq!((matches!(outcome, Outcome::Failed(_)), trades), (true, 1), "the second pair is not asked");
+            let before = server.received_requests().await.unwrap().len();
+            let transport = deltabadger::venue::http::ReqwestTransport::binance(deltabadger::venue::http::client(), String::new(), String::new());
+            let request = deltabadger::venue::http::HttpRequest { method: "GET", base: server.uri(), path: "/api/v3/exchangeInfo".into(), query: vec![], body: None, not_after: None };
+            let refused = deltabadger::venue::http::Transport::send(&transport, &request).await.unwrap_err();
+            assert!(matches!(&refused, deltabadger::venue::http::TransportError::NotSent(m) if m.starts_with(deltabadger::venue::gate::REFUSED)), "{refused:?}");
+            assert_eq!(server.received_requests().await.unwrap().len(), before, "nothing reaches Binance before its Retry-After");
+        }
+    }
+}
+
 /// A Binance (and a Binance.US) key's ledger job, through the scheduler's own job: the run stamps its producer and
 /// completes, so the tracker reads the venue's ledger as current (`ledger_is_current`) and publishes its cache. Every
 /// source is asked; margin and futures never are. A Binance.US key asks only Exchanges::BinanceUs's sources (deposits,

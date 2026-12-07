@@ -458,7 +458,11 @@ impl Transport for PublicTransport {
         if !r.query.is_empty() { url.query_pairs_mut().extend_pairs(&r.query); }
         let mut b = if r.method == "POST" { self.client.post(url) } else { self.client.get(url) };
         if let Some(body) = &r.body { b = b.header("Content-Type", "application/json").body(body.to_string()); }
+        // Binance's catalogue spends the same per-IP weight as every other Binance request of this process (`venue::gate`).
+        let gate = crate::venue::binance::is_host(&r.base).then(|| crate::venue::gate::of(&r.base));
+        if let Some(refusal) = gate.as_ref().and_then(|g| g.refusal(chrono::Utc::now())) { return Err(refusal); }
         let resp = b.header("Accept", "application/json").send().await.map_err(http::classify)?;
+        if let Some(gate) = gate { gate.observe_response(&r.path, &resp, chrono::Utc::now()); }
         http::read_limited(resp, limit.min(super::data_api::MAX_REFERENCE_BODY)).await
     }
 }
