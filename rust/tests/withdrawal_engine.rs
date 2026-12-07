@@ -4257,6 +4257,15 @@ async fn gemini_long_rejection_dispatch_preserves_classification_and_scrubs_stor
         assert_eq!(gemini_sends(&t), 1);
     }
 }
+#[test]
+fn kraken_amount_refusals_settle_2x_attempts_and_3x_replies() {
+    for e in ["EFunding:Invalid amount:Amount too small", "EFunding:Fee amount is greater than asset amount"] {
+        assert!(!rules::ambiguous("Kraken", &format!("Withdrawal failed: {e}")), "{e}");
+        assert!(rules::definitive("Kraken", &json!({"error":[e],"result":null}).to_string()), "{e}");
+        assert!(!rules::definitive("Kraken", &json!({"error":[e],"result":{"refid":"K-1"}}).to_string()), "{e}");
+    }
+    assert!(rules::ambiguous("Kraken", "Withdrawal failed: EFunding:Invalid amount:Something else"));
+}
 #[tokio::test]
 async fn kraken_rejection_keeps_unmodified_venue_body() {
     let d = kraken_db();
