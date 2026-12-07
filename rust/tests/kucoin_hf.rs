@@ -678,6 +678,8 @@ fn an_account_mode_refusal_is_the_key_checks_log_line() {
     assert_eq!(refusal.log_text(), text);
     let venue = Diagnostic { text: "venue text".into(), status: Some(500), body: r#"{"code":7}"#.into(), refusal: false };
     assert!(!venue.log_text().contains("venue text"));
+    // No venue label of its own: the key check's line names the venue (a KuCoin or IBKR check never says "[Alpaca]").
+    assert_eq!(venue.log_text(), "HTTP 500; code 7; venue response diagnostic omitted");
 }
 
 /// O03: every HF signing vector through the real transport. The sent URL (form-encoded, in the given order), the exact
