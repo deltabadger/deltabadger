@@ -961,7 +961,7 @@ fn repair_binance_history(env:&dyn Fn(&str)->Option<String>)->i32 {
     let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     let fetched=rt.block_on(async {
         let transport=LiveFactory::new().binance_transport(&credentials,proxy.as_deref());
-        let venue=BinanceVenue::new(transport,binance::host(&key.exchange_type).expect("supported venue").0,&credentials.secret);
+        let venue=BinanceVenue::new(transport,binance::host(&key.exchange_type).expect("supported venue").0,&credentials.secret).background();
         repair::fetch(&venue,&SystemClock,cutoff,key.exchange_type==binance::BINANCE_US,Pacing::LIVE).await
     });
     let m=approved.unwrap_or_else(||repair::dry_run(c,&cipher,&key,&version,cutoff,&fetched).unwrap_or_else(|e|fail(&e.0)));

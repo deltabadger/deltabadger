@@ -368,16 +368,25 @@ impl<C: Connect> Job for LedgerSync<C> {
                         // Not through a ban too long to wait out (the gate keeps the transport's clock, the system's; 240 s: with
                         // the import's spread the wait stays inside the 5 minutes a read may be held).
                         let banned = || { let now = chrono::Utc::now(); crate::venue::gate::of(&base).quiet(now).is_some_and(|until| (until - now).num_seconds() > 240) };
-                        // Nor in the run's last 10 minutes: what is left is for recording the failure, not for another wait.
+                        // Nor in the run's last 10 minutes, and a read that comes after a held failure ends 2 minutes before the
+                        // run's deadline: what is left is for recording that failure, which the runner dropping the run would lose.
                         let started = std::time::Instant::now();
                         let mut read = 1;
+                        let mut held_failure: Option<crate::sync::Failure> = None;
                         loop {
                             let held = std::cell::Cell::new(false);
-                            let done = crate::sync::binance_ledger::sync_captured(&cx.db, self.venues.binance_transport(&credentials, proxy.as_deref()), &base, self.key_id, &credentials,
-                                                                                 cx.clock, self.venues.binance_pacing(), &version, narrow, Some(&held)).await;
+                            let fetch = crate::sync::binance_ledger::sync_captured(&cx.db, self.venues.binance_transport(&credentials, proxy.as_deref()), &base, self.key_id, &credentials,
+                                                                                  cx.clock, self.venues.binance_pacing(), &version, narrow, Some(&held));
+                            let done = match held_failure.take() {
+                                None => fetch.await,
+                                Some(before) => match tokio::time::timeout(LEDGER_DEADLINE.saturating_sub(started.elapsed() + Duration::from_secs(120)), fetch).await {
+                                    Ok(done) => done,
+                                    Err(_) => break crate::sync::binance_ledger::throttled(&cx.db, self.key_id, &credentials, &version, before).await,
+                                },
+                            };
                             match done {
                                 Ok(Err(failure)) if held.get() => {
-                                    if read < BINANCE_READS && !banned() && started.elapsed() + Duration::from_secs(600) < LEDGER_DEADLINE { read += 1; continue; }
+                                    if read < BINANCE_READS && !banned() && started.elapsed() + Duration::from_secs(600) < LEDGER_DEADLINE { read += 1; held_failure = Some(failure); continue; }
                                     break crate::sync::binance_ledger::throttled(&cx.db, self.key_id, &credentials, &version, failure).await;
                                 }
                                 done => break done,

@@ -1855,7 +1855,8 @@ async fn a_rate_limited_binance_sync_reads_again_after_the_retry_after() {
         c.execute("UPDATE exchanges SET type = 'Exchanges::Binance', name = 'Binance' WHERE id = ?1", [s.exchange_id]).unwrap();
         let lock = deltabadger::lease::lock(&deltabadger::store::Paths::from_env(&|_|None,dir.path()),chrono::Utc::now()).unwrap();
         deltabadger::lease::claim(&lock,&c,&seed::cipher(),"binance-throttle-test",chrono::Utc::now()).unwrap();
-        let server = MockServer::start().await;
+        // A server of its own, not the pool's: its address stays quiet in this process's gate after the test.
+        let server = MockServer::builder().start().await;
         let reply = |body: Value| ResponseTemplate::new(200).set_body_json(body);
         Mock::given(method("GET")).and(path("/api/v3/exchangeInfo")).respond_with(reply(json!({ "symbols": [
             { "symbol": "BTCUSDT", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "USDT" }, { "symbol": "BTCEUR", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "EUR" }] }))).mount(&server).await;
