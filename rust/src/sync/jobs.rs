@@ -26,6 +26,9 @@ pub const BALANCE_SYNC: &str = "balance_sync";
 /// of 100 per request. Past it the runner drops the run at an await; nothing is half written, and the next run
 /// starts from the stored watermark.
 pub const LEDGER_DEADLINE: Duration = Duration::from_secs(3600);
+/// How often one run reads a Binance ledger that met Binance's rate limit (`BinanceVenue::rate_limited`): 2.x skipped
+/// a throttled pair unseen; here the read stops, so the run reads again once Binance's Retry-After has passed.
+const BINANCE_READS: u32 = 5;
 
 /// How a job reaches Alpaca for one key. `LiveFactory` is the real one (the key's own host, paper or live, as 2.x).
 pub trait Connect {
@@ -357,10 +360,30 @@ impl<C: Connect> Job for LedgerSync<C> {
             let done = match venue_of(&cx.db, self.key_id).await {
                 Err(e) => Err(e),
                 Ok((venue, proxy)) => match registry::row(&venue).and_then(|r| r.ledger) {
-                    Some(LedgerSync::Binance) =>
-                        crate::sync::binance_ledger::sync_captured(&cx.db, self.venues.binance_transport(&credentials, proxy.as_deref()),
-                                                                   &self.venues.binance_base(&venue).unwrap_or_default(), self.key_id, &credentials, cx.clock,
-                                                                   self.venues.binance_pacing(), &version, narrow).await,
+                    Some(LedgerSync::Binance) => {
+                        // A read that met Binance's rate limit wrote nothing and recorded nothing: it is read again inside
+                        // this run, each read waiting at its first request for the quiet period to end (`BinanceVenue::
+                        // admitted`). The last read's, or a ban's, is the key's sync error as any failure is.
+                        let base = self.venues.binance_base(&venue).unwrap_or_default();
+                        // Not through a ban too long to wait out (the gate keeps the transport's clock, the system's; 240 s: with
+                        // the import's spread the wait stays inside the 5 minutes a read may be held).
+                        let banned = || { let now = chrono::Utc::now(); crate::venue::gate::of(&base).quiet(now).is_some_and(|until| (until - now).num_seconds() > 240) };
+                        // Nor in the run's last 10 minutes: what is left is for recording the failure, not for another wait.
+                        let started = std::time::Instant::now();
+                        let mut read = 1;
+                        loop {
+                            let held = std::cell::Cell::new(false);
+                            let done = crate::sync::binance_ledger::sync_captured(&cx.db, self.venues.binance_transport(&credentials, proxy.as_deref()), &base, self.key_id, &credentials,
+                                                                                 cx.clock, self.venues.binance_pacing(), &version, narrow, Some(&held)).await;
+                            match done {
+                                Ok(Err(failure)) if held.get() => {
+                                    if read < BINANCE_READS && !banned() && started.elapsed() + Duration::from_secs(600) < LEDGER_DEADLINE { read += 1; continue; }
+                                    break crate::sync::binance_ledger::throttled(&cx.db, self.key_id, &credentials, &version, failure).await;
+                                }
+                                done => break done,
+                            }
+                        }
+                    }
                     Some(LedgerSync::Kucoin) =>
                         crate::sync::kucoin_ledger::sync(&cx.db, self.venues.kucoin_transport(&credentials, proxy.as_deref()), self.key_id, &credentials, cx.clock,
                                                          crate::sync::kucoin_ledger::THROTTLE_WAIT).await,

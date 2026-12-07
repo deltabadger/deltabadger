@@ -5,6 +5,7 @@
 pub mod fake;
 pub mod alpaca;
 pub mod http;
+pub mod gate;
 pub mod binance;
 pub mod bitvavo;
 pub mod bitget;

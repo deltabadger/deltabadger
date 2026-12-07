@@ -58,8 +58,16 @@ impl<T: Transport> Transport for Watched<T> {
     fn redact_diagnostic(&self, text: &str) -> String { self.inner.redact_diagnostic(text) }
     fn now(&self) -> DateTime<Utc> { self.inner.now() }
     fn deadline_clock(&self) -> Option<DateTime<Utc>> { self.inner.deadline_clock() }
-    async fn send(&self, req: &HttpRequest) -> Result<HttpResponse, TransportError> { let a = self.inner.send(req).await; self.note(&a); a }
-    async fn send_limited(&self, req: &HttpRequest, limit: usize) -> Result<HttpResponse, TransportError> { let a = self.inner.send_limited(req, limit).await; self.note(&a); a }
+    fn gate(&self, base: &str) -> Option<std::sync::Arc<crate::venue::gate::Gate>> { self.inner.gate(base) }
+    async fn send(&self, req: &HttpRequest) -> Result<HttpResponse, TransportError> { self.send_limited(req, crate::venue::http::MAX_BODY).await }
+    async fn send_limited(&self, req: &HttpRequest, limit: usize) -> Result<HttpResponse, TransportError> {
+        // A history sweep is an import (`venue::gate`): past the IP's mark for those its read is not sent, and the sweep
+        // is asked again as after any failed read. Not held: the sweep has its own deadline.
+        let held = self.inner.gate(&req.base).and_then(|g| g.resume(&req.path, self.inner.now()));
+        let a = match held { Some(until) => Err(TransportError::NotSent(crate::venue::gate::refused(until))), None => self.inner.send_limited(req, limit).await };
+        self.note(&a);
+        a
+    }
 }
 
 /// One coin's span on the venue: from, to, and the asset it was that span.

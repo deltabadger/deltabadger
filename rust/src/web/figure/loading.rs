@@ -367,6 +367,8 @@ impl Wire {
 impl Transport for Wire {
     fn producer(&self)->Option<crate::engine::model::CredentialVersion>{self.origin.clone()}
     fn redact_diagnostic(&self,text:&str)->String{self.real.redact_diagnostic(text)}
+    /// A live Binance read's gate (`venue::gate`), for the history sweep that yields to it (`sync::venue_history::Watched`).
+    fn gate(&self,base:&str)->Option<std::sync::Arc<crate::venue::gate::Gate>>{ (matches!(self.source,Source::Live) && crate::venue::binance::is_host(base)).then(||crate::venue::gate::of(base)) }
     /// An IBKR answer the account's login gave is noted for its subscription (`note_ibkr_answer`).
     async fn send(&self,r:&HttpRequest)->Result<HttpResponse,TransportError> {
         let reply=self.send_unnoted(r).await;

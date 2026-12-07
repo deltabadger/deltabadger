@@ -36,6 +36,9 @@ pub fn host(exchange_type: &str) -> Option<(&'static str, &'static str)> {
     super::registry::row(exchange_type).filter(|r| r.balances == Some(super::registry::BalanceSync::Binance)).map(|r| (r.base, r.name_id))
 }
 
+/// Whether `base` is a host of this API: Binance's or Binance.US's (`venue::gate` counts their weight per host).
+pub fn is_host(base: &str) -> bool { super::registry::ROWS.iter().any(|r| r.balances == Some(super::registry::BalanceSync::Binance) && r.base == base) }
+
 /// Faraday::Utils.escape: everything but `[a-zA-Z0-9 .~_-]` percent-encoded (upper-case hex), then a space as "+".
 fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -97,7 +100,9 @@ impl Pairs {
 }
 
 #[derive(Clone)]
-pub struct BinanceVenue<T: Transport> { transport: T, base: String, secret: String, pairs: Pairs, identity: Option<serde_json::Value>, rules: &'static VenueRules }
+pub struct BinanceVenue<T: Transport> { transport: T, base: String, secret: String, pairs: Pairs, identity: Option<serde_json::Value>, rules: &'static VenueRules, background: bool,
+                                         /// Whether a read of this venue met Binance's rate limit (`rate_limited`).
+                                         limited: std::sync::Arc<std::sync::atomic::AtomicBool> }
 
 impl<T: Transport> BinanceVenue<T> {
     /// GET /api/v3/account's free balance of the rows `pick` names by code; the last such row wins, absent is 0.
@@ -115,7 +120,14 @@ impl<T: Transport> BinanceVenue<T> {
         Ok(free)
     }
 
-    pub fn new(transport: T, base: &str, secret: &str) -> Self { Self { transport, base: base.into(), secret: secret.into(), pairs: Pairs::default(), identity: None, rules: &RULES } }
+    pub fn new(transport: T, base: &str, secret: &str) -> Self { Self { transport, base: base.into(), secret: secret.into(), pairs: Pairs::default(), identity: None, rules: &RULES, background: false, limited: Default::default() } }
+    /// Whether a read (`signed_get`, `public_get`) of this venue failed for Binance's rate limit and nothing else: its 429
+    /// or 418, or a request held back for one (`venue::gate`). It says nothing about the key or the data: the read can be
+    /// asked again. Told apart from the failure's text, which stays what 2.x records. Only through a transport that
+    /// keeps a gate: elsewhere a 429 is the failure it always was.
+    pub fn rate_limited(&self) -> bool { self.limited.load(std::sync::atomic::Ordering::Relaxed) }
+    /// An import, a repair or a balance read: its requests yield the IP's request weight to the engine's first (`venue::gate`).
+    pub fn background(mut self) -> Self { self.background = true; self }
     /// Another venue of this API (Binance.US: `venue_rules::BINANCE_US`); Binance's own by default.
     pub fn with_rules(mut self, rules: &'static VenueRules) -> Self { self.rules = rules; self }
     /// The key this venue sends with (`venue::key_identity`), recorded in each intent and compared before a recovery asks.
@@ -148,7 +160,9 @@ impl<T: Transport> BinanceVenue<T> {
     /// History repair needs the status to distinguish retryable reads from unavailable historical
     /// windows. No response diagnostic escapes this boundary; normal sync keeps its 2.x contract.
     pub(crate) async fn history_get(&self, path: &str, params: Vec<(&'static str, String)>, now: DateTime<Utc>, limit: usize) -> Result<String, Option<u16>> {
-        match self.transport.send_limited(&self.signed("GET", path, params, now), limit).await {
+        let request = self.signed("GET", path, params, now);
+        let Ok(request) = self.admitted(&request).await else { return Err(None) };
+        match self.transport.send_limited(&request, limit).await {
             Ok(response) if (200..300).contains(&response.status) => Ok(response.body),
             Ok(response) => Err(Some(response.status)),
             Err(_) => Err(None),
@@ -159,7 +173,15 @@ impl<T: Transport> BinanceVenue<T> {
     pub async fn public_get(&self, path: &str, params: Vec<(&'static str, String)>, limit: usize) -> Result<String, String> { self.get(self.request("GET", path, params), limit).await }
 
     async fn get(&self, request: HttpRequest, limit: usize) -> Result<String, String> {
-        match self.transport.send_limited(&request, limit).await {
+        let limited = || if self.transport.gate(&request.base).is_some() { self.limited.store(true, std::sync::atomic::Ordering::Relaxed) };
+        let refused = |e: &TransportError| matches!(e, TransportError::NotSent(m) if m.starts_with(super::gate::REFUSED));
+        let request = match self.admitted(&request).await {
+            Ok(r) => r.into_owned(),
+            Err(e) => { if refused(&e) { limited(); } let (TransportError::Permanent(m) | TransportError::NotSent(m) | TransportError::MaybeSent(m)) = e; return Err(self.transport.redact_diagnostic(&m)) }
+        };
+        let answer = self.transport.send_limited(&request, limit).await;
+        if matches!(&answer, Ok(resp) if matches!(resp.status, 429 | 418)) || matches!(&answer, Err(e) if refused(e)) { limited(); }
+        match answer {
             Err(TransportError::Permanent(m) | TransportError::NotSent(m) | TransportError::MaybeSent(m)) => Err(self.transport.redact_diagnostic(&m)),
             Ok(resp) if (200..300).contains(&resp.status) => Ok(resp.body),
             Ok(resp) if !resp.body.is_empty() => Err(resp.body),
@@ -210,6 +232,34 @@ impl<T: Transport> BinanceVenue<T> {
         aggregate(&parsed, self.pairs.by_symbol.get(symbol))
     }
 
+    /// An import's read as it may go now (`venue::gate`): at once below the IP's mark for imports, which is every read
+    /// of an install alone on its IP. Past the mark, or in a quiet period, it waits here for the next minute or the
+    /// period's end, at most 5 minutes in all, and is then signed again (a signed request carries its timestamp); a
+    /// longer wait is refused unsent. Only a `background` venue's GETs: an order, a cancel and the engine's own reads
+    /// are never held (their callers checked the intent, the key and the clock before coming here).
+    async fn admitted<'a>(&self, r: &'a HttpRequest) -> Result<std::borrow::Cow<'a, HttpRequest>, TransportError> {
+        let gate = if self.background && r.method == "GET" && r.not_after.is_none() { self.transport.gate(&r.base) } else { None };
+        let Some(gate) = gate else { return Ok(std::borrow::Cow::Borrowed(r)) };
+        let mut now = self.transport.now();
+        let Some(mut until) = gate.resume(&r.path, now) else { return Ok(std::borrow::Cow::Borrowed(r)) };
+        let latest = now + chrono::Duration::seconds(300);
+        // Asked again after each wait: the new minute may already be spent by the others.
+        loop {
+            if until > latest { return Err(TransportError::NotSent(super::gate::refused(until))); }
+            crate::eline!("[Binance] an import's read of {} waits {} s for the IP's request weight", r.path, (until - now).num_seconds());
+            tokio::time::sleep((until - now).to_std().unwrap_or_default()).await;
+            now = self.transport.now();
+            match gate.resume(&r.path, now) { Some(later) => until = later, None => break }
+        }
+        let mut r = r.clone();
+        if r.query.iter().any(|(k, _)| *k == "signature") {
+            let params = std::mem::take(&mut r.query).into_iter().filter(|(k, _)| !matches!(*k, "timestamp" | "signature")).collect();
+            r.query = super::sign::BINANCE_QUERY.sign(&self.secret, params, self.transport.now());
+            r.query.sort_by(|a, b| a.0.cmp(b.0));
+        }
+        Ok(std::borrow::Cow::Owned(r))
+    }
+
     /// A signed trading call, stamped with the transport's clock just before it is sent (`Transport::now`).
     fn signed_now(&self, method: &'static str, path: &str, params: Vec<(&'static str, String)>) -> HttpRequest {
         self.signed(method, path, params, self.transport.now())
@@ -238,6 +288,7 @@ impl<T: Transport> BinanceVenue<T> {
     /// One send: the 2xx body's text, or the failure.
     async fn answer(&self, r: &HttpRequest, placement: bool) -> Result<String, super::VenueError> {
         use super::VenueError;
+        let r = &*self.admitted(r).await.map_err(|e| http::transport_failure(e, placement, |m| self.transport.redact_diagnostic(&m)))?;
         let resp = self.transport.send(r).await.map_err(|e| http::transport_failure(e, placement, |m| self.transport.redact_diagnostic(&m)))?;
         if !(200..300).contains(&resp.status) {
             if !placement && matches!(resp.status, 429 | 418) {
@@ -1018,5 +1069,97 @@ mod tests {
         assert_eq!(error_message("<html>bad gateway</html>"), "<html>bad gateway</html>");
         assert_eq!(error_message(r#"{"code":-1}"#), r#"{"code":-1}"#);
         assert!(condemns("Invalid API-key, IP, or permissions for action.") && !condemns("Timestamp for this request is outside of the recvWindow."));
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use crate::venue::gate::Gate;
+    use crate::venue::http::{HttpResponse, ScriptedTransport};
+    use std::sync::Arc;
+
+    /// A scripted wire behind a gate of its own, on a clock that moves with tokio's (paused) time.
+    struct Gated { inner: ScriptedTransport, gate: Arc<Gate>, from: DateTime<Utc>, started: tokio::time::Instant }
+    impl Transport for Gated {
+        fn now(&self) -> DateTime<Utc> { self.from + chrono::Duration::from_std(self.started.elapsed()).unwrap() }
+        fn gate(&self, _base: &str) -> Option<Arc<Gate>> { Some(self.gate.clone()) }
+        async fn send(&self, r: &HttpRequest) -> Result<HttpResponse, TransportError> { self.inner.send(r).await }
+    }
+
+    /// Second 10 of a minute.
+    fn t0() -> DateTime<Utc> { DateTime::from_timestamp(1_800_000_010, 0).unwrap() }
+    /// A venue whose IP has used `used` of this minute's `/api` weight, and its wire.
+    fn venue(used: Option<u32>) -> (BinanceVenue<Gated>, ScriptedTransport) {
+        let (inner, gate) = (ScriptedTransport::default(), Arc::new(Gate::new()));
+        if let Some(used) = used { gate.observe("/api/v3/ping", 200, Some(used), None, t0()); }
+        for key in ["GET /api/v3/account", "POST /api/v3/order", "DELETE /api/v3/order"] { inner.reply(key, 200, serde_json::json!({ "balances": [] })); }
+        (BinanceVenue::new(Gated { inner: inner.clone(), gate, from: t0(), started: tokio::time::Instant::now() }, URL, "secret"), inner)
+    }
+    fn params() -> Vec<(&'static str, String)> { vec![("recvWindow", READ_RECV_WINDOW.to_string()), ("omitZeroBalances", "true".to_string())] }
+    fn stamp(r: &HttpRequest) -> i64 { r.query.iter().find(|(k, _)| *k == "timestamp").unwrap().1.parse().unwrap() }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn an_import_below_the_mark_goes_as_it_was_signed() {
+        for used in [None, Some(3599)] {
+            let (v, wire) = venue(used);
+            let v = v.background();
+            v.signed_get("/api/v3/account", params(), t0(), 1 << 20).await.unwrap();
+            assert_eq!(wire.requests(), [v.signed("GET", "/api/v3/account", params(), t0())], "{used:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn an_import_that_waited_is_signed_again_at_the_moment_it_goes() {
+        let (v, wire) = venue(Some(3600));
+        let v = v.background();
+        v.signed_get("/api/v3/account", params(), t0(), 1 << 20).await.unwrap();
+        let [sent] = &wire.requests()[..] else { panic!("one request") };
+        // The next minute starts 50 s on; the read goes a second into it, within its 20 s spread.
+        let waited = stamp(sent) - timestamp_ms(t0());
+        assert!((51_000..=71_000).contains(&waited), "{waited}");
+        let unsigned: Vec<_> = sent.query.iter().filter(|(k, _)| *k != "signature").cloned().collect();
+        assert_eq!(sent.query.iter().find(|(k, _)| *k == "signature").unwrap().1, sign("secret", &build_query(&unsigned)), "the signature covers the new timestamp");
+        assert_eq!(unsigned.len(), 3, "and nothing else changed: {unsigned:?}");
+        // A ban is not waited out inside a run: refused unsent, and the venue says it was the rate limit.
+        let (v, wire) = venue(None);
+        let v = v.background();
+        v.transport.gate.observe("/api/v3/myTrades", 418, None, Some(7200), t0());
+        let refused = v.signed_get("/api/v3/account", params(), t0(), 1 << 20).await.unwrap_err();
+        assert!(v.rate_limited() && refused.starts_with(crate::venue::gate::REFUSED) && wire.requests().is_empty(), "{refused}");
+    }
+
+    /// The minute is spent, and Binance has even answered a 429: an order, a cancel and an engine read still go to the
+    /// transport at once, as they were signed. (The real transport refuses them unsent while the 429's quiet period
+    /// lasts; nothing here holds them.)
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn an_order_a_cancel_and_the_engines_reads_are_never_held() {
+        let (v, wire) = venue(Some(6000));
+        v.transport.gate.observe("/api/v3/myTrades", 429, None, Some(30), t0());
+        let order = HttpRequest { not_after: Some(t0() + chrono::Duration::seconds(50)), ..v.signed("POST", "/api/v3/order", vec![("symbol", "BTCUSDT".to_string())], t0()) };
+        v.call(&order, true).await.unwrap();
+        v.call(&v.signed("DELETE", "/api/v3/order", vec![("symbol", "BTCUSDT".to_string())], t0()), false).await.unwrap();
+        v.signed_get("/api/v3/account", params(), t0(), 1 << 20).await.unwrap();
+        // An import's venue holds only its reads.
+        let b = venue(Some(6000));
+        let (b, bwire) = (b.0.background(), b.1);
+        b.call(&order, true).await.unwrap();
+        for sent in wire.requests().iter().chain(&bwire.requests()) { assert_eq!(stamp(sent), timestamp_ms(t0()), "{} {}", sent.method, sent.path); }
+        assert_eq!((wire.requests().len(), bwire.requests()), (3, vec![order]));
+    }
+
+    /// The minute an import waited for is already spent by the others when it wakes: it waits again, inside its 5 minutes.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_wait_is_asked_again_when_it_ends() {
+        let (v, wire) = venue(Some(3600));
+        let v = v.background();
+        let gate = v.transport.gate.clone();
+        let others = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(50)).await;
+            gate.observe("/api/v3/ping", 200, Some(4000), None, t0() + chrono::Duration::seconds(50));
+        });
+        v.signed_get("/api/v3/account", params(), t0(), 1 << 20).await.unwrap();
+        others.await.unwrap();
+        assert!(stamp(&wire.requests()[0]) - timestamp_ms(t0()) >= 111_000, "the second minute, not the first");
     }
 }

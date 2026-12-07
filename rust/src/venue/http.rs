@@ -95,6 +95,9 @@ pub trait Transport {
     async fn send_typed(&self, req: &HttpRequest) -> Result<(HttpResponse, Option<String>), TransportError> {
         Ok((self.send(req).await?, None))
     }
+    /// The gate a request to `base` passes (`venue::gate`): Binance's shared weight, for the transport that reads its
+    /// answers' headers. None: this transport counts nothing, and nothing waits.
+    fn gate(&self, _base: &str) -> Option<std::sync::Arc<super::gate::Gate>> { None }
 }
 
 #[derive(Debug, PartialEq)]
@@ -273,6 +276,7 @@ impl ReqwestTransport {
 impl Transport for ReqwestTransport {
     fn redact_diagnostic(&self,text:&str)->String{crate::crypto::scrub_known(text,&self.sensitive.iter().map(String::as_str).collect::<Vec<_>>())}
     fn now(&self) -> DateTime<Utc> { self.clock.now() }
+    fn gate(&self, base: &str) -> Option<std::sync::Arc<super::gate::Gate>> { (self.wire == Wire::Binance).then(|| super::gate::of(base)) }
     async fn send(&self, r: &HttpRequest) -> Result<HttpResponse, TransportError> { self.send_limited(r, MAX_BODY).await }
 
     async fn send_limited(&self, r: &HttpRequest, limit: usize) -> Result<HttpResponse, TransportError> {
@@ -316,6 +320,10 @@ impl ReqwestTransport {
         if self.ibkr.as_ref().is_some_and(|login| !login.can_sign(r)) {
             return Err(TransportError::NotSent("IBKR: no live session token to sign with; not sent".into()));
         }
+        // After a 429 or a 418 nothing goes to Binance until its Retry-After, whoever asks (`venue::gate`). Refused, never
+        // held: a signed request carries its timestamp, so the waiting is its venue's (`BinanceVenue::admitted`).
+        let gate = self.gate(&r.base);
+        if let Some(refusal) = gate.as_ref().and_then(|g| g.refusal(self.clock.now())) { return Err(refusal); }
         let keys = super::sign::Keys { key: &self.key, secret: &self.secret, passphrase: &self.passphrase, ibkr: self.ibkr.as_deref() };
         let mut b = super::sign::request(self.wire, &self.client, r, keys, &*self.clock);
         if let Some(not_after) = r.not_after {
@@ -334,6 +342,7 @@ impl ReqwestTransport {
             }
         }
         let resp = b.send().await.map_err(classify)?;
+        if let Some(gate) = gate { gate.observe_response(&r.path, &resp, self.clock.now()); }
         let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
         Ok((read_limited(resp, limit).await?, content_type))
     }

@@ -681,21 +681,38 @@ pub async fn sync<T: Transport>(db: &Db, transport: T, key_id: i64, credentials:
     let version = capture_bound_version(db, key_id, credentials).await?;
     let venue = phase(db, move |c| Ok(load_key_of(c, key_id, &[BINANCE, BINANCE_US])?.exchange_type)).await?;
     let base = binance::host(&venue).map_or(binance::URL, |(base, _)| base);
-    sync_captured(db, transport, base, key_id, credentials, clock, pacing, &version, false).await
+    sync_captured(db, transport, base, key_id, credentials, clock, pacing, &version, false, None).await
+}
+
+/// A held rate-limit failure (`sync_captured`'s `hold`) that the job gives up on: the key's sync error after all, as
+/// `sync_captured` records any failure.
+pub(crate) async fn throttled(db: &Db, key_id: i64, credentials: &Credentials, version: &crate::engine::model::CredentialVersion, failure: Failure) -> Result<Result<Outcome, Failure>, SyncError> {
+    let (text, creds) = (failure.error, credentials.clone());
+    let (error, user_id) = super::commit_for(db, version, move |c| {
+        let user_id = c.query_row("SELECT user_id FROM api_keys WHERE id = ?1", [key_id], |r| r.get::<_, i64>(0))?;
+        Ok((record_sync_error(c, key_id, &text, &creds)?, user_id))
+    }).await?;
+    if !failure.raised { ledger::link_transfers_for(db, user_id, Some(version), chrono::Utc::now()).await?; }
+    Ok(Err(Failure { error, raised: failure.raised }))
 }
 
 /// `base`: where Binance is reached (`Connect::binance_base`; a test points it at a local server). `narrow`: an order-woken
 /// run of a healthy key (`sync::jobs`), which on an incremental run reads only the traded pairs; a full import never narrows.
+/// `hold`: a run whose read met Binance's rate limit (`BinanceVenue::rate_limited`) records no sync error and sets the
+/// cell: the job reads again, or records it (`throttled`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &str, key_id: i64, credentials: &Credentials, clock: &dyn Clock, pacing: Pacing,
-                                                version: &crate::engine::model::CredentialVersion, narrow: bool) -> Result<Result<Outcome, Failure>, SyncError> {
+                                                version: &crate::engine::model::CredentialVersion, narrow: bool, hold: Option<&std::cell::Cell<bool>>) -> Result<Result<Outcome, Failure>, SyncError> {
     let now = clock.now();
     let captured = version.clone();
     let start = phase(db, move |c| start(c, key_id, &captured, narrow)).await?;
     let user_id = start.key.user_id;
-    let fail = |text: String, raised: bool| {
+    let fail = |text: String, raised: bool, limited: bool| {
         let (creds, now) = (credentials.clone(), clock.now());
         async move {
+            // Binance's rate limit, held for the job (`hold`): nothing is recorded, and the job reads again or gives up
+            // (`throttled`, which records this text as any failure's is).
+            if let Some(held) = hold.filter(|_| limited) { held.set(true); return Ok(Err(Failure { error: text, raised })); }
             let error = super::commit_for(db, version, move |c| record_sync_error(c, key_id, &text, &creds)).await?;
             if !raised { ledger::link_transfers_for(db, user_id, Some(version), now).await?; }
             Ok::<_, SyncError>(Err(Failure { error, raised }))
@@ -705,17 +722,17 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &st
     let narrow = narrow && !full;
     // Transfers from the watermark (never past now) less the overlap, else from Binance's opening; no 80-day floor.
     let from = start.watermark.map_or(HISTORY_FROM_MS, |w| ms(w.min(now) - Duration::hours(OVERLAP_HOURS)));
-    let venue = BinanceVenue::new(transport, base, &credentials.secret);
+    let venue = BinanceVenue::new(transport, base, &credentials.secret).background();
     let fetched = match fetch(&venue, clock, pacing, from, &start, full, narrow).await {
         Ok(fetched) => fetched,
-        Err((text, raised)) => return fail(text, raised).await,
+        Err((text, raised)) => return fail(text, raised, venue.rate_limited()).await,
     };
     let (prior, raw_watermark) = (start.watermark, start.raw_watermark);
     let key = Arc::new(start.key);
     let guarded: HashSet<usize> = fetched.identities.iter().map(|(n, _)| *n).collect();
     let mut batches = match binance_writer::batches(fetched.identities) {
         Ok(batches) => batches,
-        Err(error) => return fail(error.0, true).await,
+        Err(error) => return fail(error.0, true, false).await,
     };
     let mut identity_outcome = Outcome::default();
     let entries = Arc::new(fetched.entries);
@@ -731,7 +748,7 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &st
                 binance_writer::store(c, cipher, &key, &batch, now).map(|out| (out, false))
             }).await {
                 Ok(out) => out,
-                Err(error) if error.0.starts_with("Binance A12 unresolved:") => return fail(error.0, true).await,
+                Err(error) if error.0.starts_with("Binance A12 unresolved:") => return fail(error.0, true, false).await,
                 Err(error) => return Err(error),
             };
             identity_outcome.imported += out.imported;

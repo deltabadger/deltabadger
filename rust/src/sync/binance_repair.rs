@@ -397,7 +397,7 @@ pub trait HistoryReader {
 impl<C:super::jobs::Connect> HistoryReader for C {
     async fn read(&self,key:&Key,credentials:&crate::crypto::Credentials,proxy:Option<&str>,clock:&dyn crate::engine::Clock,cutoff:DateTime<Utc>)->Evidence {
         let venue=crate::venue::binance::BinanceVenue::new(self.binance_transport(credentials,proxy),
-            &self.binance_base(&key.exchange_type).unwrap_or_default(),&credentials.secret);
+            &self.binance_base(&key.exchange_type).unwrap_or_default(),&credentials.secret).background();
         fetch(&venue,clock,cutoff,key.exchange_type==VENUES[1],self.binance_pacing()).await
     }
 }

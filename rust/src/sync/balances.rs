@@ -398,7 +398,7 @@ pub(crate) async fn sync_binance_captured<T: Transport>(db: &Db, transport: T, h
     let (secret, now) = (credentials.secret.clone(), clock.now());
     let read = move |exchange_type: String| async move {
         let base = host(&exchange_type).ok_or_else(|| SyncError(format!("api key {key_id} is not a Binance key")))?;
-        let venue = binance::BinanceVenue::new(transport, &base, &secret);
+        let venue = binance::BinanceVenue::new(transport, &base, &secret).background();
         let query = vec![("omitZeroBalances", "true".to_string()), ("recvWindow", binance::READ_RECV_WINDOW.to_string())];
         Ok(venue.signed_get(BINANCE_ACCOUNT_PATH, query, now, MAX_BINANCE_ACCOUNT_BYTES).await)
     };
