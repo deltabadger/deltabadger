@@ -7,6 +7,7 @@ import debounce from "debounce";
 export default class extends Controller {
   // What each field read at its last input event. A field not typed in yet reads what the server drew.
   #seen = new WeakMap();
+  #field = null;
 
   initialize() {
     this.submitLater = debounce(this.#submit.bind(this), 250);
@@ -20,6 +21,7 @@ export default class extends Controller {
     const field = event?.target;
     const before = this.#seen.has(field) ? this.#seen.get(field) : field?.defaultValue;
     if (field) this.#seen.set(field, field.value);
+    this.#field = field;
     // Chrome reads a number field holding "0." as "0": a separator typed at the end leaves the value as it was.
     // Submitting it would answer with the form drawn again from "0", and the separator would be gone, so it waits
     // for the digits after it. A separator that changes the value ("15" into "1.5") is a finished edit.
@@ -31,21 +33,10 @@ export default class extends Controller {
   }
 
   #submit() {
-    const inputElements = this.element.querySelectorAll("input");
-    let someNumericInputHasToBeFilledBeforeSubmit = false;
-
-    for (const inputElement of inputElements) {
-      const value = inputElement.value;
-
-      if (inputElement.type === "number") {
-        // Check if the value is empty, ends with a comma, period, or zero after a comma or period
-        someNumericInputHasToBeFilledBeforeSubmit = /^(?:\d+[,.](?:0*|\d*0)|)$/.test(value);
-        if (someNumericInputHasToBeFilledBeforeSubmit) break;
-      }
-    }
-
-    if (!someNumericInputHasToBeFilledBeforeSubmit) {
-      this.element.requestSubmit();
-    }
+    // Only the field being typed in can be half-typed: an empty value, or one ending in a separator or a zero after it.
+    // Another number field in the form (a basket's weight drawn as "20.0") is a finished value and must not hold the save.
+    const field = this.#field;
+    if (field?.type === "number" && /^(?:\d+[,.](?:0*|\d*0)|)$/.test(field.value)) return;
+    this.element.requestSubmit();
   }
 }
