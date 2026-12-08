@@ -742,6 +742,10 @@ fn group_key(r: &Row) -> Option<GroupKey> { r.group.clone().map(|g| (r.exchange.
 fn fiat_disposal(r: &Row) -> bool { r.quote.as_ref().map(Label::as_str).is_some_and(|q| !q.trim().is_empty() && (fiat(q) || stable(q))) }
 /// `crypto_fee_asset?`.
 fn crypto_fee_asset(r: &Row) -> bool { r.fee_present() && r.fee_currency != r.quote && !r.fee_currency.as_ref().is_some_and(Label::is_fiat) }
+/// The basis a dequeue took from the lots: its tranches' cost. Each tranche took exactly its amount times its lot's
+/// cost per unit, so this is the pool's basis before less after, digit for digit, without summing every lot twice (a
+/// coin with hundreds of lots, leaving for nothing thousands of times, made that the walk's whole cost).
+fn released_basis(tranches: &[Tranche]) -> Result<Dec, FiguresError> { sum(tranches.iter().map(|t| Ok(t.cost.clone()))) }
 fn unit(cost: &Dec, amount: &Dec) -> Result<Dec, FiguresError> { Ok(if amount.is_positive() { cost.div(amount)? } else { Dec::zero() }) }
 
 /// `allocate_shares`: the last share is what is left.
@@ -781,6 +785,7 @@ impl Engine {
     fn key(&self, asset: &Label) -> (Option<String>, Label) { (if self.located { self.venue.clone() } else { None }, asset.clone()) }
     fn lots(&mut self, asset: &Label) -> &mut VecDeque<Lot> { let k = self.key(asset); self.lots.entry(k).or_default() }
     fn held(&mut self, asset: &Label) -> Result<Dec, FiguresError> { sum(self.lots(asset).iter().map(|l| Ok(l.amount.clone()))) }
+    #[cfg(test)]
     fn pool_basis(&mut self, asset: &Label) -> Result<Dec, FiguresError> { sum(self.lots(asset).iter().map(|l| &l.amount * &l.cost_per_unit)) }
 
     /// `basis_released`: what the lots gave up when these coins left, in the order they left.
@@ -821,11 +826,10 @@ impl Engine {
     /// The tracker's override: the difference from the basis the coins carried is theirs to realise.
     fn consume_fee_asset(&mut self, asset: &Label, amount: &Dec) -> Result<(), FiguresError> {
         self.fee_consumed = true;
-        let before = self.pool_basis(asset)?;
-        self.dequeue(asset, amount)?;
+        let (tranches, _) = self.dequeue(asset, amount)?;
         // A stablecoin fee is cash: the cash book pays it, at face, and it gains nothing.
         if asset.is_cash() { return Ok(()); }
-        let released = (&before - &self.pool_basis(asset)?)?;
+        let released = released_basis(&tranches)?;
         let counted = if self.fee_is_cost { Dec::zero() } else { self.fee_value.clone() };
         Engine::add(&mut self.fee_realised, self.venue.clone(), &(&counted - &released)?)
     }
@@ -910,10 +914,11 @@ impl Engine {
     /// took is recorded for money in.
     fn consume_in_kind(&mut self, asset: &Label, amount: &Dec) -> Result<(), FiguresError> {
         let record = !self.paying_trade_fee;
-        let before = self.pool_basis(asset)?;
-        if !asset.is_fiat() && amount.is_positive() && !self.lots(asset).is_empty() { self.dequeue(asset, amount)?; }
+        self.lots(asset); // the asset's entry, empty or not, as summing its pool made it
+        let mut tranches = vec![];
+        if !asset.is_fiat() && amount.is_positive() && !self.lots(asset).is_empty() { tranches = self.dequeue(asset, amount)?.0; }
         if record {
-            let released = (&before - &self.pool_basis(asset)?)?;
+            let released = released_basis(&tranches)?;
             let v = if self.located { self.venue.clone() } else { None };
             self.released.entry((v, asset.clone(), amount.to_s_f())).or_default().push_back(released);
         }
@@ -923,11 +928,11 @@ impl Engine {
     /// The tracker's `shrink_pool_for_transfer_fee`: the fee slice leaves the source; located, the rest of the coins go to
     /// the venue they arrived at, as the lots they were.
     fn transfer(&mut self, r: &Row) -> Result<(), FiguresError> {
-        let before = self.pool_basis(&r.base)?;
-        if let Some(fee) = r.transfer_fee.as_ref().filter(|f| f.is_positive()) { self.dequeue(&r.base, fee)?; }
+        self.lots(&r.base); // the asset's entry, empty or not, as summing its pool made it
+        let mut fee_tranches = vec![];
+        if let Some(fee) = r.transfer_fee.as_ref().filter(|f| f.is_positive()) { fee_tranches = self.dequeue(&r.base, fee)?.0; }
         if r.base.is_cash() { return Ok(()); }
-        let after = self.pool_basis(&r.base)?;
-        self.fee_basis.insert(r.uid, (&before - &after)?);
+        self.fee_basis.insert(r.uid, released_basis(&fee_tranches)?);
         let Some(destination) = r.to_exchange.clone().filter(|d| !d.is_empty()) else { return Ok(()) };
         // A valid link into another label (unknown units at two accounts) re-keys its lots, pooled or within a venue.
         let arrive = r.to_base.clone().filter(|b| *b != r.base);
@@ -2168,5 +2173,61 @@ mod tests {
         let sent = Row { linked: true, to_exchange: Some("alpaca".into()), ..row(1, Kind::Withdrawal, "BTC", "1", "2026-09-02 10:00:00", "kraken") };
         let rows = [bought(0, COIN, "1", "60000", "kraken"), sent, bought(2, SECURITY, "10", "300", "alpaca"), adjust(3, SECURITY, "10")];
         assert_eq!(lots_at(&walked(true, &rows), Some("alpaca")), [pair("1", "60000"), pair("20", "15")]);
+    }
+
+    /// The basis a dequeue releases is its tranches' cost: the pool's basis before less after, digit for digit, for each
+    /// caller: a coin leaving for nothing (whole and partial lots, more than held, nothing held, fiat), a fee in a third
+    /// coin, and a linked transfer whose fee and principal both cut lots.
+    #[test]
+    fn the_released_basis_is_the_pool_before_less_after() {
+        let lots = |e: &mut Engine, venue: &str, coin: &str| {
+            e.venue = Some(venue.into());
+            // Costs of long quotients: 1/3, 2/7, 5/11 … of a dollar per unit.
+            for (i, (amount, cost)) in [("0.3", "100"), ("1.25", "200.000001"), ("0.00000007", "3"), ("2", "777.77")].iter().enumerate() {
+                let r = Row { fiat_value: d(cost).div(&d(["3", "7", "11", "13"][i])).unwrap(), ..row(i, Kind::Buy, coin, amount, T, venue) };
+                e.acquire(&r, false).unwrap();
+            }
+        };
+        let label = |c: &str| -> Label { c.into() };
+        // A coin leaving for nothing.
+        for amount in ["0.3", "1.0000001", "3.55000007", "9", "0.00000001"] {
+            let mut e = Engine::new(true);
+            lots(&mut e, "a", "BTC");
+            let before = e.pool_basis(&label("BTC")).unwrap();
+            e.consume_in_kind(&label("BTC"), &d(amount)).unwrap();
+            let after = e.pool_basis(&label("BTC")).unwrap();
+            let released = e.released.values().next().and_then(|q| q.back()).unwrap().to_s_f();
+            assert_eq!(released, (&before - &after).unwrap().to_s_f(), "{amount}");
+        }
+        // Nothing held, and fiat: nothing released, a positive zero.
+        for coin in ["ETH", "EUR"] {
+            let mut e = Engine::new(true);
+            e.venue = Some("a".into());
+            e.consume_in_kind(&label(coin), &d("1")).unwrap();
+            assert_eq!(e.released.values().next().and_then(|q| q.back()).unwrap().to_s_f(), "0.0", "{coin}");
+            assert!(e.lots.contains_key(&(Some("a".into()), label(coin))), "the entry, as summing the pool made it");
+        }
+        // A fee in a third coin: realised is the value counted less the basis released.
+        let mut e = Engine::new(true);
+        lots(&mut e, "a", "BNB");
+        let before = e.pool_basis(&label("BNB")).unwrap();
+        e.fee_is_cost = true;
+        e.consume_fee_asset(&label("BNB"), &d("1.40000003")).unwrap();
+        let after = e.pool_basis(&label("BNB")).unwrap();
+        assert_eq!(e.fee_asset_realised_at("a").to_s_f(), (&Dec::zero() - &(&before - &after).unwrap()).unwrap().to_s_f());
+        // A linked transfer: the fee's basis is released, the principal's moves to the other venue as the lots it was.
+        let mut e = Engine::new(true);
+        lots(&mut e, "a", "BTC");
+        let before = e.pool_basis(&label("BTC")).unwrap();
+        let sent = Row { linked: true, to_exchange: Some("b".into()), transfer_fee: Some(d("0.30000001")), ..row(9, Kind::Withdrawal, "BTC", "2.5", T, "a") };
+        e.transfer(&sent).unwrap();
+        let after_a = e.pool_basis(&label("BTC")).unwrap();
+        e.venue = Some("b".into());
+        let at_b = e.pool_basis(&label("BTC")).unwrap();
+        let fee = e.fee_basis.get(&9).unwrap();
+        let (moved, _) = e.moved.get(&9).unwrap();
+        assert_eq!(moved.to_s_f(), at_b.to_s_f());
+        assert_eq!((&(&before - &after_a).unwrap() - moved).unwrap().to_s_f(), fee.to_s_f());
+        assert!(fee.is_positive() && moved.is_positive());
     }
 }
