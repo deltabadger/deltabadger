@@ -110,7 +110,8 @@ pub struct Incomplete { pub account: AccountRow, pub why: Why }
 /// tracker states what the balances say and withholds what the history decides (cost, returns, fees), for every scope.
 /// An account no key can read keeps its rows as final history (as a deleted key's); a venue with no ledger import has
 /// nothing to complete; a reader that completed an import at its current credential is complete while it imports more
-/// (an incremental run), until a run fails.
+/// (an incremental run), until a run fails, and from then until one succeeds: a failed run may have stored part of what it
+/// read, and a retry under way has not stored the rest yet.
 pub fn incomplete(c: &Connection, user: i64) -> Result<Vec<Incomplete>, EngineError> {
     let mut out = vec![];
     for account in accounts(c, user, &Scope::All, false, true)? {
@@ -122,7 +123,7 @@ pub fn incomplete(c: &Connection, user: i64) -> Result<Vec<Incomplete>, EngineEr
             Some(_) if s.last_error.as_deref().is_some_and(|e| e.starts_with("dropped past its ")) => Why::Running,
             Some(_) if venue.as_deref() == Some("Exchanges::Kraken") && s.last_error.as_deref().is_some_and(|e| e.contains("EGeneral:Permission denied")) => Why::KrakenPermission,
             Some(_) => Why::Stopped(s.last_error_at.unwrap_or_default()),
-            None if ledger_current_for(c, id)? => continue,
+            None if ledger_current_for(c, id)? && !(s.incomplete_since.is_some() && s.failing()) => continue,
             None => Why::Running,
         };
         out.push(Incomplete { account, why });

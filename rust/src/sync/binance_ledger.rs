@@ -774,9 +774,11 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
     let mut from_entry = 0;
     while from_entry < entries.len() {
         if let Some(batch) = batches.remove(&from_entry) {
-            let key = key.clone();
+            // Stamped when stored, not when the read began: a read across midnight invalidates from the store's day, and
+            // keeps the snapshots the runner published for the new day meanwhile.
+            let (key, stored_at) = (key.clone(), clock.now());
             let out = match super::commit_bots_for_ciphered(db, version, move |c, cipher| {
-                binance_writer::store(c, cipher, &key, &batch, now).map(|out| (out, false))
+                binance_writer::store(c, cipher, &key, &batch, stored_at).map(|out| (out, false))
             }).await {
                 Ok(out) => out,
                 Err(error) if error.0.starts_with("Binance A12 unresolved:") => return fail(error.0, true, false).await,

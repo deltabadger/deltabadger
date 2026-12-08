@@ -3171,6 +3171,98 @@ async fn a_rate_limited_binance_read_beside_the_runner_reads_again_within_its_ca
     }
 }
 
+/// A completed import whose next run failed (it may have stored part of what it read) stays incomplete while the retry's
+/// read waits beside the runner: starting that read is no success, and the tracker withholds what the history decides.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_import_stays_incomplete_while_its_retry_reads() {
+    let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(3))).await;
+    let key = t.s.api_key_id;
+    let scope = key.to_string();
+    for (round, at) in [(0, "2026-09-20T03:00:00Z"), (1, "2026-09-20T04:00:00Z")] {
+        let sched = t.scheduler(t.job(), vec![], None);
+        let wakers = sched.wakers();
+        let clock = FixedClock(at.parse().unwrap());
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+            let asked = t.asked("/api/v3/myTrades").await;
+            wakers.wake(jobs::LEDGER_SYNC, Some(&scope), None);
+            if round == 0 { until(|| async { t.imported() }).await; }
+            else {
+                until(|| async { t.asked("/api/v3/myTrades").await > asked }).await;
+                until(|| async { record(t.dir.path(), jobs::LEDGER_SYNC, key)[0] == "2026-09-20T04:00" }).await;
+                let c = t.db();
+                let incomplete = deltabadger::sync::cache::incomplete(&c, t.s.user_id).unwrap();
+                assert!(matches!(incomplete.as_slice(), [i] if matches!(i.why, deltabadger::sync::cache::Why::Running)), "still incomplete while the retry reads");
+            }
+            stop.send(true).unwrap();
+        });
+        ended.unwrap();
+        if round == 0 {
+            // The next run failed after it began storing.
+            let c = t.db();
+            assert!(deltabadger::sync::cache::incomplete(&c, t.s.user_id).unwrap().is_empty(), "complete after the import");
+            deltabadger::jobs::state::mark_incomplete(&c, jobs::LEDGER_SYNC, Some(&scope), "2026-09-20T03:30:00Z".parse().unwrap()).unwrap();
+            deltabadger::jobs::state::record_error(&c, jobs::LEDGER_SYNC, Some(&scope), "2026-09-20T03:31:00Z".parse().unwrap(), "Binance A12 unresolved: test").unwrap();
+        }
+    }
+}
+
+/// A read that began before UTC midnight and is stored after it: the store invalidates from its own day, so the new day's
+/// snapshot the runner published meanwhile stays.
+#[tokio::test(flavor = "current_thread")]
+async fn a_binance_read_across_midnight_keeps_the_new_days_snapshot() {
+    use wiremock::{matchers::{method, path}, Mock, ResponseTemplate};
+    let t = beside(&["BTCUSDT"], ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(2))).await;
+    let ms = 1_788_220_800_000_i64;
+    Mock::given(method("GET")).and(path("/sapi/v1/asset/dribblet")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "total": 1, "userAssetDribblets": [
+        { "transId": "p1", "operateTime": ms, "totalTransferedAmount": "0.1", "totalServiceChargeAmount": "0.01",
+          "userAssetDribbletDetails": [{ "transId": "x1", "fromAsset": "DOGE", "amount": "10", "transferedAmount": "0.1", "serviceChargeAmount": "0.01", "operateTime": ms }] }] })))
+        .with_priority(1).mount(&t.server).await;
+    let now = Rc::new(Cell::new("2026-09-20T23:59:30Z".parse().unwrap()));
+    let clock = HandClock(now.clone());
+    let sched = t.scheduler(t.job(), vec![], None);
+    let wakers = sched.wakers();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let key = t.s.api_key_id;
+    let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+        wakers.wake(jobs::LEDGER_SYNC, Some(&key.to_string()), None);
+        until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+        now.set("2026-09-21T00:00:30Z".parse().unwrap());
+        t.db().execute("INSERT INTO portfolio_snapshots(user_id,date,created_at,updated_at) VALUES (?1,'2026-09-21','2026-09-21','2026-09-21')", [t.s.user_id]).unwrap();
+        until(|| async { t.imported() }).await;
+        stop.send(true).unwrap();
+    });
+    ended.unwrap();
+    let c = t.db();
+    let dust: i64 = c.query_row("SELECT count(*) FROM account_transactions WHERE tx_id LIKE 'dust-x1-%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(dust, 2, "the dust conversion was stored");
+    let kept: i64 = c.query_row("SELECT count(*) FROM portfolio_snapshots WHERE user_id = ?1 AND date = '2026-09-21'", [t.s.user_id], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 1, "the new day's snapshot stays");
+}
+
+/// A wide read that cannot be prepared (a stored trade with an unreadable time) fails as the inline read does: the
+/// error is recorded and the tracker walks again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_binance_read_that_cannot_be_prepared_wakes_the_tracker() {
+    let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([]))).await;
+    t.db().execute("INSERT INTO account_transactions(user_id,exchange_id,api_key_id,entry_type,base_currency,base_amount,quote_currency,quote_amount,tx_id,transacted_at,raw_data,manual_values,created_at,updated_at)
+                    VALUES (?1,?2,?3,0,'BTC',0.001,'USDT',60,'BTCUSDT-1-1','not a time','{}','{}','2026-09-01','2026-09-01')", [t.s.user_id, t.s.exchange_id, t.s.api_key_id]).unwrap();
+    let sched = t.scheduler(t.job(), vec![], None);
+    let wakers = sched.wakers();
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let key = t.s.api_key_id;
+    let user = t.s.user_id;
+    let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+        wakers.wake(jobs::LEDGER_SYNC, Some(&key.to_string()), None);
+        until(|| async { record(t.dir.path(), jobs::LEDGER_SYNC, key)[2] != "none" }).await;
+        until(|| async { record(t.dir.path(), "tracker_ledger", user)[0] != "never" || record(t.dir.path(), "tracker_ledger", user)[2] != "none" }).await;
+        stop.send(true).unwrap();
+    });
+    ended.unwrap();
+    assert_eq!(t.asked("/api/v3/myTrades").await, 0, "nothing was read");
+}
+
 /// An import whose last run failed shows as stopped; once a run begins a read beside the runner it is under way again
 /// (not stopped) while the read waits. The tracker's own coverage of an unstamped import is the publish change's.
 #[tokio::test(flavor = "current_thread")]
@@ -3182,7 +3274,7 @@ async fn a_binance_read_beside_the_runner_is_an_import_under_way() {
         let scope = key.to_string();
         deltabadger::jobs::state::mark_incomplete(&c, jobs::LEDGER_SYNC, Some(&scope), "2026-09-20T02:00:00Z".parse().unwrap()).unwrap();
         deltabadger::jobs::state::record_error(&c, jobs::LEDGER_SYNC, Some(&scope), "2026-09-20T02:30:00Z".parse().unwrap(), "dropped past its 3600s deadline").unwrap();
-        assert_eq!(deltabadger::sync::cache::stopped(&c, t.s.user_id).unwrap().len(), 1, "a failed import is stopped");
+        assert!(deltabadger::sync::cache::stopped(&c, t.s.user_id).unwrap(), "a failed import is stopped");
     }
     let sched = t.scheduler(t.job(), vec![], None);
     let wakers = sched.wakers();
@@ -3192,7 +3284,7 @@ async fn a_binance_read_beside_the_runner_is_an_import_under_way() {
         wakers.wake(jobs::LEDGER_SYNC, Some(&key.to_string()), None);
         until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
         let c = t.db();
-        assert!(deltabadger::sync::cache::stopped(&c, t.s.user_id).unwrap().is_empty(), "under way while the read waits");
+        assert!(!deltabadger::sync::cache::stopped(&c, t.s.user_id).unwrap(), "under way while the read waits");
         assert_eq!(t.stored(), 0);
         until(|| async { t.imported() }).await;
         stop.send(true).unwrap();

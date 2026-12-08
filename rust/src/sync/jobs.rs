@@ -510,13 +510,15 @@ impl<C: Connect> Job for LedgerSync<C> {
                     // A wide read of the scheduler's job: begun beside the runner, which this run leaves at once.
                     Some(LedgerSync::Binance) if self.beside && !narrow => {
                         let base = self.venues.binance_base(&venue).unwrap_or_default();
-                        let prepared = match crate::sync::binance_ledger::prepare(&cx.db, self.key_id, &version, false, cx.clock.now()).await {
-                            Ok(prepared) => prepared,
-                            Err(SyncError(e)) => return Outcome::Failed(e),
-                        };
-                        let (task, done) = self.begin(&cx, prepared, self.venues.binance_transport(&credentials, proxy.as_deref()), base, credentials.secret.clone(), version.clone(), entry);
-                        *self.read.borrow_mut() = Some(Beside { task, done, version: version.clone(), entry, deferred: vec![] });
-                        return Outcome::NothingNew;
+                        // One it cannot prepare (an unreadable stored row) fails as the inline read does: the tracker is woken.
+                        match crate::sync::binance_ledger::prepare(&cx.db, self.key_id, &version, false, cx.clock.now()).await {
+                            Err(e) => Err(e),
+                            Ok(prepared) => {
+                                let (task, done) = self.begin(&cx, prepared, self.venues.binance_transport(&credentials, proxy.as_deref()), base, credentials.secret.clone(), version.clone(), entry);
+                                *self.read.borrow_mut() = Some(Beside { task, done, version: version.clone(), entry, deferred: vec![] });
+                                return Outcome::NothingNew;
+                            }
+                        }
                     }
                     Some(LedgerSync::Binance) => {
                         // A read that met Binance's rate limit wrote nothing and recorded nothing: it is read again inside
