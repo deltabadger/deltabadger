@@ -222,7 +222,8 @@ pub(super) fn render_pair(c: &Connection, p: &crate::figures::pair::Pair, sales:
             if !hidden { out.push_str(&format!("        <td>{}</td>\n", escape(&printed(&p.amount.round(i64::from(max(base_decimals)))?)))); }
             let average = p.average.as_ref().map(|a| a.round(i64::from(max(price_decimals)))).transpose()?;
             out.push_str(&format!("        <td>{}</td>\n", average.map_or_else(|| NO_VALUE.to_string(), |a| quoted(&printed(&a)))));
-            let pnl = m.pnl.as_ref().filter(|_| !stale);
+            // D-SELL-ONLY-ROW: a bot that only sells has no P/L of its orders' (its tile states the cost-based one).
+            let pnl = m.pnl.as_ref().filter(|_| !stale && !crate::figures::basis::sells_only(&s.orders));
             if !hidden {
                 let value = if stale { NO_VALUE.to_string() } else { quoted(&format_value(&m.total_amount_value_in_quote, max(quote_decimals))?) };
                 out.push_str(&format!("          <td>\n              {value}\n          </td>\n"));
