@@ -19,7 +19,7 @@ pub fn all_with<C:Connect+Clone+'static,T:Transport+'static>(venues:C,api:Rc<Opt
         let id=scope.and_then(|s|s.parse::<i64>().ok()).filter(|id|*id>0).ok_or("invalid job scope")?;
         let job:Box<dyn Job>=match name{
             jobs::API_KEY_VALIDATOR=>Box::new(jobs::Validator{venues:venues.clone(),key_id:id}),
-            jobs::LEDGER_SYNC=>Box::new(jobs::LedgerSync::new(venues.clone(),id)),
+            jobs::LEDGER_SYNC=>Box::new(jobs::LedgerSync::new(venues.clone(),id).beside()),
             jobs::BALANCE_SYNC=>Box::new(jobs::BalanceSync::new(venues.clone(),prices.clone(),id)),
             super::reference::ASSET_DATA=>Box::new(super::reference::AssetData{cg:super::coingecko::live_clients(),asset:id}),
             super::asset_color::NAME=>Box::new(super::asset_color::InferColor::new(id)),

@@ -176,7 +176,7 @@ pub fn windows(start: i64, end: i64, days: i64) -> Vec<(i64, i64)> {
 
 /// A read that failed: the text the key records, and whether 2.x would have raised (a malformed answer) rather
 /// than returned the venue's failure.
-pub(super) type Fail = (String, bool);
+pub(crate) type Fail = (String, bool);
 
 pub(super) fn page_of(text: &str, what: &str, nodes: usize) -> Result<Node, Fail> {
     match wire::read(text, &mut Budget(nodes), None) {
@@ -400,11 +400,11 @@ fn held(text: &str) -> Result<Vec<String>, Fail> {
 }
 
 /// `seen`: the newest row time 2.x's read of the same venue returns (AccountTransactionSync's `max_seen`).
-struct Fetched { entries: Vec<Entry>, identities: Vec<(usize, Input)>, pending: Option<DateTime<Utc>>, seen: Option<DateTime<Utc>> }
+pub(crate) struct Fetched { entries: Vec<Entry>, identities: Vec<(usize, Input)>, pending: Option<DateTime<Utc>>, seen: Option<DateTime<Utc>> }
 
 /// Every read of the run; no database handle in reach.
 /// `narrow`: an order-woken incremental run, which reads only the traded pairs (`narrow_symbols`).
-async fn fetch<T: Transport>(venue: &BinanceVenue<T>, clock: &dyn Clock, pacing: Pacing, from: i64, start: &Start, full: bool, narrow: bool) -> Result<Fetched, Fail> {
+async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, from: i64, start: &Start, full: bool, narrow: bool) -> Result<Fetched, Fail> {
     let us = start.key.exchange_type == BINANCE_US;
     let now = clock.now();
     let mut t = Transfers::default();
@@ -488,7 +488,7 @@ async fn fetch<T: Transport>(venue: &BinanceVenue<T>, clock: &dyn Clock, pacing:
 }
 
 /// One signed GET whose answer is an object.
-async fn object_at<T: Transport>(venue: &BinanceVenue<T>, clock: &dyn Clock, path: &'static str, query: Vec<(&'static str, String)>) -> Result<Raw, Fail> {
+async fn object_at<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, path: &'static str, query: Vec<(&'static str, String)>) -> Result<Raw, Fail> {
     let text = venue.signed_get(path, query, clock.now(), MAX_PAGE_BYTES).await.map_err(|e| (e, false))?;
     tokio::task::spawn_blocking(move || page_of(&text, path, MAX_PAGE_NODES).and_then(|node| Raw::from_node(&node).map_err(|_| (format!("unreadable {path}"), true))))
         .await.unwrap_or_else(|_| Err(("reading the venue's answer was interrupted".into(), true)))
@@ -522,7 +522,7 @@ fn total(page: &Raw) -> i64 {
 /// #import_convert_trades, #import_fiat_payments, #import_dust_conversions, #import_dividends, #import_earn_rewards and
 /// #import_earn_subscriptions, in 2.x's order, each walked from `since` (a full sync: from the source's opening) to now.
 /// `us`: Binance.US's list (Exchanges::BinanceUs makes every one but #import_dividends a no-op).
-async fn others<T: Transport>(venue: &BinanceVenue<T>, clock: &dyn Clock, pacing: Pacing, since: Option<i64>, us: bool) -> Result<(Vec<Entry>, Vec<(usize, Input)>), Fail> {
+async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, since: Option<i64>, us: bool) -> Result<(Vec<Entry>, Vec<(usize, Input)>), Fail> {
     let now = ms(clock.now());
     let recv = || ("recvWindow", READ_RECV_WINDOW.to_string());
     let mut entries = vec![];
@@ -703,9 +703,44 @@ pub(crate) async fn throttled(db: &Db, key_id: i64, credentials: &Credentials, v
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &str, key_id: i64, credentials: &Credentials, clock: &dyn Clock, pacing: Pacing,
                                                 version: &crate::engine::model::CredentialVersion, narrow: bool, hold: Option<&std::cell::Cell<bool>>) -> Result<Result<Outcome, Failure>, SyncError> {
-    let now = clock.now();
+    let prepared = prepare(db, key_id, version, narrow, clock.now()).await?;
+    let venue = BinanceVenue::new(transport, base, &credentials.secret).background();
+    let fetched = read(&venue, clock, pacing, &prepared).await;
+    store(db, key_id, credentials, clock, version, prepared, fetched, venue.rate_limited(), hold).await
+}
+
+/// What one read starts from: the stored rows' state it is read against, and the moment it began (the watermark never
+/// passes it). Owned, so a read may run apart from the job that prepared it (`sync::jobs`, a wide read beside the runner).
+pub(crate) struct Prepared { start: Start, full: bool, narrow: bool, from: i64, now: DateTime<Utc> }
+impl Prepared {
+    /// When the read began: what a wide completion may say it covers.
+    pub(crate) fn began(&self) -> DateTime<Utc> { self.now }
+    /// The key's `last_synced_at` the read was prepared against, in microseconds.
+    pub(crate) fn raw_watermark(&self) -> Option<i64> { self.start.raw_watermark }
+}
+
+/// `sync_captured`'s first phase: the stored state, read in one phase. `now`: the run's start.
+pub(crate) async fn prepare(db: &Db, key_id: i64, version: &crate::engine::model::CredentialVersion, narrow: bool, now: DateTime<Utc>) -> Result<Prepared, SyncError> {
     let captured = version.clone();
     let start = phase(db, move |c| start(c, key_id, &captured, narrow)).await?;
+    let full = start.watermark.is_none();
+    let narrow = narrow && !full;
+    // Transfers from the watermark (never past now) less the overlap, else from Binance's opening; no 80-day floor.
+    let from = start.watermark.map_or(HISTORY_FROM_MS, |w| ms(w.min(now) - Duration::hours(OVERLAP_HOURS)));
+    Ok(Prepared { start, full, narrow, from, now })
+}
+
+/// Every read of the run, with no database in reach.
+pub(crate) async fn read<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, p: &Prepared) -> Result<Fetched, Fail> {
+    fetch(venue, clock, pacing, p.from, &p.start, p.full, p.narrow).await
+}
+
+/// `sync_captured`'s last phase: a failed read is the key's sync error (or held, `hold`, when `limited`: it met Binance's
+/// rate limit); a whole one is stored, all or nothing per write unit, and moves the watermark.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock: &dyn Clock, version: &crate::engine::model::CredentialVersion, prepared: Prepared,
+                          fetched: Result<Fetched, Fail>, limited: bool, hold: Option<&std::cell::Cell<bool>>) -> Result<Result<Outcome, Failure>, SyncError> {
+    let Prepared { start, narrow, now, .. } = prepared;
     let user_id = start.key.user_id;
     let fail = |text: String, raised: bool, limited: bool| {
         let (creds, now) = (credentials.clone(), clock.now());
@@ -718,14 +753,9 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &st
             Ok::<_, SyncError>(Err(Failure { error, raised }))
         }
     };
-    let full = start.watermark.is_none();
-    let narrow = narrow && !full;
-    // Transfers from the watermark (never past now) less the overlap, else from Binance's opening; no 80-day floor.
-    let from = start.watermark.map_or(HISTORY_FROM_MS, |w| ms(w.min(now) - Duration::hours(OVERLAP_HOURS)));
-    let venue = BinanceVenue::new(transport, base, &credentials.secret).background();
-    let fetched = match fetch(&venue, clock, pacing, from, &start, full, narrow).await {
+    let fetched = match fetched {
         Ok(fetched) => fetched,
-        Err((text, raised)) => return fail(text, raised, venue.rate_limited()).await,
+        Err((text, raised)) => return fail(text, raised, limited).await,
     };
     let (prior, raw_watermark) = (start.watermark, start.raw_watermark);
     let key = Arc::new(start.key);
