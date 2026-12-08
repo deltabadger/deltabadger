@@ -459,7 +459,7 @@ async fn a_sell_only_bot_states_no_pnl_of_its_orders_and_adds_none_to_the_total(
     let c = rusqlite::Connection::open(&install.file).unwrap();
     let Called::Done(details) = reads::plan(&c, &install.app, 1, "get_bot_details", &json!({"bot_id": 3})).unwrap() else { panic!("details fetch") };
     let text = details["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("P/L: Not available for a bot that only sells (its realised P/L is on the bot's page)") && !text.contains("P/L: +"), "{text}");
+    assert!(text.contains("P/L: Not available for a bot that only sells (its realised P/L is on the bot's page when its cost is known)") && !text.contains("P/L: +"), "{text}");
     assert_eq!(details["structuredContent"]["metrics"]["pnl"], Value::Null, "{details}");
     let Called::Done(buyer) = reads::plan(&c, &install.app, 1, "get_bot_details", &json!({"bot_id": 1})).unwrap() else { panic!("details fetch") };
     assert!(buyer["content"][0]["text"].as_str().unwrap().contains("P/L: +"), "{buyer}");

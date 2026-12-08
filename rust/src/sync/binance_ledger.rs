@@ -856,36 +856,44 @@ pub async fn backfill<T: Transport>(db: &Db, transport: T, base: &str, key_id: i
         let (k, name_, coins) = (key.clone(), name.clone(), BTreeSet::from([s.base.clone(), s.quote.clone()]));
         let (lowest, filed) = phase(db, move |c| Ok((lowest_api_trade(c, &k, &name_)?, filed_on(c, &k, &coins)?))).await?;
         let lowest = lowest.ok_or_else(|| SyncError(format!("{name}: no trade of it is stored; the sync reads it whole")))?;
-        if filed { return Err(SyncError(format!("{name}: a file import holds rows of {} or {}; nothing stored", s.base, s.quote))); }
+        if filed { return Err(SyncError(format!("{name}: a file import holds rows of its coins; nothing stored"))); }
         pairs.push((name.clone(), s.base.clone(), s.quote.clone(), lowest));
     }
     let mut read = vec![];
-    let mut calls = 0;
+    let (mut calls, mut held) = (0, 0);
     for (name, base, quote, lowest) in pairs {
         let mut entries = vec![];
         let mut from_id = 0;
-        'pages: loop {
+        loop {
             if calls > 0 { tokio::time::sleep(pacing.trades).await; }
             calls += 1;
             let query = vec![("symbol", name.clone()), ("fromId", from_id.to_string()), ("limit", PAGE.to_string()), ("recvWindow", READ_RECV_WINDOW.to_string())];
             let text = venue.signed_get(TRADES_PATH, query, clock.now(), MAX_PAGE_BYTES).await.map_err(|_| unreadable(&name))?;
             let trades = page_of(&text, "trade", MAX_PAGE_NODES).and_then(|node| objects(&node, "trade")).map_err(|_| unreadable(&name))?;
-            let mut last = None;
+            let (mut last, mut reached) = (None, false);
             for raw in &trades {
                 let id = integer(raw, "id", "trade").map_err(|_| unreadable(&name))?;
                 if id < from_id || last.is_some_and(|l| id <= l) { return Err(SyncError(format!("{name}: the trade list's ids do not advance: nothing stored"))); }
-                if id >= lowest { break 'pages; }
+                if id >= lowest { reached = true; break; }
                 last = Some(id);
                 entries.extend(normalize_trade(raw, &name, &base, &quote).map_err(|_| unreadable(&name))?);
             }
-            if entries.len() > MAX_ENTRIES { return Err(SyncError(format!("{name}: more than {MAX_ENTRIES} ledger entries: nothing stored"))); }
-            match (trades.len() < PAGE, last) { (true, _) | (_, None) => break, (false, Some(l)) => from_id = l + 1 }
+            // Every pair read so far is held until all are stored: the cap counts them all.
+            if held + entries.len() > MAX_ENTRIES { return Err(SyncError(format!("{name}: more than {MAX_ENTRIES} ledger entries in one run: nothing stored"))); }
+            match (reached || trades.len() < PAGE, last) { (true, _) | (_, None) => break, (false, Some(l)) => from_id = l + 1 }
         }
-        // Every coin these fills move: a file row on any of them may be one of them.
-        let coins: BTreeSet<String> = entries.iter().flat_map(|e| [e.base_currency.as_deref(), e.quote_currency.as_deref(), e.fee_currency.as_deref()])
-            .flatten().map(str::to_string).collect();
+        held += entries.len();
+        // Every coin these fills move (a commission's only when one was charged): a file row on any of them may be one of
+        // them. A file row carrying one of their ids would take that fill's place as a duplicate by id.
+        let coins: BTreeSet<String> = entries.iter().flat_map(|e| {
+            let fee = e.fee_amount.as_ref().is_some_and(|f| !f.is_zero()).then_some(e.fee_currency.as_deref()).flatten();
+            [e.base_currency.as_deref(), e.quote_currency.as_deref(), fee]
+        }).flatten().map(str::to_string).collect();
+        let ids: Vec<String> = entries.iter().filter_map(|e| e.tx_id.clone()).collect();
         let k = key.clone();
-        if phase(db, move |c| filed_on(c, &k, &coins)).await? { return Err(SyncError(format!("{name}: a file import holds rows of a coin its trades move; nothing stored"))); }
+        let (filed, taken) = phase(db, move |c| Ok((filed_on(c, &k, &coins)?, filed_id(c, &k, &ids)?))).await?;
+        if filed { return Err(SyncError(format!("{name}: a file import holds rows of a coin its trades move; nothing stored"))); }
+        if taken { return Err(SyncError(format!("{name}: a file import holds a row with one of its trades' ids; nothing stored"))); }
         read.push((name, entries));
     }
     let mut out = vec![];
@@ -923,6 +931,14 @@ fn lowest_api_trade(c: &Connection, key: &Key, symbol: &str) -> Result<Option<i6
         if let Some((name, id)) = tx_id?.as_deref().and_then(trade_cursor) { if name == symbol { lowest = Some(lowest.map_or(id, |l| l.min(id))); } }
     }
     Ok(lowest)
+}
+
+/// Whether the key's account holds a row a file wrote carrying one of `ids`.
+fn filed_id(c: &Connection, key: &Key, ids: &[String]) -> Result<bool, SyncError> {
+    let ids = serde_json::to_string(ids).map_err(|e| SyncError(e.to_string()))?;
+    Ok(c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM account_transactions a WHERE a.user_id = ?1 AND a.exchange_id = ?2 AND {} AND {} AND {} IN (SELECT value FROM json_each(?3)))",
+                            key.scope.rows("a"), filed_sql(c)?, key.scope.row_id("a")),
+                   params![key.user_id, key.exchange_id, ids], |r| r.get::<_, bool>(0))?)
 }
 
 /// Whether the key's account holds a row a file wrote whose base, quote or fee coin is one of `coins`, in any case.

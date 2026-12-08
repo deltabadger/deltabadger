@@ -3347,14 +3347,19 @@ mod binance_backfill {
         (dir, c, s.api_key_id, s.user_id)
     }
 
-    fn trade(id: i64) -> Value {
-        json!({ "id": id, "orderId": 7, "time": 1_788_000_000_000i64 + id * 1000, "qty": "1", "quoteQty": "10", "commission": "0", "commissionAsset": "BNB", "isBuyer": true })
+    fn trade(id: i64) -> Value { charged(id, "0") }
+
+    /// A trade whose commission, in BNB, is `commission`.
+    fn charged(id: i64, commission: &str) -> Value {
+        json!({ "id": id, "orderId": 7, "time": 1_788_000_000_000i64 + id * 1000, "qty": "1", "quoteQty": "10", "commission": commission, "commissionAsset": "BNB", "isBuyer": true })
     }
 
     /// Binance's answers: the pair, and its trades 1 to 4 from id 0 (twice, for a second run).
-    fn venue() -> ScriptedTransport {
+    fn venue() -> ScriptedTransport { venue_charging("0") }
+
+    fn venue_charging(commission: &str) -> ScriptedTransport {
         let info = ok(json!({ "symbols": [{ "symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT", "status": "TRADING" }] }));
-        let trades = ok(json!([trade(1), trade(2), trade(3), trade(4)]));
+        let trades = ok(json!([charged(1, commission), charged(2, commission), trade(3), trade(4)]));
         ScriptedTransport::from_script(&json!({ "GET /api/v3/exchangeInfo": [info.clone(), info], "GET /api/v3/myTrades": [trades.clone(), trades] }))
     }
 
@@ -3424,28 +3429,35 @@ mod binance_backfill {
                   rusqlite::params![user, exchange, key, tx_id, coin, fee]).unwrap();
     }
 
-    /// A file row's id never sets where the read stops: a restored ETH row carrying BTCUSDT's id 1 leaves the stop at 3,
-    /// so trade 2 is stored (trade 1 is that row's id already: a duplicate by the sync's own rule).
+    /// A file row's id never sets where the read stops (a restored ETH row carrying BTCUSDT's id 1 leaves the stop at 3,
+    /// so trades 1 and 2 are read), and a file row holding a fill's id refuses the pair: that fill would be counted a
+    /// duplicate of it. Nothing is stored.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_file_rows_id_does_not_set_the_stop() {
+    async fn a_file_rows_id_neither_sets_the_stop_nor_takes_a_fills_place() {
         let (dir, c, key, user) = binance();
         file_row(&c, key, "ETH", None, Some("BTCUSDT-7-1"));
-        assert_eq!(backfill(&dir, &c, key, &venue()).await.unwrap(), [Backfilled { symbol: "BTCUSDT".into(), inserted: 1, duplicates: 1 }]);
-        assert_eq!(trade_ids(&c, user), ["BTCUSDT-7-1", "BTCUSDT-7-2", "BTCUSDT-7-3", "BTCUSDT-7-4"]);
+        let t = venue();
+        assert!(backfill(&dir, &c, key, &t).await.unwrap_err().0.contains("a row with one of its trades' ids"));
+        assert_eq!(from_ids(&t), ["0"], "read up to the venue's own lowest, 3");
+        assert_eq!(trade_ids(&c, user), ["BTCUSDT-7-1", "BTCUSDT-7-3", "BTCUSDT-7-4"]);
     }
 
     /// A file's coin in another case, and a file row whose fee is a coin the fills charge (BNB), refuse the pair; the
-    /// second is found once the trades are read, before anything is stored.
+    /// second is found once the trades are read, before anything is stored. A commission of nothing charges no coin.
     #[tokio::test(flavor = "current_thread")]
     async fn a_file_row_in_another_case_or_on_the_fills_fee_coin_refuses_the_pair() {
         for (coin, fee, read) in [("btc", None, false), ("XRP", Some("bnb"), true)] {
             let (dir, c, key, user) = binance();
             file_row(&c, key, coin, fee, None);
-            let t = venue();
+            let t = venue_charging("0.001");
             assert!(backfill(&dir, &c, key, &t).await.unwrap_err().0.contains("a file import holds rows"), "{coin}");
             assert_eq!(!from_ids(&t).is_empty(), read, "{coin}");
             assert_eq!(trade_ids(&c, user).len(), 2, "{coin}: nothing stored");
         }
+        let (dir, c, key, user) = binance();
+        file_row(&c, key, "XRP", Some("bnb"), None);
+        assert_eq!(backfill(&dir, &c, key, &venue()).await.unwrap(), [Backfilled { symbol: "BTCUSDT".into(), inserted: 2, duplicates: 0 }], "no BNB charged");
+        assert_eq!(trade_ids(&c, user).len(), 4);
     }
 
     /// Binance's own words never reach the error text.

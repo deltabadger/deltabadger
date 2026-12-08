@@ -341,7 +341,7 @@ async fn a_sell_only_bot_states_no_pnl_of_its_orders() {
     let steps=read(grid.join("m3_r4_signal_known_price").join("steps.json"));
     let got=play(copy.path(),steps.as_array().unwrap(),None).await;
     let bodies=got["responses"].as_array().unwrap().iter().map(|r|r["body"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    let why="P/L: Not available for a bot that only sells (its realised P/L is on the bot's page)";
+    let why="P/L: Not available for a bot that only sells (its realised P/L is on the bot's page when its cost is known)";
     assert!(bodies[2].contains(why)&&!bodies[2].contains("P/L: +"),"details {}",bodies[2]);
     assert!(bodies[3].contains(&format!("| {why} | Invested:"))&&bodies[3].contains("Global P/L"),"summary {}",bodies[3]);
 }

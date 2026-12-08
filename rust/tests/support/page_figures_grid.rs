@@ -1052,7 +1052,7 @@ async fn figures_fragments_match_the_v2_page_partials() {
                 // This grid renders `actual` with a page's token ("token"); a real broadcast has none, as 2.x's has none.
                 let payload = if name == "redeploy_halt" || name.starts_with("framed_rebalance_halt") { payload.replace(GRID_TOKEN_FIELD, "") } else { payload };
                 let payload=common::html::without_rebalance_attestation(&payload,&c);
-                if SELL_ONLY_PAIRS.contains(&name) && target == "metrics" { assert_eq!(sell_only_table(&payload), sell_only_table(wanted[1].as_str().unwrap()), "{name} broadcast metrics"); continue; }
+                if SELL_ONLY_PAIRS.contains(&name) && target == "metrics" { assert_eq!(sell_only_table(&payload, false), sell_only_table(wanted[1].as_str().unwrap(), true), "{name} broadcast metrics"); continue; }
                 // D-SELL-ONLY-TILE: no percentage of nothing. D-SELL-ONLY-CHART: the series are this build's own.
                 if SELL_ONLY_PAIRS.contains(&name) && target.starts_with("pnl_bots_") {
                     let tile = sell_only_tile(target.trim_start_matches("pnl_bots_signal_"));
@@ -1087,7 +1087,7 @@ async fn figures_fragments_match_the_v2_page_partials() {
                     // investment; its row and totals are 2.x's.
                     assert!(got.contains("Sold") && got.contains("Received") && !got.contains("Invested"), "{name}: {got}");
                     assert!(parts[part].as_str().unwrap().contains("Invested"), "{name}: 2.x states an investment");
-                    assert_eq!(sell_only_table(&got), sell_only_table(parts[part].as_str().unwrap()), "{name} bot {id} metrics");
+                    assert_eq!(sell_only_table(&got, false), sell_only_table(parts[part].as_str().unwrap(), true), "{name} bot {id} metrics");
                     continue;
                 }
                 // D-SELL-ONLY-TILE: its tile states no percentage of nothing, where 2.x states 0.00%.
@@ -1147,11 +1147,11 @@ fn sell_only_tile(id: &str) -> String { format!("<div id=\"pnl_bots_signal_{id}\
 
 /// A sell-only pair's holdings table, compared with 2.x's but for D-SELL-ONLY-ROW: its row states no P/L of its orders
 /// ("—"), where 2.x states the +0.0% its orders book (each sale bought at its own price). Mapped on 2.x's side only: this
-/// build's table holds no percent there, so a figure it printed would fail the comparison.
-fn sell_only_table(html: &str) -> Vec<String> {
+/// build's table holds no percent there, so a figure it printed would fail the comparison. `recorded`: 2.x's html.
+fn sell_only_table(html: &str, recorded: bool) -> Vec<String> {
     let doc = scraper::Html::parse_fragment(html);
     let table = doc.select(&scraper::Selector::parse("#assets_metrics_table").unwrap()).next().expect("no holdings table").html();
-    common::html::normalize(&table.replace("<b>+0.0%</b>", "<span class=\"no-value\">—</span>"))
+    common::html::normalize(&if recorded { table.replace("<b>+0.0%</b>", "<span class=\"no-value\">—</span>") } else { table })
 }
 
 /// A signal bot's page and its chart frame, cold and then warm, against 2.x's (the recorded `pages`): cold, the loading
@@ -1196,7 +1196,7 @@ async fn signal_pages(name: &str, dir: &Path, sc: &Value, expected: &Value, actu
         }
         chart_frames(name,"warm",id,&mut browser,&app,v2).await;
         let page=browser.get(&app,&format!("/bots/{id}")).await.body;
-        if SELL_ONLY_PAIRS.contains(&name) { assert_eq!(sell_only_table(&page),sell_only_table(v2["page"].as_str().unwrap()),"{name} warm: the holdings"); }
+        if SELL_ONLY_PAIRS.contains(&name) { assert_eq!(sell_only_table(&page, false),sell_only_table(v2["page"].as_str().unwrap(), true),"{name} warm: the holdings"); }
         else { assert_eq!(metrics(&page),metrics(v2["page"].as_str().unwrap()),"{name} warm: the panel"); }
     }
 }
@@ -1592,7 +1592,7 @@ async fn chronology_matches_v2_fresh_bytes() {
                 // D4: a sell-only pair's grid is this build's own; its holdings are compared.
                 // D-SELL-ONLY-CHART: and its chart's series are this build's own.
                 out.insert(format!("{id} {part}"), match part {
-                    "metrics" if SELL_ONLY_PAIRS.contains(&scenario) => sell_only_table(html),
+                    "metrics" if SELL_ONLY_PAIRS.contains(&scenario) => sell_only_table(html, !ours),
                     "chart" if SELL_ONLY_PAIRS.contains(&scenario) => common::html::normalize(&sell_only_chart(&shell(html))),
                     "tile" if SELL_ONLY_PAIRS.contains(&scenario) => {
                         if ours { assert_eq!(html, sell_only_tile(id), "{scenario}: bot {id} tile"); }

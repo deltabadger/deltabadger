@@ -472,8 +472,9 @@ fn members(c:&Connection,kind:&str,s:&Value)->Result<Vec<(i64,String,f64)>,WebEr
         }
     }Ok(out)
 }
-/// Why a bot that only sells states no P/L here: its realised one, from what the sold coins cost, is on its page.
-const SELLS_ONLY:&str="Not available for a bot that only sells (its realised P/L is on the bot's page)";
+/// Why a bot that only sells states no P/L here: its realised one, from what the sold coins cost, is on its page when
+/// that cost is known.
+const SELLS_ONLY:&str="Not available for a bot that only sells (its realised P/L is on the bot's page when its cost is known)";
 fn pair_kind(kind:&str)->bool{matches!(kind,"Bots::DcaSingleAsset"|"Bots::Signal")}
 fn metrics(c:&Connection,b:&Bot,now:At)->Result<(Subject,walk::Metrics),WebError>{
     if pair_kind(&b.kind){let p=figures::pair::metrics(c,b.id,now).map_err(fail_fig)?;return Ok((p.subject,p.metrics));}
