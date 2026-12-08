@@ -797,6 +797,8 @@ pub const HANDBACK_STATE: &[(Held, &str, Handback)] = {
         (AppConfig, "rust_rules_fired_at", Ignored),
         (AppConfig, "rust_job.", Ignored), (AppConfig, "rust_sync.", Ignored), (AppConfig, "rust_sync_toast.", Ignored), (AppConfig, "rust_tracker_gaps.", Ignored), (AppConfig, "rust_snapshot_unpriced.", Ignored), (AppConfig, "rust_venue_history_cursor_", Ignored), (AppConfig, "rust_snapshot_identity_", Ignored), (AppConfig, "rust_snapshot_attempt_", Ignored),
         (AppConfig, "rust_tracker_ledger.", Cache), (AppConfig, "rust_tracker_bot_sales.", Cache),
+        // What the ledger summary was computed against: a count that only rises, 2.x never reads it.
+        (AppConfig, "rust_tracker.asset_revision.", Ignored),
         // ---- bots.transient_data ----
         (Bot, "rust_placement", Waits), (Bot, "rust_reversal_cancels", Waits), (Bot, "rust_signal_calls", Waits),
         (Bot, "rust_base_cap_rotation_pending", Refuses("run the engine to settle the base-cap rotation decision before handing back")),

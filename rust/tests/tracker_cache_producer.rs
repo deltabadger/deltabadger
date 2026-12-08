@@ -309,3 +309,18 @@ async fn a_published_ledger_refreshes_the_page_once(){
     assert_eq!(job(s.user_id).run(cx(&db,&clock()),vec![]).await,Outcome::Done);
     assert_eq!(*sent.lock().unwrap(),vec!["<turbo-stream action=\"refresh\"></turbo-stream>".to_string()]);
 }
+/// A sync that resolved a row's asset moves the inputs; the next walk publishes both rows under the new revision, and the
+/// sell-only bot sales read warm again beside the ledger.
+#[tokio::test(flavor="current_thread")]
+async fn the_bot_sales_publish_under_the_asset_revision_they_are_read_with(){
+    let (_dir,o,s)=common::install_alpaca();seed(&o.primary,s.user_id,s.exchange_id);
+    let db=Db::new(o.primary,common::seed::cipher());let owner=s.user_id;
+    assert_eq!(job(owner).run(cx(&db,&clock()),vec![]).await,Outcome::Done);
+    assert!(matches!(sales(&db,owner).await,cache::Sales::Warm{..}),"a complete history's sales read warm");
+    db.run(move|c,_|{cache::assets_resolved(c,owner,clock().0).unwrap();Ok(())}).await.unwrap();
+    assert!(matches!(sales(&db,owner).await,cache::Sales::Cold),"a resolved asset moves the inputs");
+    assert_eq!(job(owner).run(cx(&db,&clock()),vec![]).await,Outcome::Done);
+    assert!(matches!(state(&db,owner).await,State::Warm(_)));
+    assert!(matches!(sales(&db,owner).await,cache::Sales::Warm{..}),"republished under the new revision");
+}
+async fn sales(db:&Db,owner:i64)->cache::Sales{db.run(move|c,_|Ok(cache::bot_sales(c,owner,clock().0).unwrap())).await.unwrap()}

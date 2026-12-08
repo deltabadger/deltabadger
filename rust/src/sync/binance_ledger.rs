@@ -773,6 +773,9 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &st
     let watermark = [max_seen, progress.min_skipped, fetched.pending].into_iter().flatten().min().or(prior).map(|w| w.min(now));
     // `update!(last_synced_at:, last_sync_error: nil)`: written only when one of them moves.
     let changed = watermark.map(|w| w.timestamp_micros()) != raw_watermark || key.last_sync_error.is_some();
+    // Transfers are linked before the import is stamped complete: a page read between the two, or a stop there, never
+    // takes a history with its transfers unlinked as complete.
+    let linked = ledger::link_transfers_for(db, user_id, Some(version), clock.now()).await?;
     let producer = version.clone();
     super::commit_for(db, version, move |c| {
         super::cache::record_ledger(c, key_id, &producer, now)?;
@@ -782,7 +785,7 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &st
     outcome.watermark = watermark;
     outcome.complete = true;
     outcome.narrowed = narrow;
-    outcome.linked = ledger::link_transfers_for(db, user_id, Some(version), clock.now()).await?;
+    outcome.linked = linked;
     Ok(Ok(outcome))
 }
 

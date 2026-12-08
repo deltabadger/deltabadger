@@ -347,6 +347,9 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, venue: &AlpacaVenue<T>,
     let watermark = [max_seen, min_skipped].into_iter().flatten().min().or(key.last_synced_at).map(|w| w.min(started));
     // `update!`: nothing is written, and updated_at does not move, when neither column changes.
     let changed = micros(watermark) != raw_watermark || key.last_sync_error.is_some();
+    // Transfers are linked before the import is stamped complete: a page read between the two, or a stop there, never
+    // takes a history with its transfers unlinked as complete.
+    let linked = link_transfers_for(db, user_id, Some(version), clock.now()).await?;
     // The import's record goes when a run completes: this run's count, an import's, or one left behind a handback.
     {
         let producer=version.clone();
@@ -359,7 +362,7 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, venue: &AlpacaVenue<T>,
     }
     outcome.watermark = watermark;
     outcome.complete = true;
-    outcome.linked = link_transfers_for(db, user_id, Some(version), clock.now()).await?;
+    outcome.linked = linked;
     Ok(Ok(outcome))
 }
 

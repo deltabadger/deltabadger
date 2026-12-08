@@ -1119,6 +1119,43 @@ async fn an_incomplete_account_pauses_the_history_figures_and_says_why() {
     assert!(!body.contains("Paused") && !body.contains("finished importing"), "{body}");
 }
 
+/// Nothing ever published and an import only under way (a first import queued, or one its deadline cut): the tiles and
+/// positions wait as they always have, but the chart, drawn from stored snapshots, is not shown until every import is
+/// complete.
+#[tokio::test(flavor = "current_thread")]
+async fn a_first_import_waits_without_a_chart() {
+    let fx = alpaca_synced("0.02").await;
+    let app = app(&fx);
+    assert!(get(&fx, &app, "/tracker").await.body.contains("widget--chart"), "the chart, every import complete");
+    let (kraken, key) = add_venue(&fx, "Exchanges::Kraken", "Kraken", 0);
+    kucoin_balances(&fx, kraken, key, &[("ETH", "1", "2000")]);
+    fx.exec(&format!("DELETE FROM app_configs WHERE key='rust_job.ledger_origin:{key}'"));
+    let dropped = json!({"last_run_at": null, "last_success_at": null, "last_error_at": "2026-09-02T09:00:00Z", "last_error": "dropped past its deadline", "incomplete_since": "2026-09-02T08:00:00Z"}).to_string();
+    for state in [None, Some(dropped)] {
+        if let Some(state) = &state { deltabadger::app_config::set_plain(&fx.c(), &format!("rust_job.ledger_sync:{key}"), state, at()).unwrap(); }
+        let body = get(&fx, &app, "/tracker").await.body;
+        assert!(!body.contains("widget--chart"), "no chart: {body}");
+        assert!(body.contains("class=\"loader--small") && !body.contains("Paused"), "the tiles wait: {body}");
+    }
+}
+
+/// The balances alone while an account is incomplete: a coin and a stock sharing a ticker, which the publication's labels
+/// cannot tell apart, are each the balance row's own asset, and the page answers.
+#[tokio::test(flavor = "current_thread")]
+async fn a_shared_ticker_beside_an_incomplete_account_still_answers() {
+    let fx = alpaca_synced("0.02").await;
+    let (kraken, key) = add_venue(&fx, "Exchanges::Kraken", "Kraken", 0);
+    kucoin_balances(&fx, kraken, key, &[("ETH", "1", "2000")]);
+    fx.exec(&format!("DELETE FROM app_configs WHERE key='rust_job.ledger_origin:{key}'"));
+    assert_eq!(run(&fx).await, Outcome::Done);
+    fx.exec("INSERT INTO assets(external_id, symbol, name, category, created_at, updated_at) VALUES('BTC.US', 'BTC', 'BTC Inc', 'Stock', '2026-01-01', '2026-01-01')");
+    fx.exec(&format!("INSERT INTO exchange_account_balances(user_id,exchange_id,asset_id,free,locked,usd_price,usd_value,priced_at,synced_at,created_at,updated_at,account_id)
+        SELECT {o},{kraken},(SELECT id FROM assets WHERE external_id='BTC.US'),2,0,10,20,'2026-10-01 02:00:00','2026-10-01 02:00:00','2026-10-01 02:00:00','2026-10-01 02:00:00',
+               (SELECT id FROM exchange_accounts WHERE user_id={o} AND exchange_id={kraken} AND number=1)", o = fx.owner()));
+    let body = get(&fx, &app(&fx), "/tracker").await.body;
+    assert!(body.contains("Paused until every exchange") && body.contains("finished importing yet"), "{body}");
+}
+
 /// Plan chart-wait §2: Binance books Terra's rename as LUNA out and LUNC in at one instant on 2022-05-28; LUNA 2.0
 /// reached Binance only on 05-31. The pair is the old coin on both legs: the holding keeps its quantity and cost, no
 /// LUNA is opened from nothing, and a later LUNA 2.0 buy is its own position.

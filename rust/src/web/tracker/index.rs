@@ -64,9 +64,11 @@ fn wakes(c:&Connection,ctx:&Ctx,owner:i64)->Result<Vec<(&'static str,String)>,We
     let now=ctx.app.now();
     let mut out=vec![];
     if !matches!(crate::figures::budget::within(||cache::read(c,owner,None,now)),Ok(cache::State::Warm(_))) {out.push((jobs::TRACKER_LEDGER,owner.to_string()));}
-    // Not a sweep CoinGecko throttled (its 429 marker stands): its next scheduled run asks again. Waking it from every page
-    // would walk, publish and refresh the page, which asks again, with no price to be had.
-    let throttled=crate::app_config::exists(c,&backfill::rate_limited_key(owner)).map_err(WebError::Config)?;
+    // Not a sweep CoinGecko throttled in the last day (its 429 marker, dated): its next scheduled run asks again. Waking it
+    // from every page would walk, publish and refresh the page, which asks again, with no price to be had. A marker older
+    // than a day (or undated) no longer holds the page back: no scheduled run may be left to clear it.
+    let throttled=crate::app_config::get_plain(c,&backfill::rate_limited_key(owner)).map_err(WebError::Config)?
+        .and_then(|at|at.parse::<chrono::DateTime<chrono::Utc>>().ok()).is_some_and(|at|now-at<chrono::Duration::days(1));
     match crate::figures::budget::within(||backfill::wanted(c,&ctx.app.cipher,owner,now.date_naive())) {
         Ok(true) if throttled=>{}
         Ok(true)=>out.push((jobs::PORTFOLIO_BACKFILL,owner.to_string())),

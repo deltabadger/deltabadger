@@ -336,6 +336,9 @@ pub(super) async fn sync<W: Walk>(db: &Db, version: &CredentialVersion, key: Key
     let watermark = [max_seen, min_skipped, transfers.oldest()].into_iter().flatten().min().or(key.last_synced_at).map(|w| w.min(record.started));
     let warning = super::pending_transfers::Watch::warning(&done_cursor);
     let changed = micros(watermark) != raw_watermark || key.last_sync_error != warning;
+    // Transfers are linked before the import is stamped complete: a page read between the two, or a stop there, never
+    // takes a history with its transfers unlinked as complete.
+    let linked = ledger::link_transfers_for(db, user_id, Some(version), now).await?;
     let producer = version.clone();
     let finished_key = key.clone();
     let creds = credentials.clone();
@@ -355,13 +358,10 @@ pub(super) async fn sync<W: Walk>(db: &Db, version: &CredentialVersion, key: Key
         c.execute("DELETE FROM app_configs WHERE key = ?1", [record_key(key_id)])?;
         Ok(failed)
     }).await?;
-    if let Some(error) = failed {
-        ledger::link_transfers_for(db, user_id, Some(version), now).await?;
-        return Ok(Err(Failure { error, raised: false }));
-    }
+    if let Some(error) = failed { return Ok(Err(Failure { error, raised: false })); }
     outcome.watermark = watermark;
     outcome.complete = true;
-    outcome.linked = ledger::link_transfers_for(db, user_id, Some(version), now).await?;
+    outcome.linked = linked;
     Ok(Ok(outcome))
 }
 

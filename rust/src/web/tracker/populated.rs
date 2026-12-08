@@ -90,12 +90,14 @@ struct Portfolio {
     never_synced: bool,
 }
 
-fn portfolio(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, show_cash: bool) -> Result<Result<Portfolio, String>, WebError> {
+/// `history`: whether the publication may be read at all (no account's import is incomplete); without it the page is the
+/// balances alone, and no figure the history decides is computed.
+fn portfolio(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope, show_cash: bool, history: bool) -> Result<Result<Portfolio, String>, WebError> {
     let figures_error = |e: crate::figures::FiguresError| match e { crate::figures::FiguresError::Sqlite(e) => WebError::from(e), _ => invalid() };
     let cold = crate::figures::budget::within(|| page::cold(c, owner, scope, show_cash)).map_err(figures_error)?;
     let now = ctx.app.now();
     let (mut ledger, mut published) = (None, None);
-    let entry = crate::figures::budget::within(|| crate::tracker::cache::read_page(c, owner, now)).map_err(figures_error)?;
+    let entry = if history { crate::figures::budget::within(|| crate::tracker::cache::read_page(c, owner, now)).map_err(figures_error)? } else { crate::tracker::cache::Published::Cold };
     let from = match &entry { crate::tracker::cache::Published::Warm { from, .. } => Some(from.clone()), _ => None };
     let updating = matches!(entry, crate::tracker::cache::Published::Updating);
     let warm = match entry.scoped(scope) {
@@ -487,17 +489,17 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
     let raw: Option<String> = c.query_row("SELECT tracker_settings FROM users WHERE id=?1", [owner], |r| r.get(0))?;
     let settings: serde_json::Value = match raw.as_deref() { Some(text) => serde_json::from_str(text).map_err(|_| invalid())?, None => serde_json::Value::Null };
     let show_cash = crate::web::bots::show_cash(raw.as_deref());
-    let mut p = match portfolio(c, ctx, owner, scope, show_cash)? { Ok(p) => p, Err(message) => return Ok(Built::Refused(message)) };
     // An account whose history is not complete: every scope states what the balances say and withholds what the history
-    // decides (a transfer carries a lot's cost between accounts, so no scope's history figure is safe). The publication is
-    // still the page's once every account is complete.
-    // With nothing ever published the page waits for the first walk, as it always has (a key's first import just queued),
-    // unless an import already failed.
+    // decides (a transfer carries a lot's cost between accounts, so no scope's history figure is safe): no publication is
+    // read, no chart drawn, no gap stated. The publication is the page's again once every account is complete.
     let mut incomplete = crate::sync::cache::incomplete(c, owner).map_err(|_| invalid())?;
+    let history = incomplete.is_empty();
+    let p = match portfolio(c, ctx, owner, scope, show_cash, history)? { Ok(p) => p, Err(message) => return Ok(Built::Refused(message)) };
+    // With nothing ever published, and every incomplete import only under way, the tiles and positions wait for the first
+    // walk as they always have (a key's first import just queued); otherwise they say what is paused and why.
     let never = !crate::app_config::exists(c, &crate::tracker::cache::key(owner)).map_err(|_| invalid())?;
     if never && incomplete.iter().all(|i| i.why == crate::sync::cache::Why::Running) { incomplete.clear(); }
     let paused = !incomplete.is_empty();
-    if paused { (p.warm, p.ledger, p.published, p.updating) = (None, None, None, false); }
     // No rate for the display currency: the page is drawn in the figures' own dollars, every region alike.
     let den = fx.shown(c, owner, ctx.app.now().timestamp())?;
     // A warm holding valued without a market price withholds what the balances' value decides, as an unpriced balance does.
@@ -508,7 +510,7 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
     let mut sync = super::holdings::synced_label(ctx, p.cold.synced, p.cold.stale);
     let shown = &den;
     // The history-gap line: read against the entry this page read; any doubt is no line and the page as it was.
-    let gaps = if paused { vec![] } else { crate::tracker::gaps::read(c, owner, scope, p.published.as_ref(), None).unwrap_or_else(|e| {
+    let gaps = if !history { vec![] } else { crate::tracker::gaps::read(c, owner, scope, p.published.as_ref(), None).unwrap_or_else(|e| {
         crate::engine::log(&format!("[tracker] history gap for user {owner} not read: {}", crate::tracker::jobs::message(e))); vec![]
     }) };
     let incomplete_lines = incomplete_notice(c, ctx, &incomplete)?;
@@ -538,7 +540,7 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
         notice: duplicate + &incomplete_lines + &super::prices_notice::banner(c, ctx, owner, scope, &arrived)?,
         filters, bar_end, tiles,
         holdings: holdings_pane.clone(),
-        chart: if paused { String::new() } else { super::record::chart(c, ctx, owner, scope, show_cash, shown)? },
+        chart: if !history { String::new() } else { super::record::chart(c, ctx, owner, scope, show_cash, shown)? },
         record,
         warnings: crate::web::settings::keys::warnings(c, ctx, owner)?,
     }))

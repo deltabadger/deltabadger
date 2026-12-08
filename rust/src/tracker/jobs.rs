@@ -364,7 +364,7 @@ pub async fn backfill_run<C: Connect, T: Transport>(db: &Db, venues: &C, api: Op
             crate::app_config::set_plain(fenced, &backfill::identity_key(user_id), &backfill::stamp(&inputs.labels), now).map_err(FiguresError::Data)?;
             if limited {
                 crate::app_config::delete(fenced, &backfill::price_key(user_id)).map_err(FiguresError::Data)?;
-                crate::app_config::set_plain(fenced, &backfill::rate_limited_key(user_id), "1", now).map_err(FiguresError::Data)?;
+                crate::app_config::set_plain(fenced, &backfill::rate_limited_key(user_id), &now.to_rfc3339(), now).map_err(FiguresError::Data)?;
             } else {
                 crate::app_config::delete(fenced, &backfill::rate_limited_key(user_id)).map_err(FiguresError::Data)?;
             }

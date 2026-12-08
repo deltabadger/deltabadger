@@ -136,7 +136,7 @@ pub fn publish(c:&crate::engine::model::FencedTransaction<'_>,owner:i64,before:&
     app_config::set_plain(c,&key(owner),&payload,now).map_err(FiguresError::Data)?;
     // The bot sales beside it, same fence, same inputs: what the figures read for a sell-only bot's P/L. A failed walk or an
     // oversized set publishes none (nobody's P/L shows); the ledger entry above is never refused for it.
-    let sales_row=|sales:Vec<Value>|json!({"schema":SALES_SCHEMA,"owner":owner,"history":before.history,"prices":before.prices,"producers":before.producers,"expires":expires,"sales":sales}).to_string();
+    let sales_row=|sales:Vec<Value>|json!({"schema":SALES_SCHEMA,"owner":owner,"history":before.history,"prices":before.prices,"assets":before.assets,"producers":before.producers,"expires":expires,"sales":sales}).to_string();
     // Never from a partial history: with an import not current the row goes (Cold) until a walk over a current one.
     if !current {return app_config::delete(c,&sales_key(owner)).map(|_|true).map_err(FiguresError::Data)}
     if walked.is_none() {crate::engine::log("[tracker] bot sales published empty: the walk failed");}
