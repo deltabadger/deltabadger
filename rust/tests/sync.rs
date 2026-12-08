@@ -3416,6 +3416,58 @@ mod binance_backfill {
         }
     }
 
+    /// A file row of the account: `coin` as its base, `fee` as its fee coin, `tx_id` as the file wrote it.
+    fn file_row(c: &Connection, key: i64, coin: &str, fee: Option<&str>, tx_id: Option<&str>) {
+        let (user, exchange): (i64, i64) = c.query_row("SELECT user_id, exchange_id FROM api_keys WHERE id = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        c.execute("INSERT INTO account_transactions (user_id, exchange_id, api_key_id, tx_id, entry_type, base_currency, base_amount, fee_currency, fee_amount, transacted_at, \
+                   raw_data, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, 1, '2026-08-01 00:00:00', '{}', '2026-09-01', '2026-09-01')",
+                  rusqlite::params![user, exchange, key, tx_id, coin, fee]).unwrap();
+    }
+
+    /// A file row's id never sets where the read stops: a restored ETH row carrying BTCUSDT's id 1 leaves the stop at 3,
+    /// so trade 2 is stored (trade 1 is that row's id already: a duplicate by the sync's own rule).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_file_rows_id_does_not_set_the_stop() {
+        let (dir, c, key, user) = binance();
+        file_row(&c, key, "ETH", None, Some("BTCUSDT-7-1"));
+        assert_eq!(backfill(&dir, &c, key, &venue()).await.unwrap(), [Backfilled { symbol: "BTCUSDT".into(), inserted: 1, duplicates: 1 }]);
+        assert_eq!(trade_ids(&c, user), ["BTCUSDT-7-1", "BTCUSDT-7-2", "BTCUSDT-7-3", "BTCUSDT-7-4"]);
+    }
+
+    /// A file's coin in another case, and a file row whose fee is a coin the fills charge (BNB), refuse the pair; the
+    /// second is found once the trades are read, before anything is stored.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_file_row_in_another_case_or_on_the_fills_fee_coin_refuses_the_pair() {
+        for (coin, fee, read) in [("btc", None, false), ("XRP", Some("bnb"), true)] {
+            let (dir, c, key, user) = binance();
+            file_row(&c, key, coin, fee, None);
+            let t = venue();
+            assert!(backfill(&dir, &c, key, &t).await.unwrap_err().0.contains("a file import holds rows"), "{coin}");
+            assert_eq!(!from_ids(&t).is_empty(), read, "{coin}");
+            assert_eq!(trade_ids(&c, user).len(), 2, "{coin}: nothing stored");
+        }
+    }
+
+    /// Binance's own words never reach the error text.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_venue_failure_is_said_without_the_venues_answer() {
+        let (dir, c, key, user) = binance();
+        let info = ok(json!({ "symbols": [{ "symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT", "status": "TRADING" }] }));
+        let t = ScriptedTransport::from_script(&json!({ "GET /api/v3/exchangeInfo": [info], "GET /api/v3/myTrades": [{ "status": 400, "body": { "code": -1, "msg": "venue-detail" } }] }));
+        let error = backfill(&dir, &c, key, &t).await.unwrap_err().0;
+        assert!(error.contains("BTCUSDT") && !error.contains("venue-detail"), "{error}");
+        assert_eq!(trade_ids(&c, user).len(), 2);
+    }
+
+    /// Rows landing invalidate the tracker's derived days in their own transaction.
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_trades_invalidate_the_trackers_derived_days() {
+        let (dir, c, key, user) = binance();
+        c.execute("INSERT INTO portfolio_snapshots (user_id, date, value_usd, invested_usd, partial, created_at, updated_at) VALUES (?1, '2099-01-01', 1, 1, 0, 'now', 'now')", [user]).unwrap();
+        backfill(&dir, &c, key, &venue()).await.unwrap();
+        assert_eq!(c.query_row("SELECT count(*) FROM portfolio_snapshots WHERE user_id = ?1", [user], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
     /// A pair with no trade stored is the sync's to read whole: refused.
     #[tokio::test(flavor = "current_thread")]
     async fn a_pair_with_no_stored_trade_is_refused() {
