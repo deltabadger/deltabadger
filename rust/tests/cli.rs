@@ -614,6 +614,23 @@ fn binance_repair_requires_explicit_mode_approval_and_rust_ownership() {
     assert!(deltabadger::lease::read(&o.primary,&seed::cipher()).unwrap().is_none());
 }
 
+/// binance-backfill writes ledger rows: it holds the engine lock, so it refuses while an engine (whose ledger reads may be
+/// in hand) holds the install, and refuses a malformed request before opening anything.
+#[test]
+fn binance_backfill_refuses_while_an_engine_holds_the_install() {
+    let (dir,_o,s)=common::install();
+    for args in [vec!["binance-backfill"],vec!["binance-backfill","x","BTCUSDT"],vec!["binance-backfill","1"],vec!["binance-backfill","1","btc-usdt"]] {
+        let out=cli(dir.path(),&args).output().unwrap();assert!(!out.status.success());assert!(stderr(&out).contains("usage:"),"{args:?}");
+    }
+    let paths=deltabadger::store::Paths::from_env(&|_: &str| None, dir.path());
+    let held=deltabadger::lease::lock(&paths,chrono::Utc::now()).unwrap();
+    let key=s.api_key_id.to_string();
+    let out=cli(dir.path(),&["binance-backfill",&key,"BTCUSDT"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("another Deltabadger engine is running"),"{}",stderr(&out));
+    drop(held);
+}
+
 /// PLAN-B2 B2-0 (r1.0, r2.8): a store refusal (here Behind: the newest 2.x migration missing) keeps `serve` up on the
 /// refusal page. Every path shows the refusal with 503, `/health-check` and `/up` are 503, `/ui-ready` is 200, the engine
 /// lock is free while it shows, no file changes, and SIGTERM stops it with 0. `run` and `check` still just exit 1.

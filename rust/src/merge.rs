@@ -100,7 +100,7 @@ fn meta(c: &Connection, row: i64) -> rusqlite::Result<Meta> {
 /// else writes rows stores none (`{}`: a Deltabadger CSV restore, a Binance CSV's dust and convert legs, a 2.x-era
 /// hand entry or restore) or only a file's own fields: KuCoin's CSV (`source: kucoin_csv`), Binance's CSV (`operation`),
 /// a restore routed to KuCoin (`amounts` and `amounts_inexact`, its exact decimals: `kucoin_hf::with_amounts`).
-fn not_synced(x: &str) -> String {
+pub(crate) fn not_synced(x: &str) -> String {
     format!("COALESCE(COALESCE({x}.raw_data, '') IN ('', 'null', '{{}}') OR CASE WHEN json_valid({x}.raw_data) THEN \
              json_extract({x}.raw_data, '$.source') = 'kucoin_csv' OR (json_type({x}.raw_data) = 'object' \
              AND NOT EXISTS (SELECT 1 FROM json_each({x}.raw_data) WHERE key NOT IN ('operation', 'amounts', 'amounts_inexact'))) ELSE 0 END, 0)")

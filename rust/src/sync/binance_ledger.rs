@@ -826,6 +826,93 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
     Ok(Ok(outcome))
 }
 
+/// What `backfill` did for one pair.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Backfilled { pub symbol: String, pub inserted: usize, pub duplicates: usize }
+
+/// `deltabadger binance-backfill`: the trades of each named pair older than its lowest stored one, read from id 0 and
+/// stored as a sync stores trades. 2.x's full sync kept only a pair's 500 newest trades, and the sync reads a pair from
+/// past its largest stored id, so the older ones are never read otherwise. The caller holds the engine lock (no sync,
+/// import or engine runs meanwhile). Every pair is checked before anything is read: it needs a stored trade, and the
+/// account no row a file wrote on its base or quote coin (a file's trade can be the same fill in another shape). The
+/// watermark, the import stamps and the job state stay as they are.
+#[allow(clippy::too_many_arguments)]
+pub async fn backfill<T: Transport>(db: &Db, transport: T, base: &str, key_id: i64, credentials: &Credentials, clock: &dyn Clock, pacing: Pacing,
+                                    names: &[String]) -> Result<Vec<Backfilled>, SyncError> {
+    let version = capture_bound_version(db, key_id, credentials).await?;
+    let key = Arc::new(phase(db, move |c| load_key_of(c, key_id, &[BINANCE, BINANCE_US])).await?);
+    let venue = BinanceVenue::new(transport, base, &credentials.secret).background();
+    let refused = |e: Fail| SyncError(e.0);
+    let info = venue.public_get(EXCHANGE_INFO_PATH, vec![("showPermissionSets", "false".to_string())], MAX_INFO_BYTES).await.map_err(SyncError)?;
+    let all = tokio::task::spawn_blocking(move || symbols(&info)).await.map_err(|_| SyncError("reading the venue's answer was interrupted".into()))?.map_err(refused)?;
+    let mut pairs = vec![];
+    for name in names {
+        let s = all.get(name).ok_or_else(|| SyncError(format!("{name}: Binance lists no such pair")))?;
+        let (k, name_, coins) = (key.clone(), name.clone(), [s.base.clone(), s.quote.clone()]);
+        let (lowest, filed) = phase(db, move |c| backfill_start(c, &k, &name_, &coins)).await?;
+        let lowest = lowest.ok_or_else(|| SyncError(format!("{name}: no trade of it is stored; the sync reads it whole")))?;
+        if filed { return Err(SyncError(format!("{name}: a file import holds rows of {} or {}; nothing read", s.base, s.quote))); }
+        pairs.push((name.clone(), s.base.clone(), s.quote.clone(), lowest));
+    }
+    let mut out = vec![];
+    let mut calls = 0;
+    for (name, base, quote, lowest) in pairs {
+        let mut entries = vec![];
+        let mut from_id = 0;
+        'pages: loop {
+            if calls > 0 { tokio::time::sleep(pacing.trades).await; }
+            calls += 1;
+            let query = vec![("symbol", name.clone()), ("fromId", from_id.to_string()), ("limit", PAGE.to_string()), ("recvWindow", READ_RECV_WINDOW.to_string())];
+            let text = venue.signed_get(TRADES_PATH, query, clock.now(), MAX_PAGE_BYTES).await.map_err(SyncError)?;
+            let trades = page_of(&text, "trade", MAX_PAGE_NODES).and_then(|node| objects(&node, "trade")).map_err(refused)?;
+            let mut last = None;
+            for raw in &trades {
+                let id = integer(raw, "id", "trade").map_err(refused)?;
+                if id < from_id || last.is_some_and(|l| id <= l) { return Err(SyncError("the trade list's ids do not advance: nothing was read".into())); }
+                if id >= lowest { break 'pages; }
+                last = Some(id);
+                entries.extend(normalize_trade(raw, &name, &base, &quote).map_err(refused)?);
+            }
+            if entries.len() > MAX_ENTRIES { return Err(SyncError(format!("more than {MAX_ENTRIES} ledger entries in one run"))); }
+            match (trades.len() < PAGE, last) { (true, _) | (_, None) => break, (false, Some(l)) => from_id = l + 1 }
+        }
+        let entries = Arc::new(entries);
+        let mut progress = {
+            let (key, batch) = (key.clone(), entries.clone());
+            phase(db, move |c| Ok(Progress::new(ledger::asset_rule(c, key.exchange_id, &key.exchange_type)?, ledger::stored_merged(c, &key)?, batch))).await?
+        };
+        let now = clock.now();
+        for at in (0..entries.len()).step_by(BATCH) {
+            let (key, to) = (key.clone(), (at + BATCH).min(entries.len()));
+            progress = super::commit_for(db, &version, move |c| ledger::store(c, &key, at..to, None, progress, now)).await?;
+        }
+        ledger::resolve_recent(db, &version, &key, progress.assets.clone(), now).await?;
+        if progress.out.imported > 0 {
+            let owner = key.user_id;
+            super::commit_for(db, &version, move |c| Ok(crate::tracker::invalidate_derived(c, owner, now.date_naive())?)).await?;
+        }
+        out.push(Backfilled { symbol: name, inserted: progress.out.imported, duplicates: progress.out.duplicates });
+    }
+    Ok(out)
+}
+
+/// For `backfill`: the lowest trade id stored of `symbol` in the key's account, and whether a row a file wrote names
+/// either coin (its origin recorded, or one of the shapes no venue sync writes: `merge::not_synced`).
+fn backfill_start(c: &Connection, key: &Key, symbol: &str, coins: &[String; 2]) -> Result<(Option<i64>, bool), SyncError> {
+    let mut s = c.prepare(&format!("SELECT {} FROM account_transactions WHERE user_id = ?1 AND exchange_id = ?2 AND entry_type IN (0, 1, 2, 3) AND {}",
+                                   key.scope.row_id("account_transactions"), key.scope.rows("account_transactions")))?;
+    let mut lowest: Option<i64> = None;
+    for tx_id in s.query_map(params![key.user_id, key.exchange_id], |r| r.get::<_, Option<String>>(0))? {
+        if let Some((name, id)) = tx_id?.as_deref().and_then(trade_cursor) { if name == symbol { lowest = Some(lowest.map_or(id, |l| l.min(id))); } }
+    }
+    let origin = if crate::tracker::import::origins_ready(c)? { "EXISTS(SELECT 1 FROM import_row_origins o WHERE o.transaction_id = a.id) OR " } else { "" };
+    let filed = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM account_transactions a WHERE a.user_id = ?1 AND a.exchange_id = ?2 AND {} AND ({origin}{}) \
+                                      AND (a.base_currency IN (?3, ?4) OR a.quote_currency IN (?3, ?4) OR a.fee_currency IN (?3, ?4)))",
+                                     key.scope.rows("a"), crate::merge::not_synced("a")),
+                            params![key.user_id, key.exchange_id, coins[0], coins[1]], |r| r.get::<_, bool>(0))?;
+    Ok((lowest, filed))
+}
+
 /// The newest trade time 2.x's `account_trade_list` returns for one pair, the venue holding `stored` and `read` (by id):
 /// the first V2_TRADES from `from` (an incremental sync), else the latest V2_TRADES, which end at the newest.
 pub fn v2_trades_seen(stored: &[(i64, DateTime<Utc>)], read: &[(i64, DateTime<Utc>)], from: Option<i64>) -> Option<DateTime<Utc>> {

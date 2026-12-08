@@ -1,4 +1,4 @@
-//! `deltabadger check | run | handback | serve | sync | repair-binance-history | resolve-withdrawal | resolve-placement | reconcile-order | decide`.
+//! `deltabadger check | run | handback | serve | sync | repair-binance-history | binance-backfill | resolve-withdrawal | resolve-placement | reconcile-order | decide`.
 //! - check: take the engine lock, check the install read-only, list the Rust migrations `run`/`serve`
 //!   would apply, and report on an in-memory copy with them applied (with SECRET_KEY_BASE, after the same secret check
 //!   `run`/`serve` make), and exit.
@@ -7,6 +7,8 @@
 //! - serve: `run` with the web UI in the same process: it takes the install over and trades its eligible bots while
 //!   serving the UI, until SIGTERM/SIGINT stops both. Like `run`, it needs a `handback` before 2.x starts again.
 //! - sync ledger|balances [<api_key_id>]: one tracker sync by hand, under the engine lock, and exit.
+//! - binance-backfill <api_key_id> <SYMBOL>...: under the engine lock, each named Binance pair's trades older than its
+//!   oldest stored one (2.x kept a pair's 500 newest), read and stored; refused where a file import holds its coins.
 //! - reset-password <email> [--stdin | --generate]: set an account's password from the install's shell (PLAN-A16b,
 //!   D-RESET-PASSWORD-COMMAND), asked twice on the terminal, read from a pipe, or made and printed once to a terminal.
 //!   Not an engine: it takes no engine lock and writes one short transaction while `serve` runs (`reset_password`).
@@ -112,6 +114,7 @@ fn main() {
         Some("handback") => std::process::exit(hand_back(&env)),
         Some("sync") => std::process::exit(sync_by_hand(&env)),
         Some("repair-binance-history") => std::process::exit(repair_binance_history(&env)),
+        Some("binance-backfill") => std::process::exit(binance_backfill(&env)),
         Some("serve") => std::process::exit(serve(&env)),
         Some("reset-password") => reset_password(&env),
         #[cfg(unix)]
@@ -202,7 +205,7 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
         _ => println!(
-            "deltabadger {}\nusage: deltabadger check | run | handback | serve | sync ledger|balances [<api_key_id>] | reset-password <email> [--stdin | --generate] | encryption-report [--published] | encryption-reset [--confirm clear-credentials] [--confirm-ibkr] [--published] | encryption-derived-keys | repair-binance-history --dry-run|--apply|--inventory | resolve-withdrawal <rule_id> --sent <id> | --not-sent | resolve-placement <bot_id> --placed <order_id> | --not-placed | reconcile-order <transaction_id> --evidence <file> | decide run <dir> | decide plan <src> <tickers.json> <out> <now>",
+            "deltabadger {}\nusage: deltabadger check | run | handback | serve | sync ledger|balances [<api_key_id>] | reset-password <email> [--stdin | --generate] | encryption-report [--published] | encryption-reset [--confirm clear-credentials] [--confirm-ibkr] [--published] | encryption-derived-keys | repair-binance-history --dry-run|--apply|--inventory | binance-backfill <api_key_id> <SYMBOL>... | resolve-withdrawal <rule_id> --sent <id> | --not-sent | resolve-placement <bot_id> --placed <order_id> | --not-placed | reconcile-order <transaction_id> --evidence <file> | decide run <dir> | decide plan <src> <tickers.json> <out> <now>",
             deltabadger::VERSION
         ),
     }
@@ -916,6 +919,32 @@ fn sync_by_hand(env: &dyn Fn(&str) -> Option<String>) -> i32 {
         }
     }
     code
+}
+
+/// Operator-only: a Binance pair's trades older than the oldest one stored (2.x kept a pair's 500 newest), read from the
+/// pair's first trade and stored as the sync stores trades (`sync::binance_ledger::backfill`). The install lock excludes
+/// run/serve, sync and import meanwhile, so no read of the key is in hand. Fixed text only on failure; never a venue body.
+fn binance_backfill(env:&dyn Fn(&str)->Option<String>)->i32 {
+    use deltabadger::{sync::{self,binance_ledger::{self,Pacing},jobs::Connect},venue::binance};
+    const USAGE:&str="usage: deltabadger binance-backfill <api_key_id> <SYMBOL>...";
+    let args:Vec<String>=std::env::args().skip(2).collect();
+    let key_id:i64=args.first().and_then(|a|a.parse().ok()).unwrap_or_else(||fail(USAGE));
+    let names:Vec<String>=args[1..].to_vec();
+    if names.is_empty() || names.iter().any(|n|n.is_empty() || !n.bytes().all(|b|b.is_ascii_uppercase() || b.is_ascii_digit())) {fail(USAGE)}
+    let (_lock,o,cipher)=open_install(env,false);
+    let key=sync::load_key_of(&o.primary,key_id,&[binance::BINANCE,binance::BINANCE_US]).unwrap_or_else(|e|fail(&e.0));
+    let (credentials,_)=sync::credentials_with_version(&o.primary,&cipher,key_id).unwrap_or_else(|e|fail(&e.0));
+    let name=if key.exchange_type==binance::BINANCE_US {"binance_us"}else{"binance"};
+    let stored=deltabadger::app_config::get(&o.primary,&cipher,&format!("proxy_{name}")).unwrap_or_else(|_|fail("unreadable proxy configuration"));
+    let proxy=deltabadger::venue::http::proxy_for(name,stored,env);
+    let base=binance::host(&key.exchange_type).expect("supported venue").0;
+    let db=deltabadger::jobs::Db::new(o.primary,cipher);
+    let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let transport=LiveFactory::new().binance_transport(&credentials,proxy.as_deref());
+    match rt.block_on(binance_ledger::backfill(&db,transport,base,key_id,&credentials,&SystemClock,Pacing::LIVE,&names)) {
+        Ok(done)=>{for d in done {println!("{}: inserted {}, duplicates {}",d.symbol,d.inserted,d.duplicates);} 0}
+        Err(e)=>fail(&e.0),
+    }
 }
 
 /// Operator-only maintenance; the install lock excludes run/serve, sync and import.
