@@ -1145,9 +1145,13 @@ fn sell_only_chart(html: &str) -> String {
 /// target with no figure, where 2.x states 0.00% of nothing.
 fn sell_only_tile(id: &str) -> String { format!("<div id=\"pnl_bots_signal_{id}\">\n</div>\n") }
 
+/// A sell-only pair's holdings table, compared with 2.x's but for D-SELL-ONLY-ROW: its row states no P/L of its orders
+/// ("—"), where 2.x states the +0.0% its orders book (each sale bought at its own price). Mapped on 2.x's side only: this
+/// build's table holds no percent there, so a figure it printed would fail the comparison.
 fn sell_only_table(html: &str) -> Vec<String> {
     let doc = scraper::Html::parse_fragment(html);
-    common::html::normalize(&doc.select(&scraper::Selector::parse("#assets_metrics_table").unwrap()).next().expect("no holdings table").html())
+    let table = doc.select(&scraper::Selector::parse("#assets_metrics_table").unwrap()).next().expect("no holdings table").html();
+    common::html::normalize(&table.replace("<b>+0.0%</b>", "<span class=\"no-value\">—</span>"))
 }
 
 /// A signal bot's page and its chart frame, cold and then warm, against 2.x's (the recorded `pages`): cold, the loading
