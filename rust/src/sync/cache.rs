@@ -93,19 +93,54 @@ pub fn stale(c: &Connection, user: i64, scope: &Scope) -> Result<bool, EngineErr
     Ok(false)
 }
 
-/// An account whose history import stopped: its reader's last ledger run failed and left the import incomplete
-/// (`since`: when it went incomplete). Its ledger is not current, so the tracker publishes nothing; the page names it.
-pub struct Stopped { pub account: AccountRow, pub since: DateTime<Utc> }
-/// The user's accounts whose history import stopped: the latest run failed (after the last success and the last run
-/// that made progress) since the import went incomplete. A run in progress, or a retry that is importing, is not one.
-pub fn stopped(c: &Connection, user: i64) -> Result<Vec<Stopped>, EngineError> {
+/// Why an account's history is not complete yet, as the tracker page says it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Why {
+    /// Kraken refused the key's ledger read: the key lacks "Query Ledger Entries".
+    KrakenPermission,
+    /// The reader's last ledger run failed (`at`: when) and left the import incomplete.
+    Stopped(DateTime<Utc>),
+    /// The reader's import has not completed under its current credential yet: a first import queued or running, a
+    /// new credential, a new reader, or a run its deadline cut.
+    Running,
+}
+/// An account whose history import is not complete under its current reader.
+pub struct Incomplete { pub account: AccountRow, pub why: Why }
+/// The user's accounts whose history is not complete under their current reader and credential. While any is, the
+/// tracker states what the balances say and withholds what the history decides (cost, returns, fees), for every scope.
+/// An account no key can read keeps its rows as final history (as a deleted key's); a venue with no ledger import has
+/// nothing to complete; a reader that completed an import at its current credential is complete while it imports more
+/// (an incremental run), until a run fails, and from then until one succeeds: a failed run may have stored part of what it
+/// read, and a retry under way has not stored the rest yet. A store that committed part of a read and never completed
+/// (`mark_ledger_partial`) is incomplete too, its failure recorded or not.
+pub fn incomplete(c: &Connection, user: i64) -> Result<Vec<Incomplete>, EngineError> {
     let mut out = vec![];
     for account in accounts(c, user, &Scope::All, false, true)? {
         let Some(id) = reading_key(c, &account)? else { continue };
+        let venue: Option<String> = c.query_row("SELECT e.type FROM api_keys k JOIN exchanges e ON e.id = k.exchange_id WHERE k.id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        if venue.as_deref().and_then(crate::venue::registry::row).is_none_or(|r| r.ledger.is_none()) { continue; }
         let s = state::read(c, "ledger_sync", Some(&id.to_string())).map_err(EngineError::Data)?;
-        if let Some(since) = halted(&s) { out.push(Stopped { account, since }); }
+        let why = match halted(&s) {
+            Some(_) if s.last_error.as_deref().is_some_and(|e| e.starts_with("dropped past its ")) => Why::Running,
+            Some(_) if venue.as_deref() == Some("Exchanges::Kraken") && s.last_error.as_deref().is_some_and(|e| e.contains("EGeneral:Permission denied")) => Why::KrakenPermission,
+            Some(_) => Why::Stopped(s.last_error_at.unwrap_or_default()),
+            None if ledger_current_for(c, id)? && !(s.incomplete_since.is_some() && s.failing()) && !ledger_partial(c, id)? => continue,
+            None => Why::Running,
+        };
+        out.push(Incomplete { account, why });
     }
     Ok(out)
+}
+
+/// Whether any of the user's accounts' history import stopped: its reader's latest ledger run failed (after the last
+/// success and the last run that made progress) since the import went incomplete. A run in progress, or a retry that is
+/// importing, is not one.
+pub fn stopped(c: &Connection, user: i64) -> Result<bool, EngineError> {
+    for account in accounts(c, user, &Scope::All, false, true)? {
+        let Some(id) = reading_key(c, &account)? else { continue };
+        if halted(&state::read(c, "ledger_sync", Some(&id.to_string())).map_err(EngineError::Data)?).is_some() { return Ok(true); }
+    }
+    Ok(false)
 }
 
 /// When a reader's import went incomplete, if its latest run failed since then (`stopped`).
@@ -133,10 +168,6 @@ pub fn importing(c: &Connection, user: i64, busy: &dyn Fn(&str, &str) -> bool) -
     Ok(out)
 }
 
-/// `ReadOrigin::ledger_state`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ledger { Current, Importing, Stale }
-
 /// A read's credential set, captured alongside the cached values in one SQLite snapshot.
 /// The reader that owns that snapshot checks again after releasing it, so an intervening
 /// replacement cannot make an old value current through a newly completed cache stamp.
@@ -146,26 +177,22 @@ pub struct ReadValue<T> { pub value:T, pub origin:ReadOrigin }
 impl ReadOrigin {
     pub fn producer_stamps(&self)->Value {Value::Array(self.versions.iter().map(CredentialVersion::cache_stamp).collect())}
     /// An account whose key was deleted keeps its rows as final history (ApiKey `dependent: :nullify`): current, as
-    /// 2.x shows it. An account with a key but no healthy reading slot is current only while it has no rows.
-    pub fn ledger_is_current(&self,c:&Connection)->Result<bool,EngineError>{ Ok(self.ledger_state(c)?==Ledger::Current) }
-    /// `ledger_is_current`, and why not: `Importing` when the only reason is a reading key's import under way (incomplete,
-    /// not stopped), what the tracker page shows as updating; anything else is `Stale`.
-    pub fn ledger_state(&self,c:&Connection)->Result<Ledger,EngineError>{
-        let mut importing=false;
+    /// 2.x shows it. An account with a key but no healthy reading slot is current only while it has no rows. A reading
+    /// key's import under way (incomplete) is not current. What the bot sales are published and read under.
+    pub fn ledger_is_current(&self,c:&Connection)->Result<bool,EngineError>{
         for account in accounts(c,self.user,&self.scope,false,true)? {
             // The scheduler imports with the account's reader (`reading_key`, the one selector). Keep the complete captured set
             // for rotation fencing, but demand a watermark only from the reader, which produced this account's import.
             let id:Option<i64>=reading_key(c,&account)?;
             let Some(id)=id else {
                 let rows:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM account_transactions a WHERE a.user_id=?1 AND {})",Scope::Account(account).rows("a")),[self.user],|r|r.get(0))?;
-                if rows {return Ok(Ledger::Stale)} else {continue}
+                if rows {return Ok(false)} else {continue}
             };
-            let Some(version)=self.versions.iter().find(|version|version.id==id) else {return Ok(Ledger::Stale)};
-            if !ledger_produced_by(c,version.id,version)? {return Ok(Ledger::Stale)}
-            let s=state::read(c,"ledger_sync",Some(&version.id.to_string())).map_err(EngineError::Data)?;
-            if s.incomplete_since.is_some() { if halted(&s).is_some() {return Ok(Ledger::Stale)} importing=true; }
+            let Some(version)=self.versions.iter().find(|version|version.id==id) else {return Ok(false)};
+            if !ledger_produced_by(c,version.id,version)? {return Ok(false)}
+            if state::read(c,"ledger_sync",Some(&version.id.to_string())).map_err(EngineError::Data)?.incomplete_since.is_some() {return Ok(false)}
         }
-        Ok(if importing {Ledger::Importing} else {Ledger::Current})
+        Ok(true)
     }
     /// Whether `key`, as this read captured it, produced its account's current ledger import (no run left incomplete) and
     /// its account's complete balances: what the tracker's history-gap step asks of an account's reading key.
@@ -205,10 +232,20 @@ pub fn ledger_produced_by(c:&Connection,id:i64,version:&CredentialVersion)->Resu
     let stamp=app_config::get_plain(c,&state::key("ledger_origin",Some(&id.to_string()))).map_err(EngineError::Data)?.and_then(|s|serde_json::from_str::<Value>(&s).ok());
     Ok(stamp.is_some_and(|stamp|model::stamp_current_for(&stamp,&version.cache_stamp()).is_fresh()))
 }
-/// Called inside the Q-checked completion transaction, alongside the public watermark.
+/// Called inside the Q-checked completion transaction, alongside the public watermark. It ends a partial store
+/// (`mark_ledger_partial`).
 pub fn record_ledger(c:&model::FencedTransaction<'_>,id:i64,version:&CredentialVersion,now:DateTime<Utc>)->Result<(),EngineError>{
-
+    c.execute("DELETE FROM app_configs WHERE key=?1",[state::key("ledger_partial",Some(&id.to_string()))])?;
     app_config::set_plain(c,&state::key("ledger_origin",Some(&id.to_string())),&version.cache_stamp().to_string(),now).map_err(EngineError::Data)
+}
+/// In the transaction of a store's write unit: key `id`'s ledger holds part of a read until its completion
+/// (`record_ledger`). Kept in the database with the rows, so a process stopped before the run's failure is recorded
+/// still finds the import incomplete when it starts again.
+pub fn mark_ledger_partial(c:&Connection,id:i64,now:DateTime<Utc>)->Result<(),EngineError>{
+    app_config::set_plain(c,&state::key("ledger_partial",Some(&id.to_string())),"true",now).map_err(EngineError::Data)
+}
+fn ledger_partial(c:&Connection,id:i64)->Result<bool,EngineError>{
+    Ok(app_config::get_plain(c,&state::key("ledger_partial",Some(&id.to_string()))).map_err(EngineError::Data)?.is_some())
 }
 
 /// Whether the balances a read captured are still the ones current keys produced (always, for a read of no balances).

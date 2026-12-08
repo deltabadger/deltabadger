@@ -410,6 +410,8 @@ pub fn settle_reader(c: &Connection, account: i64) -> Result<Option<i64>, SyncEr
     c.execute("UPDATE ledger_reader_generations SET generation = generation + 1, reader = ?2 WHERE account_id = ?1", rusqlite::params![account, reader])?;
     let Some(k) = reader else { return Ok(None) };
     let scope = k.to_string();
+    // The incoming reader's last ledger error was read for another reader's account: it is not this account's.
+    crate::jobs::state::clear_error(c, jobs::LEDGER_SYNC, Some(&scope), chrono::Utc::now()).map_err(SyncError)?;
     for key in [crate::jobs::state::key("ledger_origin", Some(&scope)), format!("rust_sync.venue_ledger:{k}"), format!("rust_sync.ledger:{k}")] {
         c.execute("DELETE FROM app_configs WHERE key = ?1", [key])?;
     }

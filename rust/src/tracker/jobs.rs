@@ -237,8 +237,6 @@ pub enum Published {
     Yes,
     /// The ledger or the prices moved after the pass began: the cache stays as it was.
     Moved,
-    /// No healthy reading slot, or a venue's ledger import is not current: no current page cache can be stated.
-    NotCurrent,
 }
 
 /// The walk, what became of the page cache, and whether today's snapshot was written.
@@ -271,7 +269,7 @@ async fn ledger_run_published<T: Transport>(db: &Db, api: Option<&Feed<T>>, ecb:
                 crate::engine::log(&format!("[tracker] today's snapshot for user {user_id} not written: balances not produced by a current key"));
             }
             if super::cache::version(c, user_id)? != inputs.cache { return Ok((Published::Moved, snapshot)); }
-            Ok((if super::cache::publish(c, user_id, &inputs.cache, Some(&w), now)? { Published::Yes } else { Published::NotCurrent }, snapshot))
+            Ok((if super::cache::publish(c, user_id, &inputs.cache, Some(&w), now)? { Published::Yes } else { Published::Moved }, snapshot))
         })
     }).await?;
     let (published, snapshot) = published;
@@ -366,7 +364,7 @@ pub async fn backfill_run<C: Connect, T: Transport>(db: &Db, venues: &C, api: Op
             crate::app_config::set_plain(fenced, &backfill::identity_key(user_id), &backfill::stamp(&inputs.labels), now).map_err(FiguresError::Data)?;
             if limited {
                 crate::app_config::delete(fenced, &backfill::price_key(user_id)).map_err(FiguresError::Data)?;
-                crate::app_config::set_plain(fenced, &backfill::rate_limited_key(user_id), "1", now).map_err(FiguresError::Data)?;
+                crate::app_config::set_plain(fenced, &backfill::rate_limited_key(user_id), &now.to_rfc3339(), now).map_err(FiguresError::Data)?;
             } else {
                 crate::app_config::delete(fenced, &backfill::rate_limited_key(user_id)).map_err(FiguresError::Data)?;
             }
@@ -483,8 +481,7 @@ impl<T: Transport> Job for LedgerWalk<T> {
     fn run<'a>(&'a self, cx: Cx<'a>, _wakes: Vec<Wake>) -> JobFuture<'a> {
         Box::pin(async move {
             match cached_ledger_run(&cx, (*self.api).as_ref(), self.ecb.as_ref(), self.user_id, self.wall.clone()).await {
-                // The page reloads only for a ledger it can now read: a run that left the cache cold (no current
-                // import yet) would reload a page that wakes it again, with nothing new to walk.
+                // The page reloads only for a ledger it published: a run whose inputs moved under it reloads nothing.
                 Ok(published) => {
                     // The refresh that shows the new numbers; the import toast that ends with this walk says "imported"
                     // (web::sync_status, told by the runner once this run is recorded).
@@ -518,11 +515,6 @@ async fn cached_ledger_run<T:Transport>(cx:&Cx<'_>,api:Option<&Feed<T>>,ecb:Opti
     let mut allowance=Allowance::run();
     let out=match ledger_run_published(&cx.db,api,ecb,owner,cx.clock,wall.clone(),&mut allowance).await {
         Ok((_,Published::Moved,_))=>Err(CACHE_MOVING.to_string()),
-        Ok((_,Published::NotCurrent,snapshot))=>{
-            crate::engine::log(&format!("[tracker] ledger cache for user {owner} not published: a venue with history has a key but no current import"));
-            // Neither the snapshot nor the cache: the run achieved nothing, as a stale balance run always reported.
-            if snapshot {Ok(false)} else {Err(crate::engine::model::CREDENTIALS_CHANGED.to_string())}
-        }
         // The cache is current; a snapshot skipped for balances no current key produced is logged, not a failure.
         Ok((_,Published::Yes,_))=>Ok(true),
         Err(e)=>Err(e),
@@ -640,6 +632,7 @@ mod tests {
     fn install(rows: &[(i64, &str, &str, Option<&str>, &str)]) -> Db {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE exchanges (id INTEGER PRIMARY KEY, type TEXT); INSERT INTO exchanges VALUES (1, 'Exchanges::Alpaca');
+            CREATE TABLE app_configs (id INTEGER PRIMARY KEY, key TEXT UNIQUE, value TEXT, created_at TEXT, updated_at TEXT);
             CREATE TABLE assets (id INTEGER PRIMARY KEY, external_id TEXT, category TEXT, symbol TEXT, market_cap_rank INTEGER);
             INSERT INTO assets VALUES (1, 'AAPL.US', 'Stock', 'AAPL', NULL), (2, 'bitcoin', 'Cryptocurrency', 'BTC', 1);
             CREATE TABLE tickers (id INTEGER PRIMARY KEY, exchange_id INTEGER, base TEXT, base_asset_id INTEGER); INSERT INTO tickers VALUES (1, 1, 'AAPL', 1), (2, 1, 'BTC', 2);

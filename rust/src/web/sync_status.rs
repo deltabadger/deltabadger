@@ -38,7 +38,7 @@ pub fn read(c: &Connection, owner: i64, busy: &dyn Fn(&str, &str) -> bool) -> Re
         let label = crate::identity::label_or(c, (a.id > 0).then_some(a.id), &name.unwrap_or_default()).map_err(|e| e.to_string())?.plain();
         if !labels.contains(&label) { labels.push(label); }
     }
-    let stopped = !crate::sync::cache::stopped(c, owner).map_err(|e| format!("{e:?}"))?.is_empty();
+    let stopped = crate::sync::cache::stopped(c, owner).map_err(|e| format!("{e:?}"))?;
     let scope = owner.to_string();
     let toast = if !labels.is_empty() { Toast::Import(labels) }
         else if busy(crate::tracker::jobs::TRACKER_LEDGER, &scope) || busy(crate::tracker::jobs::PORTFOLIO_BACKFILL, &scope) { Toast::Updating }

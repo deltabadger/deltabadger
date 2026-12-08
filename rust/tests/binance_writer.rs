@@ -1665,3 +1665,45 @@ fn the_apis_conversion_is_assigned_whatever_the_row_order() {
     }
     assert_eq!(seen[0],seen[1]);
 }
+
+/// A withdrawal from before Binance named networks: 2.x stored it as Binance sent it (no `network`, no `addressTag`).
+#[test]
+fn a_withdrawal_from_before_networks_binds_its_2x_row_and_a_recased_keyless_one_is_refused() {
+    let pre=|address:&str| {let mut i=input(Source::Withdrawal,"w1","","BTC");let mut raw=i.entry.raw.value.clone();
+        let o=raw.as_object_mut().unwrap();o.remove("network");o.remove("addressTag");raw["address"]=json!(address);
+        i.event=Event::read(Source::Withdrawal,&raw,Context::default()).unwrap();i.entry.raw=Raw::from_value(raw);i};
+    for case in ["same","recased"] {
+        let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+        let live=pre("0xAbCdEf0123456789aBcDeF0123456789AbCdEf01");
+        let mut old=live.entry.raw.value.clone();
+        if case=="recased" {old.as_object_mut().unwrap().remove("id");old["address"]=json!("0xabcdef0123456789abcdef0123456789abcdef01");}
+        c.execute("INSERT INTO account_transactions (user_id,exchange_id,api_key_id,entry_type,base_currency,base_amount,fee_currency,fee_amount,tx_id,raw_data,transacted_at,created_at,updated_at) VALUES (?1,?2,?3,5,'BTC',1,'BTC',0.01,'hash',?4,'2026-08-17 10:00:00','2026-08-17','2026-08-17')",
+            params![s.user_id,s.exchange_id,s.api_key_id,old.to_string()]).unwrap();
+        let rows=count(c);
+        if case=="same" {
+            for _ in 0..2 {let out=write(c,&key,std::slice::from_ref(&live)).unwrap();assert_eq!((out.imported,out.duplicates),(0,1));assert_eq!(count(c),rows);}
+        }else{
+            let before=state(c);
+            let error=write(c,&key,&[live]).unwrap_err();
+            assert!(error.0.starts_with("Binance A12 unresolved:"),"{}",error.0);assert_eq!(state(c),before,"nothing written");
+        }
+    }
+}
+
+/// 2.x read a flexible redemption without its redeemId and stored it under its time (`flex-redeem-<time>`). Binance's
+/// later answer carries the redeemId: the stored row is still found, so the redemption is never stored twice.
+#[test]
+fn a_redemption_2x_stored_under_its_time_is_never_inserted_again() {
+    let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+    let old=json!({"amount":"10.54","asset":"USDT","time":1786960800000_i64,"productId":"USDT001","destAccount":"SPOT","status":"PAID"});
+    c.execute("INSERT INTO account_transactions (user_id,exchange_id,api_key_id,entry_type,base_currency,base_amount,tx_id,description,raw_data,transacted_at,created_at,updated_at) VALUES (?1,?2,?3,4,'USDT',10.54,'flex-redeem-1786960800000','Earn flex redeem',?4,'2026-08-17 10:00:00','2026-08-17','2026-08-17')",
+        params![s.user_id,s.exchange_id,s.api_key_id,old.to_string()]).unwrap();
+    let mut raw=old.clone();raw["redeemId"]=json!(40607);
+    let live=writer::Input{event:Event::read(Source::FlexibleRedemption,&raw,Context::default()).unwrap(),entry:Entry{entry_type:4,base_currency:Some("USDT".into()),
+        base_amount:deltabadger::v2::BigDec::parse("10.54").unwrap(),quote_currency:None,quote_amount:None,fee_currency:None,fee_amount:None,
+        tx_id:Some("flex-redeem-40607".into()),group_id:None,description:Some("Earn flex redeem".into()),transacted_at:Some("2026-08-17T10:00:00Z".parse().unwrap()),raw:Raw::from_value(raw)}};
+    let (before,rows)=(state(c),count(c));
+    let error=write(c,&key,&[live]).unwrap_err();
+    assert!(error.0.starts_with("Binance A12 unresolved:"),"{}",error.0);
+    assert_eq!((count(c),state(c)),(rows,before),"nothing written");
+}

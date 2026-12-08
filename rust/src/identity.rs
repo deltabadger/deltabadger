@@ -1174,6 +1174,7 @@ pub fn write_credential(c: &Connection, cipher: &Cipher, id: i64, key: Option<&s
         c.execute("DELETE FROM app_configs WHERE key IN (?1, ?2, ?3, ?4)", params![format!("rust_sync.ledger:{id}"), format!("rust_sync.ledger_splits:{id}"),
                   format!("rust_sync.kraken_unresolved:{id}"), format!("rust_sync.kraken_repair_deferred:{id}")])?;
         c.execute("DELETE FROM app_configs WHERE key IN (?1, ?2)", [format!("rust_sync.skipped:{id}"), format!("rust_sync.read_at:{id}")])?;
+        crate::jobs::state::clear_error(c, crate::sync::jobs::LEDGER_SYNC, Some(&id.to_string()), now).map_err(rusqlite::Error::InvalidParameterName)?;
         if ready(c)? {
             c.execute("UPDATE exchange_account_credentials SET material_digest = NULL, observed_credential_version = NULL, fingerprint = NULL, account_id_enc = NULL,
                        observed_at = NULL, last_failure_at = NULL, last_failure_code = NULL WHERE api_key_id = ?1", [id])?;

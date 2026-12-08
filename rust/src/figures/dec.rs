@@ -17,7 +17,6 @@
 //! A `Dec` can only be made by the constructors of this file. It is shared, not copied: a clone is a reference.
 use super::budget;
 use super::num::{shortest, NumError};
-use bigdecimal::num_bigint::BigUint;
 use rusqlite::types::ValueRef;
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -137,6 +136,86 @@ impl Mag {
         let limbs = padded.as_bytes().rchunks(FIG).map(|chunk| chunk.iter().fold(0u32, |limb, digit| limb * 10 + u32::from(digit - b'0'))).collect();
         Mag::trimmed(limbs, -(scale + pad) / FIG as i64)
     }
+}
+
+/// Decimal digits (no sign, no point) as limbs of nine digits, lowest first, with no zero limb on top.
+fn decimal_limbs(digits: &str) -> Vec<u32> {
+    let mut limbs: Vec<u32> = digits.as_bytes().rchunks(FIG).map(|chunk| chunk.iter().fold(0u32, |limb, digit| limb * 10 + u32::from(digit - b'0'))).collect();
+    while limbs.last() == Some(&0) { limbs.pop(); }
+    limbs
+}
+
+/// The integer quotient of two strings of decimal digits (the divisor not zero), as its decimal digits ("0" for none):
+/// schoolbook long division in base 1e9 (Knuth, TAOCP 4.3.1, algorithm D). It costs the quotient's limbs times the
+/// divisor's, and reading and writing each number once.
+fn quotient_digits(dividend: &str, divisor: &str) -> String {
+    let (u, v) = (decimal_limbs(dividend), decimal_limbs(divisor));
+    let n = v.len();
+    let mut q: Vec<u32> = if u.len() < n { vec![] } else if n == 1 {
+        let d = u64::from(v[0]);
+        let mut rest = 0u64;
+        let mut q = vec![0u32; u.len()];
+        for i in (0..u.len()).rev() {
+            let cur = rest * BASE + u64::from(u[i]);
+            q[i] = (cur / d) as u32;
+            rest = cur % d;
+        }
+        q
+    } else {
+        // Normalised so the divisor's top limb is at least half the base: each quotient limb's estimate from the top
+        // two limbs is then at most two too large.
+        let scale = BASE / (u64::from(v[n - 1]) + 1);
+        let times = |x: &[u32], extra: bool| -> Vec<u64> {
+            let mut out = Vec::with_capacity(x.len() + 1);
+            let mut carry = 0u64;
+            for limb in x { let p = u64::from(*limb) * scale + carry; out.push(p % BASE); carry = p / BASE; }
+            if extra { out.push(carry); }
+            out
+        };
+        let mut un = times(&u, true);
+        let vn = times(&v, false);
+        let m = u.len() - n;
+        let mut q = vec![0u32; m + 1];
+        for j in (0..=m).rev() {
+            let top = un[j + n] * BASE + un[j + n - 1];
+            let mut qhat = top / vn[n - 1];
+            let mut rhat = top % vn[n - 1];
+            while qhat >= BASE || qhat * vn[n - 2] > rhat * BASE + un[j + n - 2] {
+                qhat -= 1;
+                rhat += vn[n - 1];
+                if rhat >= BASE { break; }
+            }
+            // un[j..=j+n] -= qhat * vn
+            let (mut carry, mut borrow) = (0u64, 0u64);
+            for i in 0..n {
+                let p = qhat * vn[i] + carry;
+                carry = p / BASE;
+                let sub = p % BASE + borrow;
+                if un[i + j] >= sub { un[i + j] -= sub; borrow = 0; } else { un[i + j] = un[i + j] + BASE - sub; borrow = 1; }
+            }
+            let sub = carry + borrow;
+            if un[j + n] >= sub { un[j + n] -= sub; } else {
+                // Taken once too often: add the divisor back.
+                un[j + n] = un[j + n] + BASE - sub;
+                qhat -= 1;
+                let mut carry = 0u64;
+                for i in 0..n {
+                    let sum = un[i + j] + vn[i] + carry;
+                    un[i + j] = sum % BASE;
+                    carry = sum / BASE;
+                }
+                un[j + n] = (un[j + n] + carry) % BASE;
+            }
+            q[j] = qhat as u32;
+        }
+        q
+    };
+    while q.last() == Some(&0) { q.pop(); }
+    let Some((top, rest)) = q.split_last() else { return "0".into() };
+    let mut out = String::with_capacity(q.len() * FIG);
+    out.push_str(&top.to_string());
+    for limb in rest.iter().rev() { out.push_str(&format!("{limb:09}")); }
+    out
 }
 
 /// Significant digits as BigDecimal#precision counts them: a pure fraction's leading zeros and a whole number's
@@ -318,15 +397,13 @@ impl Dec {
         let kept = (precision(&a, a_scale).max(precision(&b, b_scale)) + 16).max(32);
         // Enough zeros behind the dividend for `kept` + 1 digits of quotient.
         let shift = (kept + 2 + b.len() as i64 - a.len() as i64).max(0);
-        // A long division, through binary and back. In limbs: the quotient's times the divisor's for the division,
-        // and an eighth of each number's square for reading it into binary or writing it out of it.
+        // A long division on limbs of nine digits (`quotient_digits`): the quotient's limbs times the divisor's, and the
+        // dividend's read once.
         let limbs = |digits: i64| (digits / FIG as i64) as u64 + 1;
         let (dividend, divisor, quotient) = (limbs(a.len() as i64 + shift), limbs(b.len() as i64), limbs(kept) + 1);
-        let square = |n: u64| n.saturating_mul(n) / 8;
-        budget::charge(quotient.saturating_mul(divisor).saturating_add(square(dividend)).saturating_add(square(divisor)).saturating_add(square(quotient)), quotient)?;
+        budget::charge(quotient.saturating_mul(divisor).saturating_add(dividend), quotient)?;
         let dividend = format!("{a}{}", "0".repeat(shift as usize));
-        let (Some(dividend), Some(divisor)) = (BigUint::parse_bytes(dividend.as_bytes(), 10), BigUint::parse_bytes(b.as_bytes(), 10)) else { return Err(NumError::NotANumber) };
-        let quotient = (dividend / divisor).to_string();
+        let quotient = quotient_digits(&dividend, &b);
         let mut scale = a_scale - b_scale + shift;
         let digits = if quotient.len() as i64 > kept {
             let (head, rest) = quotient.split_at(kept as usize);
@@ -411,6 +488,89 @@ impl Ord for Dec {
             (true, true) => o.mag.compare(&self.mag),
             (true, false) => Ordering::Less,
             (false, true) => Ordering::Greater,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bigdecimal::num_bigint::BigUint;
+    use rand::{Rng, SeedableRng};
+
+    /// The division as it was done before: through binary and back.
+    fn oracle(dividend: &str, divisor: &str) -> String {
+        (BigUint::parse_bytes(dividend.as_bytes(), 10).unwrap() / BigUint::parse_bytes(divisor.as_bytes(), 10).unwrap()).to_string()
+    }
+
+    fn digits(rng: &mut rand::rngs::StdRng, len: usize) -> String {
+        // Runs of nines and zeros as well as noise: the carries and borrows at a limb's edge.
+        let mut s = String::with_capacity(len);
+        while s.len() < len {
+            match rng.gen_range(0..4) {
+                0 => s.push_str(&"9".repeat(rng.gen_range(1..20))),
+                1 => s.push_str(&"0".repeat(rng.gen_range(1..20))),
+                _ => s.push(char::from(b'0' + rng.gen_range(0..10u8))),
+            }
+        }
+        s.truncate(len);
+        let s = s.trim_start_matches('0');
+        if s.is_empty() { "1".into() } else { s.to_string() }
+    }
+
+    #[test]
+    fn the_limb_division_is_the_binary_one() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        for round in 0..20_000 {
+            let long = if round % 10 == 0 { rng.gen_range(100..3_000) } else { rng.gen_range(1..60) };
+            let a = digits(&mut rng, long);
+            let short = rng.gen_range(1..=45.min(long + 9));
+            let b = digits(&mut rng, short);
+            assert_eq!(quotient_digits(&a, &b), oracle(&a, &b), "{a} / {b}");
+        }
+        // The edges: a divisor's top limb at either end of its range, quotients of all nines, exact multiples.
+        for (a, b) in [("999999999999999999999999999", "999999999"), ("1000000000000000000", "999999999999999999"),
+                       ("1", "7"), ("0", "3"), ("123456789123456789", "1000000000"), ("999999998000000001", "999999999"),
+                       ("340282366920938463463374607431768211456", "18446744073709551616"), ("500000000500000000", "500000000"),
+                       ("1000000000000000000000000000000000000", "100000000000000000001")] {
+            assert_eq!(quotient_digits(a, b), oracle(a, b), "{a} / {b}");
+        }
+    }
+
+    /// Every `div` result, digits, rounding and sign, against the division through binary and back.
+    #[test]
+    fn div_rounds_as_before() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        let text = |rng: &mut rand::rngs::StdRng| {
+            let len = rng.gen_range(1..80);
+            let d = digits(rng, len);
+            let point = rng.gen_range(0..=d.len());
+            let sign = if rng.gen_bool(0.3) { "-" } else { "" };
+            let (w, f) = d.split_at(point);
+            format!("{sign}{}.{}", if w.is_empty() { "0" } else { w }, if f.is_empty() { "0" } else { f })
+        };
+        let before = |a: &Dec, b: &Dec| -> String {
+            let ((x, xs), (y, ys)) = (a.mag.digits(), b.mag.digits());
+            let kept = (precision(&x, xs).max(precision(&y, ys)) + 16).max(32);
+            let shift = (kept + 2 + y.len() as i64 - x.len() as i64).max(0);
+            let quotient = oracle(&format!("{x}{}", "0".repeat(shift as usize)), &y);
+            let mut scale = xs - ys + shift;
+            let digits = if quotient.len() as i64 > kept {
+                let (head, rest) = quotient.split_at(kept as usize);
+                scale -= rest.len() as i64;
+                if rest.as_bytes()[0] >= b'5' { incremented(head) } else { head.to_string() }
+            } else { quotient };
+            Dec::computed(Mag::from_digits(digits.trim_start_matches('0'), scale), a.negative != b.negative).unwrap().to_s_f()
+        };
+        for _ in 0..5_000 {
+            let (a, b) = (Dec::parse(&text(&mut rng)).unwrap(), Dec::parse(&text(&mut rng)).unwrap());
+            if b.is_zero() || a.is_zero() { continue; }
+            assert_eq!(a.div(&b).unwrap().to_s_f(), before(&a, &b), "{} / {}", a.to_s_f(), b.to_s_f());
+        }
+        // Exact halves round up; just under half rounds down.
+        for (a, b) in [("1", "3"), ("2", "3"), ("1", "8"), ("5", "16"), ("1", "65536"), ("-1", "3"), ("10", "-4"), ("0.000000001", "7")] {
+            let (a, b) = (Dec::parse(a).unwrap(), Dec::parse(b).unwrap());
+            assert_eq!(a.div(&b).unwrap().to_s_f(), before(&a, &b));
         }
     }
 }

@@ -34,13 +34,23 @@ pub fn refused(error:&str)->bool { error==DECIMAL_TOO_LARGE || error==PAYLOAD_TO
 #[derive(Clone, Debug)]
 pub enum State { Cold, Failed(&'static str), Warm(Box<Summary>) }
 #[derive(Clone, Debug)]
-pub struct Version { history: String, prices: i64, producers:Value }
+pub struct Version { history: String, prices: i64, producers:Value, assets: i64 }
 impl PartialEq for Version {
-    fn eq(&self,other:&Self)->bool {self.history==other.history && self.prices==other.prices && crate::engine::model::stamp_set_current_for(&self.producers,&other.producers)}
+    fn eq(&self,other:&Self)->bool {self.history==other.history && self.prices==other.prices && self.assets==other.assets && crate::engine::model::stamp_set_current_for(&self.producers,&other.producers)}
 }
 pub fn version(c:&Connection,owner:i64)->Result<Version,FiguresError> {
     let origin=crate::sync::cache::capture_read(c,owner,&crate::tracker::Scope::All).map_err(|_|FiguresError::Data("ledger cache provenance unavailable".into()))?;
-    Ok(Version { history:backfill::history_version(c,owner)?, prices:backfill::generation(c)?,producers:origin.producer_stamps() })
+    Ok(Version { history:backfill::history_version(c,owner)?, prices:backfill::generation(c)?,producers:origin.producer_stamps(),assets:asset_revision(c,owner)? })
+}
+fn assets_key(owner:i64)->String { format!("rust_tracker.asset_revision.{owner}") }
+/// How many times a sync resolved the asset of an owner's stored row (`sync::ledger`'s asset catch-up, which leaves the
+/// row's `updated_at` as 2.x does, so `history_version` cannot see it): a publication made before is not current.
+pub fn asset_revision(c:&Connection,owner:i64)->Result<i64,FiguresError> {
+    Ok(app_config::get_plain(c,&assets_key(owner)).map_err(FiguresError::Data)?.and_then(|v|v.parse().ok()).unwrap_or(0))
+}
+/// Called in the write that resolved an asset of one of `owner`'s rows.
+pub fn assets_resolved(c:&Connection,owner:i64,now:DateTime<Utc>)->Result<(),FiguresError> {
+    app_config::set_plain(c,&assets_key(owner),&(asset_revision(c,owner)?+1).to_string(),now).map_err(FiguresError::Data)
 }
 pub fn key(owner:i64)->String { format!("rust_tracker_ledger.{owner}") }
 pub fn sales_key(owner:i64)->String { format!("rust_tracker_bot_sales.{owner}") }
@@ -105,8 +115,10 @@ fn decode(v:&Value)->Result<Summary,FiguresError> {
 /// Called within the producer's write transaction; changed inputs cannot publish as current.
 pub fn publish(c:&crate::engine::model::FencedTransaction<'_>,owner:i64,before:&Version,walked:Option<&Walked>,now:DateTime<Utc>)->Result<bool,FiguresError> {
     if &version(c,owner)? != before { return Ok(false); }
+    // Published whatever the accounts' imports say: a partial capture shows (the page withholds what the history decides
+    // while one is incomplete, `sync::cache::incomplete`).
     let origin=crate::sync::cache::capture_read(c,owner,&crate::tracker::Scope::All).map_err(|_|FiguresError::Data("ledger cache provenance unavailable".into()))?;
-    if !origin.ledger_is_current(c).map_err(|_|FiguresError::Data("ledger cache producer unavailable".into()))? {return Ok(false)}
+    let current=origin.ledger_is_current(c).map_err(|_|FiguresError::Data("ledger cache producer unavailable".into()))?;
     // The read bound applies at publish too: an entry the reader would refuse is never written.
     for summary in walked.into_iter().flat_map(|w|std::iter::once(&w.whole).chain(w.venues.iter().map(|(_,s)|s))) {
         for decimal in decimals(summary) {
@@ -119,12 +131,14 @@ pub fn publish(c:&crate::engine::model::FencedTransaction<'_>,owner:i64,before:&
     // Schema 3: the page's figures too (round trips, received, realised, fees, cash at today's rates, unpriced proceeds,
     // openings, position dates). Schema 1 and 2 entries read cold and the next pass republishes.
     let expires=(now+Duration::days(TTL_DAYS)).to_rfc3339();
-    let payload=json!({"schema":SCHEMA,"owner":owner,"history":before.history,"prices":before.prices,"producers":before.producers,"expires":expires,"whole":walked.map(|w|encode(&w.whole)),"venues":walked.map(|w|w.venues.iter().map(|(id,s)|json!([id,encode(s)])).collect::<Vec<_>>())}).to_string();
+    let payload=json!({"schema":SCHEMA,"owner":owner,"history":before.history,"prices":before.prices,"assets":before.assets,"producers":before.producers,"expires":expires,"whole":walked.map(|w|encode(&w.whole)),"venues":walked.map(|w|w.venues.iter().map(|(id,s)|json!([id,encode(s)])).collect::<Vec<_>>())}).to_string();
     if payload.len()>MAX_PAYLOAD {crate::engine::log("[tracker] ledger cache publish refused: payload exceeds 8388608-byte limit");return Err(FiguresError::NotComputed(PAYLOAD_TOO_LARGE.into()));}
     app_config::set_plain(c,&key(owner),&payload,now).map_err(FiguresError::Data)?;
     // The bot sales beside it, same fence, same inputs: what the figures read for a sell-only bot's P/L. A failed walk or an
     // oversized set publishes none (nobody's P/L shows); the ledger entry above is never refused for it.
-    let sales_row=|sales:Vec<Value>|json!({"schema":SALES_SCHEMA,"owner":owner,"history":before.history,"prices":before.prices,"producers":before.producers,"expires":expires,"sales":sales}).to_string();
+    let sales_row=|sales:Vec<Value>|json!({"schema":SALES_SCHEMA,"owner":owner,"history":before.history,"prices":before.prices,"assets":before.assets,"producers":before.producers,"expires":expires,"sales":sales}).to_string();
+    // Never from a partial history: with an import not current the row goes (Cold) until a walk over a current one.
+    if !current {return app_config::delete(c,&sales_key(owner)).map(|_|true).map_err(FiguresError::Data)}
     if walked.is_none() {crate::engine::log("[tracker] bot sales published empty: the walk failed");}
     let mut sales=sales_row(walked.map(|w|w.bot_sales.iter().map(|b|json!([b.order,b.at.0,b.amount.to_s_f(),b.quote,b.cost.to_s_f(),b.known])).collect()).unwrap_or_default());
     if sales.len()>MAX_SALES {crate::engine::log("[tracker] bot sales publish refused: payload exceeds 1048576-byte limit");sales=sales_row(vec![])}
@@ -136,14 +150,17 @@ pub fn publish(c:&crate::engine::model::FencedTransaction<'_>,owner:i64,before:&
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fingerprint(Value);
 impl Fingerprint {
-    fn of(v:&Value)->Self { Fingerprint(json!({"history":v["history"],"prices":v["prices"],"expires":v["expires"],"producers":v["producers"]})) }
+    fn of(v:&Value)->Self { Fingerprint(json!({"history":v["history"],"prices":v["prices"],"assets":v["assets"],"expires":v["expires"],"producers":v["producers"]})) }
+    /// Two publications of the same inputs (every walk publishes anew, with a new expiry): what was judged against one
+    /// holds for the other.
+    pub fn same_inputs(&self,other:&Self)->bool { ["history","prices","assets","producers"].iter().all(|k|self.0[k]==other.0[k]) }
     pub fn to_json(&self)->&Value { &self.0 }
     pub fn from_json(v:&Value)->Self { Self::of(v) }
 }
 /// Every scope of a warm entry, with the publication it came from.
 #[derive(Clone, Debug)]
-/// `Updating` (only from `read_page`): a publication that passes every check but that its rows or prices moved or an import
-/// is under way; no figure is read from it.
+/// `Updating` (only from `read_page`): a publication that passes every check but that its rows, prices or resolved assets moved
+/// since (a walk is owed); no figure is read from it.
 pub enum Published { Cold, Failed(&'static str), Warm { whole:Box<Summary>, venues:Vec<(i64,Summary)>, from:Fingerprint }, Updating }
 impl Published {
     /// The scope a page reads: the whole portfolio, or one account's (empty when it has none).
@@ -174,13 +191,17 @@ pub fn fingerprint(c:&Connection,owner:i64)->Result<Option<Fingerprint>,FiguresE
 pub fn read(c:&Connection,owner:i64,account:Option<i64>,now:DateTime<Utc>)->Result<State,FiguresError> {
     Ok(read_published(c,owner,now)?.account(account))
 }
-/// The entry stored under `key`, parsed, when it is one the current inputs made: schema, owner, expiry, `version()`, producers
-/// and `ledger_is_current` all hold. None is Cold. The ledger entry and the bot sales row are both read through it.
+/// The entry stored under `key`, parsed, when it is one the current inputs made: schema, owner, expiry, `version()` and
+/// producers all hold. None is Cold. The bot sales row is read through it, and only while every reading key's import is
+/// current (`ledger_is_current`), as it is published.
 fn validated(c:&Connection,key:&str,schema:u64,owner:i64,now:DateTime<Utc>,limit:usize)->Result<Option<Value>,FiguresError> {
-    Ok(match checked(c,key,schema,owner,now,limit)? { Checked::Valid(v)=>Some(v), _=>None })
+    let Checked::Valid(v)=checked(c,key,schema,owner,now,limit)? else {return Ok(None)};
+    let origin=crate::sync::cache::capture_read(c,owner,&crate::tracker::Scope::All).map_err(|_|FiguresError::Data("ledger cache provenance unavailable".into()))?;
+    Ok(origin.ledger_is_current(c).map_err(|_|FiguresError::Data("ledger cache producer unavailable".into()))?.then_some(v))
 }
-/// `validated`, telling an entry that is only being updated apart: every check holds but the history or prices moved
-/// and/or a reading key's import is under way (`sync::cache::Ledger::Importing`).
+/// `validated`, telling an entry that is only being updated apart: every check holds but its rows, prices or resolved
+/// assets moved since (a walk is owed). An import under way, or one that is not complete, leaves the entry as it is: the
+/// page says what is missing (`sync::cache::incomplete`).
 enum Checked { Valid(Value), Updating(Value), Cold }
 fn checked(c:&Connection,key:&str,schema:u64,owner:i64,now:DateTime<Utc>,limit:usize)->Result<Checked,FiguresError> {
     let Some(raw)=app_config::get_plain(c,key).map_err(FiguresError::Data)? else {return Ok(Checked::Cold)};
@@ -190,15 +211,10 @@ fn checked(c:&Connection,key:&str,schema:u64,owner:i64,now:DateTime<Utc>,limit:u
     let Some(expires)=v["expires"].as_str().and_then(|s|s.parse::<DateTime<Utc>>().ok()) else {return Ok(Checked::Cold)};
     if now>=expires {return Ok(Checked::Cold)}
     let current=version(c,owner)?;
-    let moved=v["history"].as_str()!=Some(current.history.as_str()) || v["prices"].as_i64()!=Some(current.prices);
+    // An entry from before the asset revision was kept was made with none counted.
+    let moved=v["history"].as_str()!=Some(current.history.as_str()) || v["prices"].as_i64()!=Some(current.prices) || v["assets"].as_i64().unwrap_or(0)!=current.assets;
     if !crate::engine::model::stamp_set_current_for(&v["producers"],&current.producers) {return Ok(Checked::Cold)}
-    let origin=crate::sync::cache::capture_read(c,owner,&crate::tracker::Scope::All).map_err(|_|FiguresError::Data("ledger cache provenance unavailable".into()))?;
-    use crate::sync::cache::Ledger;
-    Ok(match (origin.ledger_state(c).map_err(|_|FiguresError::Data("ledger cache producer unavailable".into()))?,moved) {
-        (Ledger::Stale,_)=>Checked::Cold,
-        (Ledger::Current,false)=>Checked::Valid(v),
-        _=>Checked::Updating(v),
-    })
+    Ok(if moved {Checked::Updating(v)} else {Checked::Valid(v)})
 }
 /// `read` before the scope is picked: one parse, every scope, and the publication's fingerprint.
 pub fn read_published(c:&Connection,owner:i64,now:DateTime<Utc>)->Result<Published,FiguresError> { published(c,owner,now,false) }

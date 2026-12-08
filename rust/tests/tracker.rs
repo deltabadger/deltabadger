@@ -217,11 +217,13 @@ async fn many_held_symbols_record_in_linear_work_or_are_refused_before_the_write
     assert_eq!(out.err().as_deref(), Some(deltabadger::figures::OVER_BUDGET));
     assert_eq!(walls.load(Ordering::SeqCst), 0, "refused before the write lock");
     let mut run = Allowance::run();
-    let walked = ledger_run(&db, api, None, user, &clock, wall, &mut run).await.unwrap();
-    assert_eq!(walked.whole.positions.len(), 100_001, "AAPL and the 100,000");
+    // 100,001 positions (AAPL and the 100,000) pass the page cache's size bound: the walk and today's rows are computed in
+    // linear work, and the write unit, cache and today's row together, is refused under the lock.
+    let out = ledger_run(&db, api, None, user, &clock, wall, &mut run).await;
+    assert_eq!(out.err().as_deref(), Some(deltabadger::tracker::cache::PAYLOAD_TOO_LARGE));
     assert!(WALK.steps - run.steps < deltabadger::figures::budget::FIGURE.steps / 10, "{} steps", WALK.steps - run.steps);
     assert_eq!(walls.load(Ordering::SeqCst), 1, "the wall clock read once, under the lock");
-    assert_eq!(snapshots(dir.path()).len(), 1, "today's row");
+    assert_eq!(snapshots(dir.path()).len(), 0, "today's row goes with the refused unit");
 }
 
 /// Wash-sale protection on and 3,000 distinct recent loss symbols, beside 20,000 other tickers: the run reads the

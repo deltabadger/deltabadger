@@ -415,8 +415,7 @@ fn a12_groups(out:&mut Value,scenario:&Value) {
 /// CSV stamps. Compare the complete remaining effect to the oracle's intermediate state.
 fn binance_a12_refusal(name:&str,dir:&Path,first:&Path,v2:&Value,rust:&Value)->Option<Result<(),String>> {
     let reason=match name {
-        "binance-ledger-file_second_after"|"binance-ledger-idless_repeats"|"binance-ledger-preexisting_repeats"|"binance-ledger-known_id_repeat"=>"missing identity evidence",
-        "binance-ledger-earn_documented_amounts"=>"missing Earn product evidence",
+        "binance-ledger-file_second_after"|"binance-ledger-idless_repeats"|"binance-ledger-preexisting_repeats"|"binance-ledger-known_id_repeat"=>"missing identity evidence: deposit txId",
         "binance-ledger-file_transfers"|"binance-ledger-file_transfer_claimed_once"|"binance-ledger-deposit_600"|"binance-ledger-twin_repeats"|
         // D-BINANCE-DUST-WARNS: the file's lone dust leg is warned about, not refused; the runner's "import anyway" writes it
         // as 2.x does, so api_then_file compares as 2.x wrote it, and file_then_api's sync meets the file's pairs as the other
@@ -507,14 +506,15 @@ fn binance_ledger(name: &str, dir: &Path, first: &Path, v2: &Value, rust: &Value
         | "import-file_then_api_dust_rounding" | "import-api_then_file_dust_rounding" => same_rows_and_watermark(v2, rust),
         // Listed divergence: 2.x reads `purchaseAmount`/`rewards` where Binance writes `amount`, and stores 0.
         "binance-ledger-earn_documented_amounts" => (|| {
-            let misread = ["lock-reward-1787184000000-BNB", "flex-sub-26055", "lock-sub-26056"];
+            // The venue's quantities as the fixture states them (Rust reads `amount`).
+            let misread = [("lock-reward-1787184000000-BNB", 0.00120069), ("flex-sub-26055", 100.0), ("lock-sub-26056", 0.5)];
             let mut patched = v2.clone();
             for change in patched["changes"]["account_transactions"].as_array_mut().into_iter().flatten() {
                 let tx_id = change["after"]["tx_id"].as_str().unwrap_or_default().to_string();
-                if !misread.contains(&tx_id.as_str()) { continue; }
+                let Some(&(_, quantity)) = misread.iter().find(|(id, _)| *id == tx_id) else { continue };
                 check(num(&change["after"]["base_amount"]) == Some(0.0), &format!("2.x now reads {tx_id}'s amount: drop the listed divergence"))?;
                 let ours = rows(rust, "account_transactions").into_iter().find(|r| r["after"]["tx_id"] == tx_id.as_str()).ok_or(format!("Rust has no {tx_id}"))?;
-                check(num(&ours["after"]["base_amount"]).is_some_and(|a| a > 0.0), &format!("Rust stored {tx_id} without its amount"))?;
+                check(num(&ours["after"]["base_amount"]) == Some(quantity), &format!("Rust stored {tx_id} as {}, not {quantity}", ours["after"]["base_amount"]))?;
                 change["after"]["base_amount"] = ours["after"]["base_amount"].clone();
             }
             same_rows_and_watermark(&patched, rust)

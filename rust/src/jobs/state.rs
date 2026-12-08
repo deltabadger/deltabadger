@@ -129,6 +129,15 @@ pub fn mark_incomplete(c: &Connection, job: &str, scope: Option<&str>, at: DateT
     write(c, job, scope, &s, at)
 }
 
+/// A key's credential or reader changed: its last error was the old one's, never this one's (the tracker would name it).
+/// Only the error goes; the run times, the incomplete mark and 2.x's baseline stay. A job with no row keeps none.
+pub fn clear_error(c: &Connection, job: &str, scope: Option<&str>, at: DateTime<Utc>) -> Result<(), String> {
+    let Some(mut s) = find(c, job, scope)? else { return Ok(()) };
+    if s.last_error_at.is_none() && s.last_error.is_none() { return Ok(()); }
+    (s.last_error_at, s.last_error) = (None, None);
+    write(c, job, scope, &s, at)
+}
+
 pub fn record_error(c: &Connection, job: &str, scope: Option<&str>, at: DateTime<Utc>, message: &str) -> Result<(), String> {
     let mut s = read(c, job, scope)?;
     s.last_error_at = Some(at);

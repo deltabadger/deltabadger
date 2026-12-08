@@ -1,6 +1,8 @@
 de:
     tracker:
         import_stopped_html: "%{exchange}: Der Verlauf wird seit dem %{date} nicht importiert. Summen und Positionen pausieren, bis er importiert ist."
+        import_running_html: "%{exchange}: Der Verlauf ist noch nicht fertig importiert. Summen und Positionen pausieren, bis er importiert ist."
+        import_permission_kraken_html: "%{exchange}: Der Verlauf kann nicht gelesen werden — der API-Schlüssel braucht die Berechtigung „Query Ledger Entries“. Summen und Positionen pausieren bis dahin."
         import_stopped_tile: "Pausiert: Der Verlauf einer Börse ist nicht importiert."
         positions_paused: "Pausiert, bis der Verlauf jeder Börse importiert ist."
         updating: "Wird aktualisiert…"
