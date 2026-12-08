@@ -347,6 +347,9 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, venue: &AlpacaVenue<T>,
     let watermark = [max_seen, min_skipped].into_iter().flatten().min().or(key.last_synced_at).map(|w| w.min(started));
     // `update!`: nothing is written, and updated_at does not move, when neither column changes.
     let changed = micros(watermark) != raw_watermark || key.last_sync_error.is_some();
+    // Transfers are linked before the import is stamped complete: a page read between the two, or a stop there, never
+    // takes a history with its transfers unlinked as complete.
+    let linked = link_transfers_for(db, user_id, Some(version), clock.now()).await?;
     // The import's record goes when a run completes: this run's count, an import's, or one left behind a handback.
     {
         let producer=version.clone();
@@ -359,7 +362,7 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, venue: &AlpacaVenue<T>,
     }
     outcome.watermark = watermark;
     outcome.complete = true;
-    outcome.linked = link_transfers_for(db, user_id, Some(version), clock.now()).await?;
+    outcome.linked = linked;
     Ok(Ok(outcome))
 }
 
@@ -1428,9 +1431,9 @@ fn bots_holding(c: &Connection, key: &Key, symbol: &str, at: DateTime<Utc>) -> R
 pub(super) async fn resolve_recent(db: &Db, version: &crate::engine::model::CredentialVersion, key: &Arc<Key>, rule: Arc<AssetRule>, now: DateTime<Utc>) -> Result<(), SyncError> {
     let mut after_id = 0;
     loop {
-        let (key, rule) = (key.clone(), rule.clone());
+        let (key, rule, owner) = (key.clone(), rule.clone(), key.user_id);
         let page = phase(db, move |c| unresolved_assets(c, &key, &rule, now, after_id)).await?;
-        if !page.found.is_empty() { super::commit_for(db, version, move |c| set_assets(c, &page.found)).await?; }
+        if !page.found.is_empty() { super::commit_for(db, version, move |c| set_assets(c, owner, &page.found, now)).await?; }
         match page.next { Some(id) => after_id = id, None => return Ok(()) }
     }
 }
@@ -1455,11 +1458,14 @@ fn unresolved_assets(c: &Connection, key: &Key, rule: &AssetRule, now: DateTime<
     Ok(AssetPage { found, next })
 }
 
-/// #resolve_recent_assets, write side: a recorded asset is never replaced.
-fn set_assets(c: &crate::engine::model::FencedTransaction<'_>, found: &[(i64, i64)]) -> Result<(), SyncError> {
+/// #resolve_recent_assets, write side: a recorded asset is never replaced. The row keeps its `updated_at`, as 2.x's does;
+/// the owner's asset revision moves instead, so a tracker publication made before is not current (`tracker::cache`).
+fn set_assets(c: &crate::engine::model::FencedTransaction<'_>, owner: i64, found: &[(i64, i64)], now: DateTime<Utc>) -> Result<(), SyncError> {
+    let mut resolved = 0;
     for (asset, id) in found {
-        c.execute("UPDATE account_transactions SET base_asset_id = ?1 WHERE id = ?2 AND base_asset_id IS NULL", params![asset, id])?;
+        resolved += c.execute("UPDATE account_transactions SET base_asset_id = ?1 WHERE id = ?2 AND base_asset_id IS NULL", params![asset, id])?;
     }
+    if resolved > 0 { crate::tracker::cache::assets_resolved(c, owner, now).map_err(|e| SyncError(crate::tracker::jobs::message(e)))?; }
     Ok(())
 }
 

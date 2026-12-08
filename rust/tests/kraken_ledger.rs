@@ -542,6 +542,24 @@ async fn an_interrupted_internal_pair_is_linked_by_refid_later() {
     assert_eq!(fx.row(user, "I1").7, Some("I2".into()), "linked by its refid");
 }
 
+/// The import is stamped complete only after its transfers are linked: a page reading the stamp never takes a history
+/// whose withdrawal is still unpaired as complete (nor does a stop between the two leave one).
+#[tokio::test(flavor = "current_thread")]
+async fn the_import_is_stamped_complete_after_its_transfers_are_linked() {
+    let fx = Fx::new();
+    let (user, key) = fx.user("o@example.com");
+    let deposit = fx.other_venue_row(user, 4, "ETH", 0.995, secs(16, 2));
+    fx.c.execute_batch(&format!("CREATE TABLE stamped_with (linked INTEGER);
+        CREATE TRIGGER stamp_in AFTER INSERT ON app_configs WHEN NEW.key = 'rust_job.ledger_origin:{key}' BEGIN
+          INSERT INTO stamped_with SELECT linked_transaction_id FROM account_transactions WHERE tx_id = 'W1'; END;
+        CREATE TRIGGER stamp_up AFTER UPDATE ON app_configs WHEN NEW.key = 'rust_job.ledger_origin:{key}' BEGIN
+          INSERT INTO stamped_with SELECT linked_transaction_id FROM account_transactions WHERE tx_id = 'W1'; END;")).unwrap();
+    let api = Kraken::new(1, vec![entry("W1", "XETH", "withdrawal", "", "-1.0000000000", "0", secs(16, 1), "W1")]);
+    fx.sync_through(key, &api, false).await;
+    let stamped: Vec<Option<i64>> = fx.c.prepare("SELECT linked FROM stamped_with").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(stamped, vec![Some(deposit)], "the stamp is written once, the pair already linked");
+}
+
 /// Codex P2: a deferred repair belongs to the credential whose import read it. A paused import leaves a deferred deposit
 /// that its stored withdrawal would now accept; the credential is replaced (another account); the new credential's import
 /// completes, and the old credential's target is never written.

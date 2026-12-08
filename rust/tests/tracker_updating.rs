@@ -1,4 +1,4 @@
-//! While the ledger is updating (an import under way, or rows landed since the walk), the tracker page re-shows the tiles
+//! While the ledger is updating (rows landed since the walk, during an import or not), the tracker page re-shows the tiles
 //! and the positions exactly as it last rendered them warm, marked "Updating…", instead of spinners (beta.15 plan item 2).
 //! Anything else that makes the walk Cold (a stopped import, another key, a Merge, no snapshot for the view) is as before.
 mod common;
@@ -22,7 +22,12 @@ fn tiles(body: &str) -> &str { between(body, "<div class=\"widget data-grid data
 /// The record's Positions pane: its status filter and its table.
 fn positions(body: &str) -> &str { between(body, "data-pane=\"pos\"", "<div class=\"tracker-record__actions\">") }
 
-fn importing(fx: &Fx) { state::mark_incomplete(&fx.c(), LEDGER_SYNC, Some(&fx.s.api_key_id.to_string()), at()).unwrap(); }
+/// An incremental import under way that has stored a row the walk has not read yet (an import alone, with nothing new
+/// stored, leaves the publication as it is: the page shows it).
+fn importing(fx: &Fx) {
+    state::mark_incomplete(&fx.c(), LEDGER_SYNC, Some(&fx.s.api_key_id.to_string()), at()).unwrap();
+    fx.exec("UPDATE account_transactions SET updated_at='2026-09-30 12:00:00' WHERE id=(SELECT max(id) FROM account_transactions)");
+}
 fn imported(fx: &Fx) { state::record_success(&fx.c(), LEDGER_SYNC, Some(&fx.s.api_key_id.to_string()), at()).unwrap(); }
 fn snapshot_shown(warm: &str, body: &str) {
     assert_eq!(tiles(body), tiles(warm), "the tiles as last rendered warm");
@@ -81,17 +86,18 @@ async fn a_stopped_import_keeps_its_notice() {
     assert!(positions(&body).contains("Paused until every exchange"), "{body}");
 }
 
-/// What makes the publication Cold for anything but an update leaves the page as before: another key (the producer
-/// stamps change), no producer stamp, no healthy reader.
+/// Nothing old is re-shown for another key: a rotated key or a lost ledger stamp is an import not complete under the
+/// current credential, so the page states the balances and names the account (never the old figures, never a spinner);
+/// with no healthy reader the page is Cold, as before.
 #[tokio::test(flavor = "current_thread")]
-async fn a_rotated_key_a_lost_stamp_or_no_reader_is_cold() {
+async fn a_rotated_key_or_a_lost_stamp_pauses_and_no_reader_is_cold() {
     type Change = fn(&Fx);
-    let cases: [(&str, Change); 3] = [
-        ("key rotated", |fx| { fx.c().execute("UPDATE api_keys SET secret=?1 WHERE id=?2", rusqlite::params![common::seed::cipher().encrypt("rotated"), fx.s.api_key_id]).unwrap(); }),
-        ("no producer stamp", |fx| { fx.c().execute("UPDATE app_configs SET value='{}' WHERE key=?1", [format!("rust_job.ledger_origin:{}", fx.s.api_key_id)]).unwrap(); }),
-        ("no healthy reader", |fx| { fx.c().execute("UPDATE api_keys SET status=0 WHERE id=?1", [fx.s.api_key_id]).unwrap(); }),
+    let cases: [(&str, Change, bool); 3] = [
+        ("key rotated", |fx| { fx.c().execute("UPDATE api_keys SET secret=?1 WHERE id=?2", rusqlite::params![common::seed::cipher().encrypt("rotated"), fx.s.api_key_id]).unwrap(); }, true),
+        ("no producer stamp", |fx| { fx.c().execute("UPDATE app_configs SET value='{}' WHERE key=?1", [format!("rust_job.ledger_origin:{}", fx.s.api_key_id)]).unwrap(); }, true),
+        ("no healthy reader", |fx| { fx.c().execute("UPDATE api_keys SET status=0 WHERE id=?1", [fx.s.api_key_id]).unwrap(); }, false),
     ];
-    for (name, change) in cases {
+    for (name, change, paused) in cases {
         let fx = alpaca_synced("0.02").await;
         assert_eq!(run(&fx).await, Outcome::Done);
         let app = app(&fx);
@@ -100,7 +106,11 @@ async fn a_rotated_key_a_lost_stamp_or_no_reader_is_cold() {
         change(&fx);
         let body = get(&fx, &app, "/tracker").await.body;
         assert!(!body.contains(MARKER), "{name}: {body}");
-        assert!(positions(&body).contains(SPINNER), "{name}: {body}");
+        if paused {
+            assert!(positions(&body).contains("Paused until every exchange") && body.contains("finished importing yet"), "{name}: {body}");
+        } else {
+            assert!(positions(&body).contains(SPINNER), "{name}: {body}");
+        }
     }
 }
 

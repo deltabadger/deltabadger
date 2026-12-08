@@ -1,6 +1,8 @@
 sv:
     tracker:
         import_stopped_html: "%{exchange}: historiken har inte importerats sedan %{date}. Summor och positioner är pausade tills den har importerats."
+        import_running_html: "%{exchange}: historiken är inte färdigimporterad än. Summor och positioner är pausade tills den har importerats."
+        import_permission_kraken_html: "%{exchange}: historiken kan inte läsas — API-nyckeln behöver behörigheten ”Query Ledger Entries”. Summor och positioner är pausade tills dess."
         import_stopped_tile: "Pausat: en börs historik har inte importerats."
         positions_paused: "Pausat tills varje börs historik har importerats."
         updating: "Uppdaterar…"

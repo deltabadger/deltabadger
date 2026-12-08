@@ -1,6 +1,8 @@
 nl:
     tracker:
         import_stopped_html: "%{exchange}: de geschiedenis is sinds %{date} niet geïmporteerd. Totalen en posities zijn gepauzeerd tot dat lukt."
+        import_running_html: "%{exchange}: de geschiedenis is nog niet helemaal geïmporteerd. Totalen en posities zijn gepauzeerd tot dat lukt."
+        import_permission_kraken_html: "%{exchange}: de geschiedenis kan niet worden gelezen — de API-sleutel heeft de machtiging ‘Query Ledger Entries’ nodig. Totalen en posities zijn tot dan gepauzeerd."
         import_stopped_tile: "Gepauzeerd: de geschiedenis van een exchange is niet geïmporteerd."
         positions_paused: "Gepauzeerd tot de geschiedenis van elke exchange is geïmporteerd."
         updating: "Bijwerken…"

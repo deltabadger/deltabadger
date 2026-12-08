@@ -55,8 +55,8 @@ fn render(c:&Connection,ctx:&Ctx,owner:i64,fx:&super::fx::Prepared)->Result<Resp
 }
 
 /// `load_ledgers` and `load_history`: the jobs this page asks for, past the market-data check, for any account (2.x
-/// runs both loaders whether or not anything is connected). The ledger walks while `Ledger.cached` is nil, warming or
-/// failed. The sweep is asked for by its own gate, `backfill::wanted`, which covers the page's test for every scope;
+/// runs both loaders whether or not anything is connected). The ledger walks while `Ledger.cached` is nil, its inputs
+/// moved, or it failed (an import under way or not complete leaves it as published). The sweep is asked for by its own gate, `backfill::wanted`, which covers the page's test for every scope;
 /// unlike `stale_prices?` it ignores a partial row outside the window (today's, the sync's to rewrite), which no sweep
 /// writes. A gate that cannot be read drops its own wake only.
 fn wakes(c:&Connection,ctx:&Ctx,owner:i64)->Result<Vec<(&'static str,String)>,WebError>{
@@ -64,7 +64,13 @@ fn wakes(c:&Connection,ctx:&Ctx,owner:i64)->Result<Vec<(&'static str,String)>,We
     let now=ctx.app.now();
     let mut out=vec![];
     if !matches!(crate::figures::budget::within(||cache::read(c,owner,None,now)),Ok(cache::State::Warm(_))) {out.push((jobs::TRACKER_LEDGER,owner.to_string()));}
+    // Not a sweep CoinGecko throttled in the last day (its 429 marker, dated): its next scheduled run asks again. Waking it
+    // from every page would walk, publish and refresh the page, which asks again, with no price to be had. A marker older
+    // than a day (or undated) no longer holds the page back: no scheduled run may be left to clear it.
+    let throttled=crate::app_config::get_plain(c,&backfill::rate_limited_key(owner)).map_err(WebError::Config)?
+        .and_then(|at|at.parse::<chrono::DateTime<chrono::Utc>>().ok()).is_some_and(|at|now-at<chrono::Duration::days(1));
     match crate::figures::budget::within(||backfill::wanted(c,&ctx.app.cipher,owner,now.date_naive())) {
+        Ok(true) if throttled=>{}
         Ok(true)=>out.push((jobs::PORTFOLIO_BACKFILL,owner.to_string())),
         Ok(false)=>{}
         Err(e)=>crate::engine::log(&format!("[tracker] backfill check for user {owner} failed: {e:?}")),

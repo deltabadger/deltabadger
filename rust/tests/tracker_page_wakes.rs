@@ -123,3 +123,21 @@ async fn an_unreadable_sweep_gate_keeps_the_page_and_the_ledger_wake() {
     assert_eq!(c.execute(r#"UPDATE app_configs SET value='{"p":"AAAA","h":{"iv":"AAAAAAAAAAAAAAAA","at":"AAAAAAAAAAAAAAAAAAAAAA=="}}' WHERE key=?1"#, [deltabadger::tracker::backfill::history_key(owner)]).unwrap(), 1);
     assert_eq!(wakes(&app, &mut b, "/tracker").await, (200, vec![(TRACKER_LEDGER.to_string(), Some(owner.to_string()))]));
 }
+
+/// A sweep CoinGecko throttled within the day is left to its scheduled run; a marker a day old (or undated, from before
+/// it was dated) no longer holds the page back, since no scheduled run may be left to clear it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_throttled_sweep_waits_a_day_then_the_page_asks_again() {
+    let (_dir, c, owner, app, mut b) = install();
+    c.execute_batch("DELETE FROM account_transactions; DELETE FROM api_keys;").unwrap();
+    let me = Some(owner.to_string());
+    let now: chrono::DateTime<chrono::Utc> = NOW.parse().unwrap();
+    let key = deltabadger::tracker::backfill::rate_limited_key(owner);
+    for (marker, asks) in [(now - chrono::Duration::hours(2), false), (now - chrono::Duration::hours(25), true)] {
+        deltabadger::app_config::set_plain(&c, &key, &marker.to_rfc3339(), now).unwrap();
+        let asked = wakes(&app, &mut b, "/tracker").await.1;
+        assert_eq!(asked.contains(&(PORTFOLIO_BACKFILL.to_string(), me.clone())), asks, "{marker}: {asked:?}");
+    }
+    deltabadger::app_config::set_plain(&c, &key, "1", now).unwrap();
+    assert!(wakes(&app, &mut b, "/tracker").await.1.contains(&(PORTFOLIO_BACKFILL.to_string(), me)), "an undated marker");
+}

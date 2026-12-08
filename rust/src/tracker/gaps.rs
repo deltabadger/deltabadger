@@ -164,14 +164,19 @@ pub fn derive(c: &Connection, owner: i64, now: DateTime<Utc>) -> Result<bool, Fi
     // A late write (the job's deadline passed: this blocking unit runs on) or one that lost a race is a no-op.
     let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
     if cache::fingerprint(&tx, owner)?.as_ref() != Some(&from) { return Ok(false); }
+    // What the page showed after the publication's own refresh: the row it replaces, when that was judged against the same
+    // inputs (`decode`), else no line.
+    let before: Value = crate::app_config::get_plain(&tx, &key(owner)).map_err(FiguresError::Data)?.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or(Value::Null);
+    let shown = (before["v"].as_i64() == Some(VERSION) && before["from"].is_object() && Fingerprint::from_json(&before["from"]).same_inputs(&from)).then(|| before["gaps"].clone());
     crate::app_config::set_plain(&tx, &key(owner), &row, now).map_err(FiguresError::Data)?;
     tx.commit()?;
-    // A `[]` changes nothing a page shows (the publication's own refresh already drew it without a line): the page is
-    // refreshed again only for a line to show, so a history with no gap completes exactly as it always has.
-    Ok(!gaps.is_empty())
+    // The page is refreshed again only when what it shows changes: a `[]` after none shown, or the same lines, change
+    // nothing, so a history with no gap completes exactly as it always has.
+    let now_shown = serde_json::from_str::<Value>(&row).map(|v| v["gaps"].clone()).unwrap_or(Value::Null);
+    Ok(match shown { Some(shown) => shown != now_shown, None => !gaps.is_empty() })
 }
 
-/// `derive` on the job's connection: whether a gap was written (the job then refreshes the page again). An error is one
+/// `derive` on the job's connection: whether the lines a page shows changed (the job then refreshes the page again). An error is one
 /// log line and no row; it never fails the run.
 pub async fn derive_logged(db: &crate::jobs::Db, owner: i64, wall: super::jobs::Wall) -> bool {
     match db.run(move |c, _| derive(c, owner, wall()).map_err(super::jobs::message)).await {
@@ -307,7 +312,9 @@ struct Decoded { exchange: i64, account: Option<i64>, key: i64, origin: String, 
 fn decode(raw: &str, from: &Fingerprint, scope: &super::Scope) -> Option<Vec<Decoded>> {
     if raw.len() > MAX_ROW { return None; }
     let v: Value = serde_json::from_str(raw).ok()?;
-    if v["v"].as_i64() != Some(VERSION) || !v["from"].is_object() || Fingerprint::from_json(&v["from"]) != *from { return None; }
+    // Judged against a publication of the same inputs: every walk republishes with a new expiry, and its own judgement
+    // replaces this row shortly after.
+    if v["v"].as_i64() != Some(VERSION) || !v["from"].is_object() || !Fingerprint::from_json(&v["from"]).same_inputs(from) { return None; }
     let decimal = |v: &Value| -> Option<Dec> { v.as_str().filter(|t| t.len() <= MAX_DECIMAL).and_then(|t| Dec::parse(t).ok()) };
     let optional = |v: &Value| -> Option<Option<Dec>> { if v.is_null() { Some(None) } else { decimal(v).map(Some) } };
     let mut out = vec![];
