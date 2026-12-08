@@ -2987,6 +2987,10 @@ async fn a_due_job_runs_while_a_binance_read_waits() {
     });
     ended.unwrap();
     assert_eq!(record(t.dir.path(), jobs::LEDGER_SYNC, t.s.api_key_id)[2], "none");
+    // One instant: the transfer windows end where the wide completion's coverage does, the run's start by its clock.
+    let ends: Vec<i64> = t.server.received_requests().await.unwrap().iter().filter(|r| r.url.path() == "/sapi/v1/capital/deposit/hisrec")
+        .filter_map(|r| r.url.query_pairs().find(|(k, _)| k == "endTime").and_then(|(_, v)| v.parse().ok())).collect();
+    assert!(!ends.is_empty() && ends.iter().all(|end| *end <= clock.0.timestamp_millis()), "{ends:?}");
 }
 
 /// Wakes while the read waits start no second read: an idle READ_DONE reads nothing more, and orders that arrived meanwhile
@@ -3052,6 +3056,55 @@ async fn a_binance_read_is_discarded_when_its_key_changes() {
             assert!(current, "what is stored is the new credential's");
         }
     }
+}
+
+/// A key deleted while its read waits on Binance ends the read within seconds: no more of its pairs are asked with the
+/// removed credential, and nothing is written.
+#[tokio::test(flavor = "current_thread")]
+async fn a_deleted_keys_binance_read_stops_at_once() {
+    let pairs = ["BTCUSDT", "BTCEUR", "BTCUSDC", "BTCTRY", "BTCBRL", "BTCJPY", "BTCPLN", "BTCARS", "BTCZAR", "BTCMXN"];
+    let t = beside(&pairs, wiremock::ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(2))).await;
+    let sched = t.scheduler(t.job(), vec![], None);
+    let wakers = sched.wakers();
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let key = t.s.api_key_id;
+    let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+        wakers.wake(jobs::LEDGER_SYNC, Some(&key.to_string()), None);
+        until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+        t.db().execute("DELETE FROM api_keys WHERE id = ?1", [key]).unwrap();
+        // Nothing wakes the deleted key's job: the read notices by itself.
+        until(|| async { record(t.dir.path(), jobs::LEDGER_SYNC, key)[2] != "none" }).await;
+        let asked = t.asked("/api/v3/myTrades").await;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert_eq!(t.asked("/api/v3/myTrades").await, asked, "the read ended");
+        stop.send(true).unwrap();
+    });
+    ended.unwrap();
+    assert!(t.asked("/api/v3/myTrades").await < pairs.len(), "not every pair was read");
+    assert_eq!(t.stored(), 0);
+}
+
+/// A watermark another run moved while this read waited is newer than this read's: the store keeps it (compare and set).
+#[tokio::test(flavor = "current_thread")]
+async fn a_binance_store_keeps_a_watermark_moved_meanwhile() {
+    // One trade read: the read's own watermark is its time, older than the one stored meanwhile.
+    let trade = json!([{ "symbol": "BTCUSDT", "id": 7, "orderId": 70, "price": "60000", "qty": "0.001", "quoteQty": "60", "commission": "0.06",
+                         "commissionAsset": "USDT", "time": 1_788_220_800_000_i64, "isBuyer": true, "isMaker": false }]);
+    let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(trade).set_delay(std::time::Duration::from_secs(2))).await;
+    let db = Db::new(t.db(), seed::cipher());
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let key = t.s.api_key_id;
+    let newer = "2026-09-20 02:59:00";
+    let job = LedgerSync::new(LocalBinance(t.server.uri()), key);
+    let (outcome, ()) = tokio::join!(job.run(cx(&db, &clock), vec![]), async {
+        until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+        t.db().execute("UPDATE api_keys SET last_synced_at = ?1 WHERE id = ?2", rusqlite::params![newer, key]).unwrap();
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(t.stored(), 1);
+    let kept: String = t.db().query_row("SELECT last_synced_at FROM api_keys WHERE id = ?1", [key], |r| r.get(0)).unwrap();
+    assert_eq!(kept, newer, "the older read's watermark does not replace it");
 }
 
 /// The scheduler stops while the read waits: the read ends with it (the second pair is never asked) and nothing is

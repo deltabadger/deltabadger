@@ -404,9 +404,10 @@ pub(crate) struct Fetched { entries: Vec<Entry>, identities: Vec<(usize, Input)>
 
 /// Every read of the run; no database handle in reach.
 /// `narrow`: an order-woken incremental run, which reads only the traded pairs (`narrow_symbols`).
-async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, from: i64, start: &Start, full: bool, narrow: bool) -> Result<Fetched, Fail> {
+/// `now`: where its windows end, the instant the run prepared at (what a wide completion says it covers); `clock` signs.
+#[allow(clippy::too_many_arguments)]
+async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, from: i64, start: &Start, full: bool, narrow: bool, now: DateTime<Utc>) -> Result<Fetched, Fail> {
     let us = start.key.exchange_type == BINANCE_US;
-    let now = clock.now();
     let mut t = Transfers::default();
     let parse = |text: String, what: &'static str| async move {
         tokio::task::spawn_blocking(move || page_of(&text, what, MAX_PAGE_NODES).and_then(|node| objects(&node, what)))
@@ -479,7 +480,7 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
         let newest = if v2_reads { v2_trades_seen(start.stored.get(name).map_or(&[][..], Vec::as_slice), &read, v2_from) } else { read.iter().map(|r| r.1).max() };
         seen = seen.max(newest);
     }
-    let (rest, other_identities) = others(venue, clock, pacing, (!full).then_some(from), us).await?;
+    let (rest, other_identities) = others(venue, clock, pacing, (!full).then_some(from), us, now).await?;
     seen = seen.max(rest.iter().filter_map(|e| e.transacted_at).max());
     identities.extend(other_identities.into_iter().map(|(n, i)| (n + entries.len(), i)));
     entries.extend(rest);
@@ -522,8 +523,8 @@ fn total(page: &Raw) -> i64 {
 /// #import_convert_trades, #import_fiat_payments, #import_dust_conversions, #import_dividends, #import_earn_rewards and
 /// #import_earn_subscriptions, in 2.x's order, each walked from `since` (a full sync: from the source's opening) to now.
 /// `us`: Binance.US's list (Exchanges::BinanceUs makes every one but #import_dividends a no-op).
-async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, since: Option<i64>, us: bool) -> Result<(Vec<Entry>, Vec<(usize, Input)>), Fail> {
-    let now = ms(clock.now());
+async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, since: Option<i64>, us: bool, now: DateTime<Utc>) -> Result<(Vec<Entry>, Vec<(usize, Input)>), Fail> {
+    let now = ms(now);
     let recv = || ("recvWindow", READ_RECV_WINDOW.to_string());
     let mut entries = vec![];
     let mut identities = vec![];
@@ -732,7 +733,7 @@ pub(crate) async fn prepare(db: &Db, key_id: i64, version: &crate::engine::model
 
 /// Every read of the run, with no database in reach.
 pub(crate) async fn read<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, p: &Prepared) -> Result<Fetched, Fail> {
-    fetch(venue, clock, pacing, p.from, &p.start, p.full, p.narrow).await
+    fetch(venue, clock, pacing, p.from, &p.start, p.full, p.narrow, p.now).await
 }
 
 /// `sync_captured`'s last phase: a failed read is the key's sync error (or held, `hold`, when `limited`: it met Binance's
@@ -806,7 +807,10 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
     let producer = version.clone();
     super::commit_for(db, version, move |c| {
         super::cache::record_ledger(c, key_id, &producer, now)?;
-        if changed { c.execute("UPDATE api_keys SET last_synced_at = ?1, last_sync_error = NULL, updated_at = ?2 WHERE id = ?3", params![watermark.map(sql_time), sql_time(now), key_id])?; }
+        // Compare and set: a watermark another run moved since this read was prepared is newer than this read's, and stays.
+        let current: Option<String> = c.query_row("SELECT last_synced_at FROM api_keys WHERE id = ?1", [key_id], |r| r.get(0))?;
+        let current = current.map(|t| crate::codec::parse_time(&t).map(|t| t.timestamp_micros()).map_err(|e| SyncError(format!("{e:?}")))).transpose()?;
+        if changed && current == raw_watermark { c.execute("UPDATE api_keys SET last_synced_at = ?1, last_sync_error = NULL, updated_at = ?2 WHERE id = ?3", params![watermark.map(sql_time), sql_time(now), key_id])?; }
         Ok(())
     }).await?;
     outcome.watermark = watermark;

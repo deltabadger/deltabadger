@@ -338,11 +338,22 @@ impl<C: Connect> LedgerSync<C> {
     /// Begins the wide read beside the runner: up to BINANCE_READS reads while Binance's rate limit stops one, each with a
     /// venue of its own (its rate-limit flag is that read's), all inside one BINANCE_READ_CAP. Its result is put in hand
     /// before READ_DONE wakes the job.
-    fn begin(&self, wakers: &crate::jobs::Wakers, prepared: crate::sync::binance_ledger::Prepared, transport: ReqwestTransport, base: String, secret: String)
+    /// While it reads, it checks every READ_WATCH that its key still holds the credential and reader it began with: a key
+    /// deleted, rotated or handed off ends it at once, with nothing in hand, and READ_DONE wakes the job to drop it.
+    #[allow(clippy::too_many_arguments)]
+    fn begin(&self, cx: &Cx<'_>, prepared: crate::sync::binance_ledger::Prepared, transport: ReqwestTransport, base: String, secret: String,
+             version: crate::engine::model::CredentialVersion, entry: Option<crate::sync::Reader>)
              -> (tokio::task::JoinHandle<()>, std::sync::Arc<std::sync::Mutex<Option<Read>>>) {
         let done = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let (slot, wakers, scope, pacing, cap) = (done.clone(), wakers.clone(), self.key_id.to_string(), self.venues.binance_pacing(), self.cap);
+        let (slot, wakers, scope, pacing, cap, db, key) = (done.clone(), cx.wakers.clone(), self.key_id.to_string(), self.venues.binance_pacing(), self.cap, cx.db.clone(), self.key_id);
         let task = tokio::spawn(async move {
+            let watch = async {
+                loop {
+                    tokio::time::sleep(READ_WATCH).await;
+                    let version = version.clone();
+                    if let Ok(false) = db.run(move |c, _| still_reads(c, key, &version, entry)).await { break; }
+                }
+            };
             let deadline = tokio::time::Instant::now() + cap;
             let read = tokio::time::timeout_at(deadline, async {
                 let mut read = 1;
@@ -353,13 +364,33 @@ impl<C: Connect> LedgerSync<C> {
                     if limited && read < BINANCE_READS && !binance_banned(&base) { read += 1; continue; }
                     break (fetched, limited);
                 }
-            }).await;
+            });
+            let read = tokio::select! { read = read => read, () = watch => { wakers.wake(LEDGER_SYNC, Some(&scope), Some(READ_DONE)); return; } };
             let (fetched, limited) = read.unwrap_or_else(|_| (Err(("the Binance history read did not finish in time".to_string(), false)), false));
             *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Read { prepared, fetched, limited });
             wakers.wake(LEDGER_SYNC, Some(&scope), Some(READ_DONE));
         });
         (task, done)
     }
+
+    /// Drops the read beside the runner, if any (its task is aborted); `forward`: the wakes it deferred run again on this
+    /// key's job, each as it came (a key no longer its account's reader hands them on).
+    fn drop_read(&self, cx: &Cx<'_>, forward: bool) {
+        let taken = self.read.borrow_mut().take();
+        if let Some(mut b) = taken.filter(|b| forward && !b.deferred.is_empty()) {
+            cx.wakers.forward(LEDGER_SYNC, Some(&self.key_id.to_string()), &std::mem::take(&mut b.deferred));
+        }
+    }
+}
+
+/// How often a read beside the runner checks that its key still holds what it began with.
+const READ_WATCH: Duration = Duration::from_secs(5);
+
+/// Whether key `key` still holds the credential version and reader a read began with (#710 N7; `entry` None: it read
+/// unbound, and still does).
+fn still_reads(c: &rusqlite::Connection, key: i64, version: &crate::engine::model::CredentialVersion, entry: Option<crate::sync::Reader>) -> Result<bool, String> {
+    Ok(crate::engine::model::key_is_current(c, version).map_err(|e| format!("{e:?}"))?
+        && match entry { Some(r) => crate::sync::reader_holds(c, &r).map_err(|e| e.0)?, None => crate::sync::reader_entry(c, key).map_err(|e| e.0)?.is_none() })
 }
 
 impl<C: Connect> Job for LedgerSync<C> {
@@ -386,20 +417,21 @@ impl<C: Connect> Job for LedgerSync<C> {
             let _owner = match cx.db.run(move |c, _| c.query_row("SELECT user_id FROM api_keys WHERE id=?1", [key_id], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())).await {
                 Ok(owner) => owner,
                 // A deleted key: a read beside the runner is dropped with it.
-                Err(e) => { self.read.borrow_mut().take(); return crate::engine::model::Produced::new(Outcome::Failed(e),None) },
+                Err(e) => { self.drop_read(&cx, false); return crate::engine::model::Produced::new(Outcome::Failed(e),None) },
             };
             let completion=async {
             // #710 7a rule P7: only the account's reader syncs its ledger; it captures the reader generation here, and every
             // fenced commit of the run checks it (N7). Another key's job does nothing but wake the reader.
             let (credentials, version) = match key_credentials(&cx.db, self.key_id).await { Ok(c) => c,
-                Err(SyncError(e)) => { self.read.borrow_mut().take(); return crate::engine::model::Produced::new(Outcome::Failed(e),None) } };
+                Err(SyncError(e)) => { self.drop_read(&cx, false); return crate::engine::model::Produced::new(Outcome::Failed(e),None) } };
             // Woken only by a read's READ_DONE whose result an earlier run took: nothing to do.
             if only_done && self.read.borrow().is_none() { return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version)); }
             // A run that did nothing, under the key's current version: the scheduler records it (a run with no version is
             // refused as a changed credential, and would be run again at once).
-            let entry = match reader_entry(&cx, key_id, LEDGER_SYNC, &wakes).await { Ok(Some(entry)) => entry,
+            // A run READ_DONE alone woke hands nothing on: the reader that took over reads for itself.
+            let entry = match reader_entry(&cx, key_id, LEDGER_SYNC, &wakes, !only_done).await { Ok(Some(entry)) => entry,
                 // No longer its account's reader: a read beside the runner is the old reader's, and dropped.
-                Ok(None) => { self.read.borrow_mut().take(); return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version)) },
+                Ok(None) => { self.drop_read(&cx, true); return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version)) },
                 Err(e) => return crate::engine::model::Produced::new(Outcome::Failed(e),None) };
             // A read beside the runner: still reading, this run's wakes wait for it; read, it is stored under the version and
             // reader it began with, unless the key's credential, reader or watermark moved since (it is dropped, and read again).
@@ -419,7 +451,7 @@ impl<C: Connect> Job for LedgerSync<C> {
                     let reads = match began_entry { Some(r) => crate::sync::reader_holds(c, &r).map_err(|e| e.0)?, None => current.is_none() };
                     Ok(!moved && reads)
                 }).await { Ok(holds) => holds, Err(e) => return crate::engine::model::Produced::new(Outcome::Failed(e),None) };
-                if !holds { self.read.borrow_mut().take(); }
+                if !holds { self.drop_read(&cx, true); }
                 else if !finished {
                     if let Some(b) = self.read.borrow_mut().as_mut() { b.deferred.extend(wakes.iter().cloned()); }
                     return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version));
@@ -430,7 +462,9 @@ impl<C: Connect> Job for LedgerSync<C> {
                 }
             }
             // The wakes a stored read answers after it: those it deferred, then this run's own, each as it came.
+            // Queued now, before the store: a store the runner's deadline drops still leaves them their run.
             let follow: Vec<Wake> = taken.as_ref().map(|(_, deferred): &(Read, Vec<Wake>)| deferred.iter().chain(&wakes).cloned().collect()).unwrap_or_default();
+            if !follow.is_empty() { cx.wakers.forward(LEDGER_SYNC, Some(&self.key_id.to_string()), &follow); }
             // What a stored read covers: from the moment it began, not the moment it is stored.
             let covered = taken.as_ref().map(|(read, _)| read.prepared.began());
             let mut taken = taken.map(|(read, _)| read);
@@ -462,7 +496,8 @@ impl<C: Connect> Job for LedgerSync<C> {
                 Ok(Some(narrow))
             }).await { Ok(Some(narrow)) => narrow, Ok(None) => return Outcome::NothingNew, Err(e) => return Outcome::Failed(e) };
             // Said before anything is read: a press while this run is open is its own unless it reads narrow (jobs::Wakers::narrows).
-            cx.wakers.narrows(LEDGER_SYNC, Some(&self.key_id.to_string()), narrow);
+            // A stored read began before this run: it answers no press made since (`Wakers::start`), which runs after it.
+            cx.wakers.narrows(LEDGER_SYNC, Some(&self.key_id.to_string()), narrow || stored);
             use crate::venue::registry::{self, LedgerSync};
             let done = match venue_of(&cx.db, self.key_id).await {
                 Err(e) => Err(e),
@@ -479,7 +514,7 @@ impl<C: Connect> Job for LedgerSync<C> {
                             Ok(prepared) => prepared,
                             Err(SyncError(e)) => return Outcome::Failed(e),
                         };
-                        let (task, done) = self.begin(&cx.wakers, prepared, self.venues.binance_transport(&credentials, proxy.as_deref()), base, credentials.secret.clone());
+                        let (task, done) = self.begin(&cx, prepared, self.venues.binance_transport(&credentials, proxy.as_deref()), base, credentials.secret.clone(), version.clone(), entry);
                         *self.read.borrow_mut() = Some(Beside { task, done, version: version.clone(), entry, deferred: vec![] });
                         return Outcome::NothingNew;
                     }
@@ -547,17 +582,17 @@ impl<C: Connect> Job for LedgerSync<C> {
                 // Item 3: a wide completion, recorded apart under the captured version, for Merge and 2.x order recovery.
                 if !narrowed {
                     let (scope, at) = (key.to_string(), covered.unwrap_or(at));
+                    // Not recorded (the key handed its account off since the ledger's commit), the run is no success either:
+                    // the scheduler would record one, and end the import, for a key that no longer reads.
                     if let Err(SyncError(e)) = crate::sync::commit_for(&cx.db, &version, move |c| crate::jobs::state::record_success(c, LEDGER_SYNC_WIDE, Some(&scope), at).map_err(SyncError)).await {
                         crate::engine::log(&format!("[sync] wide ledger sync of key {key} not recorded: {e}"));
+                        return if e == crate::engine::model::CREDENTIALS_CHANGED { Outcome::NothingNew } else { Outcome::Failed(e) };
                     }
                 }
             }
             // S-7.7: an import that stopped at its page cap goes on as soon as the runner is free, as 2.x's one job reads the
             // whole history at once; other due jobs run in between.
             if outcome == Outcome::NothingNew { cx.wakers.wake(LEDGER_SYNC, Some(&self.key_id.to_string()), None); return outcome; }
-            // A stored read beside the runner: what woke the job while it read, and this run's own reasons, run now, each as it
-            // came (an order reads narrow, now that the import is whole).
-            if !follow.is_empty() { cx.wakers.forward(LEDGER_SYNC, Some(&self.key_id.to_string()), &follow); }
             // 2.x's SyncJob ends in a Tracker::LedgerJob: the user's tracker walks again once the ledger is whole.
             if let Err(e)=crate::tracker::jobs::wake_for_key(&cx,self.key_id).await {return Outcome::Failed(e);}
             outcome
@@ -575,7 +610,7 @@ impl<C: Connect> Job for LedgerSync<C> {
 /// fence moved it), and its own run does nothing (`None`). An account no key can read runs unbound (`Some(None)`), as
 /// before: the venue sync refuses a key that is not a reading key itself, and a named hand run syncs it whatever it is.
 /// Rule N1: a key that waits for its UID read (`sync::waits_for_read`) does nothing, its account no reader or not.
-async fn reader_entry(cx: &Cx<'_>, key: i64, job: &'static str, wakes: &[Wake]) -> Result<Option<Option<crate::sync::Reader>>, String> {
+async fn reader_entry(cx: &Cx<'_>, key: i64, job: &'static str, wakes: &[Wake], forward: bool) -> Result<Option<Option<crate::sync::Reader>>, String> {
     let (entry, reader, waits) = cx.db.run(move |c, _| {
         let entry = crate::sync::reader_entry(c, key).map_err(|e| e.0)?;
         let reader = match (&entry, crate::identity::Account::of_key(c, key).map_err(|e| e.to_string())?) {
@@ -588,7 +623,7 @@ async fn reader_entry(cx: &Cx<'_>, key: i64, job: &'static str, wakes: &[Wake]) 
     match (entry, reader) {
         (Some(entry), _) => Ok(Some(Some(entry))),
         // The run's wakes go on as they came (Codex r1 #2): an order stays an order, so an order-woken reader reads narrow.
-        (None, Some(r)) => { cx.wakers.forward(job, Some(&r.to_string()), wakes); Ok(None) }
+        (None, Some(r)) => { if forward { cx.wakers.forward(job, Some(&r.to_string()), wakes); } Ok(None) }
         (None, None) if waits => Ok(None),
         (None, None) => Ok(Some(None)),
     }
@@ -631,7 +666,7 @@ impl<C: Connect> Job for BalanceSync<C> {
             let gives_way = cx.db.run(move |c, _| superseded(c, key_id).map_err(|e| e.0)).await;
             let (credentials, version) = match key_credentials(&cx.db, self.key_id).await { Ok(c) => c, Err(SyncError(e)) => return crate::engine::model::Produced::new(Outcome::Failed(e),None) };
             // #710 7a rule P7: the account's reader captures its generation (N7); a key another key reads for does nothing.
-            let entry = match reader_entry(&cx, key_id, BALANCE_SYNC, &wakes).await { Ok(Some(entry)) => entry, Ok(None) if matches!(gives_way, Ok(None)) => return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version)),
+            let entry = match reader_entry(&cx, key_id, BALANCE_SYNC, &wakes, true).await { Ok(Some(entry)) => entry, Ok(None) if matches!(gives_way, Ok(None)) => return crate::engine::model::Produced::new(Outcome::NothingNew,Some(version)),
                 Ok(None) => None, Err(e) => return crate::engine::model::Produced::new(Outcome::Failed(e),None) };
             match gives_way {
                 Ok(None) => {}
