@@ -251,7 +251,9 @@ pub fn open_attempts(c: &Connection, rule: Option<i64>) -> Result<Vec<(i64, i64)
     } else {
         ""
     };
-    let mut s=c.prepare(&format!("SELECT l.id,l.rule_id,e.type,l.message FROM rule_logs l JOIN rules r ON r.id=l.rule_id JOIN exchanges e ON e.id=r.exchange_id WHERE (?1 IS NULL OR l.rule_id=?1) {acks} {origins} ORDER BY l.id"))?;
+    // One rule's logs by its index (a held rule asks on every fire and page view); every rule's only at the takeover.
+    let scope = if rule.is_some() { "l.rule_id=?1" } else { "?1 IS NULL" };
+    let mut s=c.prepare(&format!("SELECT l.id,l.rule_id,e.type,l.message FROM rule_logs l JOIN rules r ON r.id=l.rule_id JOIN exchanges e ON e.id=r.exchange_id WHERE {scope} {acks} {origins} ORDER BY l.id"))?;
     let rows = s
         .query_map([rule], |r| {
             Ok((
@@ -338,15 +340,11 @@ pub fn acknowledge_fanouts(c: &Connection, jobs: &mut [Job], now: DateTime<Utc>)
     }
     Ok(())
 }
+/// What refuses the takeover. A 2.x attempt the venue's reply left unconfirmed is not here: it holds only its rule
+/// (withdrawal::evaluate), as a Rust intent does, until `resolve-withdrawal --v2 <id>`; an exchange's reply never blocks
+/// the update.
 pub fn takeover_problems(c: &Connection, q: &Connection) -> Result<Vec<String>, EngineError> {
-    let mut problems = open_attempts(c, None)?
-        .into_iter()
-        .map(|(id, rule)| {
-            format!(
-                "rule {rule}: 2.x attempt {id} is unconfirmed; resolve-withdrawal --v2 {id}"
-            )
-        })
-        .collect::<Vec<_>>();
+    let mut problems = vec![];
     // A claimed or failed fan-out is acknowledged at the claim (acknowledge_fanouts).
     for job in jobs(c, q)? {
         if job.claimed && !job.acknowledged && !job.all {

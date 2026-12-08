@@ -545,7 +545,9 @@ fn evaluation_rule(
     now: DateTime<Utc>,
 ) -> Result<Option<Rule>, EngineError> {
     let status: i64 = c.query_row("SELECT status FROM exchange_account_rules WHERE id=?1", [id], |r| r.get(0))?;
-    if status != 1 {
+    // A 2.x attempt the venue's reply left unconfirmed holds this rule only, until resolve-withdrawal --v2 settles it:
+    // its fires are skipped, not kept, so the resolution releases no backlog.
+    if status != 1 || !rules::open_attempts(c, Some(id))?.is_empty() {
         consume(c, evaluation, "skipped", now)?;
         return Ok(None);
     }
