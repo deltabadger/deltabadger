@@ -337,7 +337,10 @@ impl Wakers {
     fn start(&self, slot: SlotId, earlier: &[Wake]) -> Vec<Wake> {
         let mut q = self.queue();
         let mine = Self::claimed(&mut q, &slot);
-        q.open = !(earlier.is_empty() && mine.is_empty()) && earlier.iter().chain(&mine).all(|w| matches!(w, Wake::Event(_)));
+        // A Binance read beside the runner saying its result is in hand (`READ_DONE`) answers no press either: it stores a
+        // read that began before it, and says so (`narrows`).
+        q.open = !(earlier.is_empty() && mine.is_empty())
+            && earlier.iter().chain(&mine).all(|w| matches!(w, Wake::Event(_)) || *w == Wake::Manual(Some(crate::sync::jobs::READ_DONE)));
         if !q.open { *q.starts.entry(slot.clone()).or_default() += 1; }
         q.running = Some(slot);
         mine
@@ -748,6 +751,20 @@ mod claimed {
         let w = Wakers::default();
         assert_eq!(w.start(slot(), &[order, Wake::Manual(None)]), vec![]);
         assert!(w.snapshot().claim("ledger_sync", Some("1")).is_none(), "a run any other wake joined covers a press");
+    }
+
+    /// A run woken by a Binance read's READ_DONE stores a read that began earlier: a press while it runs is queued, not covered.
+    #[test]
+    fn a_read_done_run_covers_no_press() {
+        let slot = || ("ledger_sync".to_string(), Some("1".to_string()));
+        let w = Wakers::default();
+        let before = w.snapshot().claim("ledger_sync", Some("1")).unwrap();
+        assert!(w.start(slot(), &[Wake::Manual(Some(crate::sync::jobs::READ_DONE))]).is_empty());
+        assert!(w.holds(&before), "the press before it still holds");
+        assert!(w.wake_claimed(w.snapshot().claim("ledger_sync", Some("1")).expect("a press while it stores may queue a run")));
+        w.narrows("ledger_sync", Some("1"), true);
+        assert_eq!(w.pending(), [slot()], "the press runs after the store");
+        w.finish();
     }
 
     /// Item 3 (Codex r1 #2): a forwarded run keeps its orders as orders; anything else is a manual wake.

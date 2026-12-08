@@ -2895,3 +2895,307 @@ async fn a_key_that_is_not_the_reader_forwards_an_order_as_the_order() {
     assert!(after.iter().map(|run| run.len()).sum::<usize>() >= 2, "the reader heard the order and T's forward: {heard:?}");
     assert!(after.iter().all(|run| run.iter().all(order)), "{heard:?}");
 }
+
+// ---- a Binance key's wide read runs beside the runner (the scheduler's job) ----
+
+/// A Binance key on an install of its own, and a local Binance with one deposit and the pairs `pairs` (all trading), whose
+/// trade lists answer `trades`: the read waits on them as on the IP's request weight.
+struct Beside { dir: tempfile::TempDir, server: wiremock::MockServer, s: seed::Seeded, _lock: deltabadger::lease::EngineLock }
+
+async fn beside(pairs: &[&str], trades: wiremock::ResponseTemplate) -> Beside {
+    use wiremock::{matchers::{method, path, path_regex}, Mock, MockServer, ResponseTemplate};
+    let (dir, o, s) = common::install();
+    let c = o.primary;
+    c.execute("UPDATE exchanges SET type = 'Exchanges::Binance', name = 'Binance' WHERE id = ?1", [s.exchange_id]).unwrap();
+    let lock = deltabadger::lease::lock(&deltabadger::store::Paths::from_env(&|_| None, dir.path()), chrono::Utc::now()).unwrap();
+    deltabadger::lease::claim(&lock, &c, &seed::cipher(), "binance-beside-test", chrono::Utc::now()).unwrap();
+    // A server of its own: a 429 leaves its address quiet in this process's gate.
+    let server = MockServer::builder().start().await;
+    let reply = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+    Mock::given(method("GET")).and(path("/sapi/v1/capital/deposit/hisrec")).respond_with(reply(json!([
+        { "id":"d1", "network":"BTC", "address":"addr", "addressTag":"", "coin": "BTC", "amount": "0.1", "status": 1, "txId": "0xd1", "insertTime": 1_785_578_400_123_i64 }]))).mount(&server).await;
+    let symbols: Vec<Value> = pairs.iter().map(|p| json!({ "symbol": p, "status": "TRADING", "baseAsset": "BTC", "quoteAsset": &p[3..] })).collect();
+    Mock::given(method("GET")).and(path("/api/v3/exchangeInfo")).respond_with(reply(json!({ "symbols": symbols }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/api/v3/account")).respond_with(reply(json!({ "balances": [{ "asset": "BTC", "free": "0.1", "locked": "0" }] }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/sapi/v1/convert/tradeFlow")).respond_with(reply(json!({ "list": [], "moreData": false }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/sapi/v1/fiat/payments")).respond_with(reply(json!({ "data": [], "total": 0 }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/sapi/v1/asset/dribblet")).respond_with(reply(json!({ "total": 0, "userAssetDribblets": [] }))).mount(&server).await;
+    Mock::given(method("GET")).and(path_regex("^/sapi/v1/(asset/assetDividend|simple-earn/.*)$")).respond_with(reply(json!({ "rows": [], "total": 0 }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/sapi/v1/capital/withdraw/history")).respond_with(reply(json!([]))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/api/v3/myTrades")).respond_with(trades).mount(&server).await;
+    drop(c);
+    // Last night's run: nothing is due by the schedule at the test's clock.
+    ran_at(dir.path(), s.api_key_id, "2026-09-20T02:00:05Z", "2026-09-20T02:30:05Z");
+    Beside { dir, server, s, _lock: lock }
+}
+
+impl Beside {
+    fn db(&self) -> Connection { Connection::open(self.dir.path().join("production.sqlite3")).unwrap() }
+    fn stored(&self) -> i64 { self.db().query_row("SELECT count(*) FROM account_transactions WHERE tx_id = '0xd1'", [], |r| r.get(0)).unwrap() }
+    async fn asked(&self, p: &str) -> usize { self.server.received_requests().await.unwrap().iter().filter(|r| r.url.path() == p).count() }
+    /// The scheduler with this key's job as the scheduler builds it, and `more`.
+    fn scheduler(&self, job: LedgerSync<LocalBinance>, more: Vec<Box<dyn deltabadger::jobs::Job>>, events: Option<tokio::sync::mpsc::UnboundedReceiver<EngineEvent>>) -> deltabadger::jobs::Scheduler {
+        let mut all: Vec<Box<dyn deltabadger::jobs::Job>> = vec![Box::new(job)];
+        all.extend(more);
+        // The tracker walk an import wakes is resolved as the process resolves it.
+        deltabadger::jobs::Scheduler::new(self.db(), seed::cipher(), all, events)
+            .with_resolver(deltabadger::jobs::resolve::all(LocalBinance(self.server.uri()), Rc::new(None::<deltabadger::jobs::data_api::DataApi<deltabadger::venue::http::ReqwestTransport>>), deltabadger::tracker::jobs::system_wall()))
+    }
+    /// The import is stored and its run recorded.
+    fn imported(&self) -> bool { self.stored() == 1 && record(self.dir.path(), jobs::LEDGER_SYNC, self.s.api_key_id)[3] == "never" }
+    fn job(&self) -> LedgerSync<LocalBinance> { LedgerSync::new(LocalBinance(self.server.uri()), self.s.api_key_id).beside() }
+}
+
+/// Waits (real time, at most 120 s: a read after a 429 waits up to 20 s more than its Retry-After, and a full weight
+/// to the next minute) until `done`.
+async fn until<F: std::future::Future<Output = bool>>(mut done: impl FnMut() -> F) {
+    for _ in 0..1200 { if done().await { return; } tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
+    panic!("not reached in 120 s");
+}
+
+/// A job that notes when it ran.
+struct Probe(std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>);
+impl deltabadger::jobs::Job for Probe {
+    fn spec(&self) -> deltabadger::jobs::Spec {
+        deltabadger::jobs::Spec { name: "probe", scope: None, schedule: None, jitter: deltabadger::jobs::schedule::Jitter::NONE, retry: deltabadger::jobs::Retry::None,
+                                  deadline: deltabadger::jobs::DEADLINE }
+    }
+    fn run<'a>(&'a self, _: deltabadger::jobs::Cx<'a>, _: Vec<Wake>) -> deltabadger::jobs::JobFuture<'a> {
+        Box::pin(async move { *self.0.lock().unwrap() = Some(std::time::Instant::now()); Outcome::Done })
+    }
+}
+
+/// The read waits on Binance's trade lists for seconds; meanwhile the runner is free: another job due runs and ends
+/// before the read is stored. Once read, the next run stores it and records the import's success.
+#[tokio::test(flavor = "current_thread")]
+async fn a_due_job_runs_while_a_binance_read_waits() {
+    let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(3))).await;
+    let probe = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let sched = t.scheduler(t.job(), vec![Box::new(Probe(probe.clone()))], None);
+    let wakers = sched.wakers();
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let key = t.s.api_key_id.to_string();
+    let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+        wakers.wake(jobs::LEDGER_SYNC, Some(&key), None);
+        until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+        wakers.wake("probe", None, None);
+        until(|| async { probe.lock().unwrap().is_some() }).await;
+        assert_eq!(t.stored(), 0, "the probe ran while the read was still waiting on Binance");
+        until(|| async { t.imported() }).await;
+        stop.send(true).unwrap();
+    });
+    ended.unwrap();
+    assert_eq!(record(t.dir.path(), jobs::LEDGER_SYNC, t.s.api_key_id)[2], "none");
+    // One instant: the transfer windows end where the wide completion's coverage does, the run's start by its clock.
+    let ends: Vec<i64> = t.server.received_requests().await.unwrap().iter().filter(|r| r.url.path() == "/sapi/v1/capital/deposit/hisrec")
+        .filter_map(|r| r.url.query_pairs().find(|(k, _)| k == "endTime").and_then(|(_, v)| v.parse().ok())).collect();
+    assert!(!ends.is_empty() && ends.iter().all(|end| *end <= clock.0.timestamp_millis()), "{ends:?}");
+}
+
+/// Wakes while the read waits start no second read: an idle READ_DONE reads nothing more, and orders that arrived meanwhile
+/// run once after the store, as orders: one narrow read (it asks no pair: none was traded, no bot order is stored).
+#[tokio::test(flavor = "current_thread")]
+async fn wakes_while_a_binance_read_waits_start_no_second_read() {
+    for orders in [0i64, 3] {
+        let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(2))).await;
+        let mut engine = deltabadger::engine::events::EngineEvents::default();
+        let sched = t.scheduler(t.job(), vec![], Some(engine.subscribe()));
+        let wakers = sched.wakers();
+        let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let key = t.s.api_key_id.to_string();
+        let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+            wakers.wake(jobs::LEDGER_SYNC, Some(&key), None);
+            until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+            for n in 0..orders { engine.send(EngineEvent::OrderRecorded { bot_id: 1, transaction_id: n }); tokio::time::sleep(std::time::Duration::from_millis(100)).await; }
+            until(|| async { t.imported() }).await;
+            // Time for any run the store would wake.
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            stop.send(true).unwrap();
+        });
+        ended.unwrap();
+        assert_eq!((t.asked("/api/v3/exchangeInfo").await, t.asked("/api/v3/myTrades").await), (1 + usize::from(orders > 0), 1),
+                   "{orders} orders: one wide read, then {} narrow one", if orders > 0 { "one" } else { "no" });
+        assert_eq!(&record(t.dir.path(), jobs::LEDGER_SYNC, t.s.api_key_id)[2..], &["none".to_string(), "never".to_string()][..]);
+    }
+}
+
+/// The key's credential changes, or the key is deleted, while its read waits: the read's result is never written. A new
+/// credential reads again, under itself.
+#[tokio::test(flavor = "current_thread")]
+async fn a_binance_read_is_discarded_when_its_key_changes() {
+    for deleted in [false, true] {
+        let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(2))).await;
+        let sched = t.scheduler(t.job(), vec![], None);
+        let wakers = sched.wakers();
+        let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let key = t.s.api_key_id;
+        let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+            wakers.wake(jobs::LEDGER_SYNC, Some(&key.to_string()), None);
+            until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+            let c = t.db();
+            if deleted { c.execute("DELETE FROM api_keys WHERE id = ?1", [key]).unwrap(); }
+            else { c.execute("UPDATE api_keys SET key = ?1, secret = ?2 WHERE id = ?3", rusqlite::params![seed::cipher().encrypt("new-key"), seed::cipher().encrypt("new-secret"), key]).unwrap(); }
+            if deleted {
+                until(|| async { record(t.dir.path(), jobs::LEDGER_SYNC, key)[2] != "none" }).await;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            } else {
+                until(|| async { t.imported() }).await;
+            }
+            stop.send(true).unwrap();
+        });
+        ended.unwrap();
+        let reads = t.asked("/api/v3/exchangeInfo").await;
+        if deleted { assert_eq!((t.stored(), reads), (0, 1), "a deleted key's read writes nothing"); }
+        else {
+            assert_eq!(reads, 2, "the old credential's read is dropped and the new one reads again");
+            let c = t.db();
+            let current = deltabadger::sync::cache::ledger_current_for(&c, key).unwrap();
+            assert!(current, "what is stored is the new credential's");
+        }
+    }
+}
+
+/// A key deleted while its read waits on Binance ends the read within seconds: no more of its pairs are asked with the
+/// removed credential, and nothing is written.
+#[tokio::test(flavor = "current_thread")]
+async fn a_deleted_keys_binance_read_stops_at_once() {
+    let pairs = ["BTCUSDT", "BTCEUR", "BTCUSDC", "BTCTRY", "BTCBRL", "BTCJPY", "BTCPLN", "BTCARS", "BTCZAR", "BTCMXN"];
+    let t = beside(&pairs, wiremock::ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(2))).await;
+    let sched = t.scheduler(t.job(), vec![], None);
+    let wakers = sched.wakers();
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let key = t.s.api_key_id;
+    let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+        wakers.wake(jobs::LEDGER_SYNC, Some(&key.to_string()), None);
+        until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+        t.db().execute("DELETE FROM api_keys WHERE id = ?1", [key]).unwrap();
+        // Nothing wakes the deleted key's job: the read notices by itself.
+        until(|| async { record(t.dir.path(), jobs::LEDGER_SYNC, key)[2] != "none" }).await;
+        let asked = t.asked("/api/v3/myTrades").await;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert_eq!(t.asked("/api/v3/myTrades").await, asked, "the read ended");
+        stop.send(true).unwrap();
+    });
+    ended.unwrap();
+    assert!(t.asked("/api/v3/myTrades").await < pairs.len(), "not every pair was read");
+    assert_eq!(t.stored(), 0);
+}
+
+/// A watermark another run moved while this read waited is newer than this read's: the store keeps it (compare and set).
+#[tokio::test(flavor = "current_thread")]
+async fn a_binance_store_keeps_a_watermark_moved_meanwhile() {
+    // One trade read: the read's own watermark is its time, older than the one stored meanwhile.
+    let trade = json!([{ "symbol": "BTCUSDT", "id": 7, "orderId": 70, "price": "60000", "qty": "0.001", "quoteQty": "60", "commission": "0.06",
+                         "commissionAsset": "USDT", "time": 1_788_220_800_000_i64, "isBuyer": true, "isMaker": false }]);
+    let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(trade).set_delay(std::time::Duration::from_secs(2))).await;
+    let db = Db::new(t.db(), seed::cipher());
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let key = t.s.api_key_id;
+    let newer = "2026-09-20 02:59:00";
+    let job = LedgerSync::new(LocalBinance(t.server.uri()), key);
+    let (outcome, ()) = tokio::join!(job.run(cx(&db, &clock), vec![]), async {
+        until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+        t.db().execute("UPDATE api_keys SET last_synced_at = ?1 WHERE id = ?2", rusqlite::params![newer, key]).unwrap();
+    });
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(t.stored(), 1);
+    let kept: String = t.db().query_row("SELECT last_synced_at FROM api_keys WHERE id = ?1", [key], |r| r.get(0)).unwrap();
+    assert_eq!(kept, newer, "the older read's watermark does not replace it");
+}
+
+/// The scheduler stops while the read waits: the read ends with it (the second pair is never asked) and nothing is
+/// written. The next start reads again and stores it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_scheduler_ends_the_binance_read() {
+    let t = beside(&["BTCEUR", "BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(2))).await;
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let key = t.s.api_key_id.to_string();
+    for round in 0..2 {
+        let sched = t.scheduler(t.job(), vec![], None);
+        let wakers = sched.wakers();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+            wakers.wake(jobs::LEDGER_SYNC, Some(&key), None);
+            if round == 0 {
+                until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+            } else {
+                until(|| async { t.imported() }).await;
+            }
+            stop.send(true).unwrap();
+        });
+        ended.unwrap();
+        if round == 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            assert_eq!((t.asked("/api/v3/myTrades").await, t.stored()), (1, 0), "the read ended with the scheduler");
+        }
+    }
+    assert_eq!(t.asked("/api/v3/myTrades").await, 3, "the next start read both pairs");
+}
+
+/// The read beside the runner meets Binance's rate limit: it reads again after the Retry-After (a fresh read, whatever the
+/// first one met) and completes with no sync error. A Retry-After longer than the read may still take is the key's
+/// sync error, the read's cap passing during the wait.
+#[tokio::test(flavor = "current_thread")]
+async fn a_rate_limited_binance_read_beside_the_runner_reads_again_within_its_cap() {
+    use wiremock::{matchers::{method, path}, Mock, ResponseTemplate};
+    for (retry_after, completes) in [("1", true), ("6", false)] {
+        let t = beside(&["BTCEUR", "BTCUSDT"], ResponseTemplate::new(200).set_body_json(json!([]))).await;
+        // The first trade list only: this mock outranks the plain one once.
+        Mock::given(method("GET")).and(path("/api/v3/myTrades"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", retry_after).insert_header("x-mbx-used-weight-1m", "6020"))
+            .up_to_n_times(1).with_priority(1).mount(&t.server).await;
+        // The wait after a 429 is its Retry-After plus up to 20 s of spread: the cap passes only in the long one.
+        let job = if completes { t.job() } else { t.job().capped(std::time::Duration::from_secs(3)) };
+        let sched = t.scheduler(job, vec![], None);
+        let wakers = sched.wakers();
+        let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let key = t.s.api_key_id;
+        let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+            wakers.wake(jobs::LEDGER_SYNC, Some(&key.to_string()), None);
+            if completes { until(|| async { t.imported() }).await; } else { until(|| async { record(t.dir.path(), jobs::LEDGER_SYNC, key)[2] != "none" }).await; }
+            stop.send(true).unwrap();
+        });
+        ended.unwrap();
+        let error: Option<String> = t.db().query_row("SELECT last_sync_error FROM api_keys WHERE id = ?1", [key], |r| r.get(0)).unwrap();
+        if completes {
+            assert_eq!((error, t.asked("/api/v3/myTrades").await), (None, 3), "read again after the Retry-After, both pairs");
+        } else {
+            assert_eq!(error.as_deref(), Some("the Binance history read did not finish in time"));
+            assert_eq!(t.stored(), 0);
+        }
+    }
+}
+
+/// An import whose last run failed shows as stopped; once a run begins a read beside the runner it is under way again
+/// (not stopped) while the read waits. The tracker's own coverage of an unstamped import is the publish change's.
+#[tokio::test(flavor = "current_thread")]
+async fn a_binance_read_beside_the_runner_is_an_import_under_way() {
+    let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([])).set_delay(std::time::Duration::from_secs(3))).await;
+    let key = t.s.api_key_id;
+    {
+        let c = t.db();
+        let scope = key.to_string();
+        deltabadger::jobs::state::mark_incomplete(&c, jobs::LEDGER_SYNC, Some(&scope), "2026-09-20T02:00:00Z".parse().unwrap()).unwrap();
+        deltabadger::jobs::state::record_error(&c, jobs::LEDGER_SYNC, Some(&scope), "2026-09-20T02:30:00Z".parse().unwrap(), "dropped past its 3600s deadline").unwrap();
+        assert_eq!(deltabadger::sync::cache::stopped(&c, t.s.user_id).unwrap().len(), 1, "a failed import is stopped");
+    }
+    let sched = t.scheduler(t.job(), vec![], None);
+    let wakers = sched.wakers();
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+        wakers.wake(jobs::LEDGER_SYNC, Some(&key.to_string()), None);
+        until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+        let c = t.db();
+        assert!(deltabadger::sync::cache::stopped(&c, t.s.user_id).unwrap().is_empty(), "under way while the read waits");
+        assert_eq!(t.stored(), 0);
+        until(|| async { t.imported() }).await;
+        stop.send(true).unwrap();
+    });
+    ended.unwrap();
+}
