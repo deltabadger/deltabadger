@@ -196,12 +196,14 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
         }
         // Include every legacy leg and reject possible nil-ID twins before assigning an anchor.
         let ids:HashSet<_>=live.iter().filter_map(|i|i.entry.tx_id.as_deref()).collect();
+        // 2.x stored an Earn row it read without its purchase/redeem id under its time: the same event, found there too.
+        let timed:Vec<String>=live.iter().filter_map(|i|i.event.legacy_time_id(&i.entry.raw.value)).collect();
         let capital_ids:Vec<_>=live.iter().filter(|i|i.event.capital()).map(|i|json!([i.entry.entry_type,super::binance_ledger::text(i.entry.raw.value.get("id"))])).collect();
         let rid=key.scope.row_id("account_transactions");
         // #710 7a rule Q3: a row the user imported past the retained-id warning is a plain file row: never a twin.
         let accepted=if crate::tracker::import::origins_ready(c)? {format!("EXISTS(SELECT 1 FROM import_row_origins o WHERE o.transaction_id=account_transactions.id AND o.import_kind='{}')",crate::tracker::import::BINANCE_ACCEPTED)}else{"0".into()};
-        let mut stmt=c.prepare(&format!("SELECT id,{rid},entry_type,base_currency,transacted_at,raw_data,{accepted} FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND ({rid}=?3 OR {rid}=?4 OR {rid}=?5 OR {rid} IS NULL OR (json_valid(raw_data) AND json_array(entry_type,CAST(json_extract(raw_data,'$.id') AS TEXT)) IN (SELECT value FROM json_each(?6)))) ORDER BY id",mine(key)))?;
-        let rows=stmt.query_map(params![key.user_id,key.exchange_id,legacy,format!("{legacy}-in"),format!("{legacy}-out"),json!(capital_ids).to_string()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,bool>(6)?)))?.collect::<Result<Vec<_>,_>>()?;
+        let mut stmt=c.prepare(&format!("SELECT id,{rid},entry_type,base_currency,transacted_at,raw_data,{accepted} FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND ({rid}=?3 OR {rid}=?4 OR {rid}=?5 OR {rid} IS NULL OR {rid} IN (SELECT value FROM json_each(?7)) OR (json_valid(raw_data) AND json_array(entry_type,CAST(json_extract(raw_data,'$.id') AS TEXT)) IN (SELECT value FROM json_each(?6)))) ORDER BY id",mine(key)))?;
+        let rows=stmt.query_map(params![key.user_id,key.exchange_id,legacy,format!("{legacy}-in"),format!("{legacy}-out"),json!(capital_ids).to_string(),json!(timed).to_string()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,bool>(6)?)))?.collect::<Result<Vec<_>,_>>()?;
         let mut file_twins=vec![];
         for (id,txid,kind,coin,at,raw,accepted) in rows {
             if candidates.iter().any(|a|a.row_id==id) || (accepted && txid.is_none()) {continue}
@@ -218,7 +220,7 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
                 } continue;
             }
             let raw=decoded.ok_or_else(||refused("unreadable legacy raw data"))?;
-            if !ids.contains(txid.as_deref().unwrap()) && !capital_ids.contains(&json!([kind,super::binance_ledger::text(raw.get("id"))])) {continue}
+            if !ids.contains(txid.as_deref().unwrap()) && !timed.iter().any(|t|Some(t.as_str())==txid.as_deref()) && !capital_ids.contains(&json!([kind,super::binance_ledger::text(raw.get("id"))])) {continue}
             let mut matches:Vec<Event>=live.iter().filter(|i|i.entry.entry_type==kind).filter_map(|i|i.event.legacy(&raw,identity_ms(at)).ok())
                 .filter(|e|e.pair_key().is_none() || live.iter().any(|i|i.event.equivalent(e))).collect();
             matches.dedup_by(|a,b|a.equivalent(b));

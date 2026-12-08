@@ -35,8 +35,8 @@ impl Unread {
     /// A row that reads but has no stable identity: the field its key is built from.
     pub fn keyless(source: Source) -> Self {
         let field=match source {
-            Source::Deposit|Source::Withdrawal=>"id", Source::FlexibleReward=>"projectId", Source::LockedReward|Source::LockedRedemption=>"positionId",
-            Source::FlexibleSubscription|Source::LockedSubscription=>"purchaseId", Source::FlexibleRedemption=>"redeemId", Source::DustOut|Source::DustIn=>"transId",
+            Source::Deposit|Source::Withdrawal=>"id", Source::FlexibleReward=>"projectId", Source::LockedReward=>"positionId",
+            Source::FlexibleSubscription|Source::LockedSubscription=>"purchaseId", Source::FlexibleRedemption|Source::LockedRedemption=>"redeemId", Source::DustOut|Source::DustIn=>"transId",
         };
         Self { source, what: "missing stable identity", field: Some(field) }
     }
@@ -49,6 +49,11 @@ impl std::fmt::Display for Unread {
     }
 }
 type Why = (&'static str, Option<&'static str>);
+/// An EVM address (`0x` and 40 hex digits): its letter case is only a checksum (EIP-55). Every other format compares
+/// exactly (base58 and others are case-sensitive).
+fn evm(address: &str) -> bool {
+    address.len()==42 && (address.starts_with("0x")||address.starts_with("0X")) && address[2..].bytes().all(|b|b.is_ascii_hexdigit())
+}
 fn text(raw: &Value, field: &str) -> Option<String> {
     match &raw[field] { Value::String(s) if !s.trim().is_empty()=>Some(s.clone()),Value::Number(n) if n.is_i64()||n.is_u64()=>Some(n.to_string()),_=>None }
 }
@@ -73,7 +78,8 @@ impl Event {
         let optional=|k:&'static str| match raw.get(k) {
             None|Some(Value::Null)=>Ok(None),
             Some(Value::String(s)) if s.trim().is_empty()=>Ok(None),
-            Some(_)=>text(raw,k).map(Some).ok_or(("malformed identity evidence",Some(k))),
+            Some(Value::String(s))=>Ok(Some(s.clone())),
+            Some(_)=>Err(("malformed identity evidence",Some(k))),
         };
         let decimal=|k:&'static str| super::number::decimal(&required(k)?,&super::number::VENUE).map(|d|d.to_s_f()).map_err(|_|("invalid exact decimal",Some(k)));
         let time=|k:&'static str| required(k)?.parse::<i64>().map(|t|t.to_string()).map_err(|_|("invalid integer milliseconds",Some(k)));
@@ -181,7 +187,12 @@ impl Event {
     }
     /// A transfer address the venue re-cased (an EVM checksum) may be the same address: never a different event nor a
     /// correction, only uncertain (`same` still compares exactly).
-    fn slot_eq(&self,i:usize,a:&str,b:&str)->bool { if self.capital() && i==3 {a.eq_ignore_ascii_case(b)} else {a==b} }
+    fn slot_eq(&self,i:usize,a:&str,b:&str)->bool { if self.capital() && i==3 && evm(a) && evm(b) {a.eq_ignore_ascii_case(b)} else {a==b} }
+    /// 2.x's id for an Earn subscription or redemption it read without its purchase/redeem id: `{prefix}-{time}`.
+    pub(crate) fn legacy_time_id(&self, raw: &Value) -> Option<String> {
+        matches!(self.source,Source::FlexibleSubscription|Source::FlexibleRedemption|Source::LockedSubscription|Source::LockedRedemption)
+            .then(||text(raw,"time")).flatten().map(|t|format!("{}-{t}",self.source.name()))
+    }
 }
 /// A missing/unreadable/deleted raw identity is None; nil-ID/file candidates cannot establish an anchor.
 pub struct Candidate { pub row_id: i64, pub event: Option<Event>, pub legacy_id: bool }

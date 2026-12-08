@@ -366,7 +366,7 @@ fn absent_network_or_address_is_unknown_evidence_not_a_refusal() {
             let mut r=raw(); r[field]=absent; assert!(Event::read(source,&r,Context::default()).is_ok(),"{source:?} {field}");
         }
         // Absent is not malformed: any other value must read.
-        for field in ["network","address"] { for value in [json!({}),json!([]),json!(true),json!(1.5)] {
+        for field in ["network","address"] { for value in [json!({}),json!([]),json!(true),json!(1.5),json!(123)] {
             let mut r=raw(); r[field]=value;
             let error=Event::read(source,&r,Context::default()).unwrap_err();
             assert_eq!(error.field,Some(field)); assert_eq!(error.what,"malformed identity evidence");
@@ -407,4 +407,25 @@ fn a_flexible_redemption_reads_product_id_when_it_names_no_project() {
     assert_eq!(classify(&[Event::read(Source::FlexibleRedemption,&other,Context::default()).unwrap()],&[stored(both)]),[Decision::Existing(7)]);
     let mut blank_project=product.clone(); blank_project["projectId"]=json!("");
     assert!(Event::read(Source::FlexibleRedemption,&blank_project,Context::default()).is_err(),"a present projectId is the product field");
+}
+
+#[test]
+fn only_an_evm_address_compares_without_case() {
+    // A keyless 2.x withdrawal (no id, no network) and a live one to an address differing only in case.
+    for (stored_address,live_address,same_event) in [("0xabcdef0123456789abcdef0123456789abcdef01","0xAbCdEf0123456789aBcDeF0123456789AbCdEf01",true),
+        ("7xkxtg2cw87d97txjsdpbd5jbkhetqa83tzrujosgasu","7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",false)] {
+        let mut old=pre_network(Source::Withdrawal); old.as_object_mut().unwrap().remove("id"); old["address"]=json!(stored_address);
+        let mut live=pre_network(Source::Withdrawal); live["address"]=json!(live_address);
+        let verdict=classify(&[event(Source::Withdrawal,&live)],&[stored(event(Source::Withdrawal,&old))]);
+        // EVM: maybe the same address, so uncertain. Base58: a different address, so a different transfer.
+        assert_eq!(verdict,[if same_event {Decision::Unresolved} else {Decision::Missing}],"{stored_address}");
+    }
+}
+
+#[test]
+fn a_redemption_without_its_redeem_id_names_redeem_id() {
+    let r=json!({"asset":"BNB","amount":"0.5","time":1786960800000_i64,"positionId":"123124"});
+    assert!(Event::read(Source::LockedRedemption,&r,Context::default()).unwrap().key().is_none());
+    assert_eq!(deltabadger::sync::binance_identity::Unread::keyless(Source::LockedRedemption).to_string(),"missing stable identity: lock-redeem redeemId");
+    assert_eq!(deltabadger::sync::binance_identity::Unread::keyless(Source::LockedReward).to_string(),"missing stable identity: lock-reward positionId");
 }
