@@ -521,13 +521,5 @@ pub fn status(c: &Connection, rule: i64) -> Result<Option<Status>, EngineError> 
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default();
     }
-    // A 2.x attempt the venue's reply left unconfirmed holds the rule as an unresolved intent does (withdrawal::evaluation_rule).
-    if status.is_none() {
-        if let Some((log, _)) = open_attempts(c, Some(rule))?.into_iter().next() {
-            status = Some(c.query_row("SELECT message,created_at FROM rule_logs WHERE id=?1", [log], |r| {
-                Ok(Status { state: "unresolved".into(), reason: r.get::<_, Option<String>>(0)?.map(|m| safe_message(&m)), since: r.get(1)?, candidates: vec![] })
-            })?);
-        }
-    }
     Ok(status)
 }
