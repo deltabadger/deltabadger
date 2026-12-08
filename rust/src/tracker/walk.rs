@@ -933,6 +933,7 @@ impl Engine {
         if let Some(fee) = r.transfer_fee.as_ref().filter(|f| f.is_positive()) { fee_tranches = self.dequeue(&r.base, fee)?.0; }
         if r.base.is_cash() { return Ok(()); }
         self.fee_basis.insert(r.uid, released_basis(&fee_tranches)?);
+        drop(fee_tranches); // its limbs are freed before the principal moves, as the pool sums freed theirs
         let Some(destination) = r.to_exchange.clone().filter(|d| !d.is_empty()) else { return Ok(()) };
         // A valid link into another label (unknown units at two accounts) re-keys its lots, pooled or within a venue.
         let arrive = r.to_base.clone().filter(|b| *b != r.base);
