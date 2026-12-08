@@ -704,7 +704,9 @@ pub async fn evaluate<A: Adapter>(
             "SELECT EXISTS(SELECT 1 FROM rust_withdrawal_intents WHERE owner=?1)",
             [format!("rule:{id}")],
             |r| r.get::<_, bool>(0),
-        )? {
+        )? || !rules::open_attempts(&tx, Some(id))?.is_empty()
+        {
+            // An unconfirmed attempt (Rust's intent or 2.x's log) holds this rule only, until it is resolved.
             return Ok(None);
         }
         let credentials = model::withdrawal_credentials(&tx, cipher, &r.account)?;

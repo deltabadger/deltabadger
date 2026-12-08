@@ -672,10 +672,10 @@ fn a_future_heartbeat_refuses_serve_in_plain_words() {
     assert_eq!(files_of(dir.path()), before);
 }
 
-/// A takeover refused for support (an unconfirmed 2.x withdrawal): the page says so in plain words; the lines, which name
-/// support's command, go to stderr only.
+/// An unconfirmed 2.x withdrawal does not refuse the takeover: an exchange's reply never blocks the update. The attempt
+/// stays open (it holds its rule) for support's `resolve-withdrawal --v2`.
 #[test]
-fn a_takeover_refused_for_support_shows_plain_words_and_logs_the_lines() {
+fn an_unconfirmed_v2_withdrawal_does_not_refuse_the_takeover() {
     let (dir, o, s) = common::install();
     o.primary.execute("INSERT INTO rules(type,status,user_id,exchange_id,asset_id,settings,created_at,updated_at) VALUES('Rules::Withdrawal',2,?1,?2,?3,'{}','2026-09-30 12:00:00','2026-09-30 12:00:00')",
                       rusqlite::params![s.user_id, s.exchange_id, s.btc]).unwrap();
@@ -683,13 +683,15 @@ fn a_takeover_refused_for_support_shows_plain_words_and_logs_the_lines() {
     o.primary.execute("INSERT INTO rule_logs(rule_id,status,message,details,created_at) VALUES(?1,2,'Unexpected error: unreadable','{}','2026-09-30 12:00:00')", [rule]).unwrap();
     let attempt = o.primary.last_insert_rowid();
     drop(o);
-    let r = refused(dir.path(), &mut cli(dir.path(), &["serve"]));
-    assert_eq!(r.status, Some(0), "{}", r.stderr);
-    let line = "Deltabadger didn't start: some of your data has to be checked by support first. Nothing was bought or sold. Contact support.";
-    let support = format!("rule {rule}: 2.x attempt {attempt} is unconfirmed; resolve-withdrawal --v2 {attempt}");
-    assert!(r.stderr.contains(&support) && r.stderr.contains(&format!("deltabadger: {line}")), "{}", r.stderr);
-    assert!(r.page.contains(&line.replace('\'', "&#39;")) && !r.page.contains("resolve-withdrawal"), "{}", r.page);
-    assert!(lease_of(dir.path()).is_none(), "nothing claimed");
+    let mut child = Running(cli(dir.path(), &["run"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    let mut lines = std::io::BufReader::new(child.0.stdout.take().unwrap()).lines();
+    assert!(lines.next().expect("a log line").unwrap().contains("Saved a copy of your data to"));
+    let took = lines.next().expect("a log line").unwrap();
+    assert!(took.contains("took over"), "{took}");
+    assert_eq!(lease_of(dir.path()).unwrap()["engine"], "rust");
+    drop(child);
+    let o = deltabadger::store::open(&deltabadger::store::Paths::from_env(&|_| None, dir.path())).unwrap();
+    assert_eq!(deltabadger::engine::rules::open_attempts(&o.primary, None).unwrap(), vec![(attempt, rule)]);
 }
 
 /// A Solid Queue heartbeat `seconds_ago` old, as a pre-floor 2.x leaves it (no flock).

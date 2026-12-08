@@ -493,15 +493,17 @@ fn every_x0_classifier_vector_controls_takeover() {
         let message = cell["rule_logs"][0]["message"].as_str().unwrap();
         let id = d.log(message, None);
         let expected = !definitive.contains(&name) && !name.ends_with("unlisted_asset");
-        let problems = rules::takeover_problems(&d.c, &d.q).unwrap();
+        let open = rules::open_attempts(&d.c, None).unwrap();
         assert_eq!(
-            !problems.is_empty(),
+            !open.is_empty(),
             expected,
             "D-RULE-AMBIGUITY-ALLOWLIST {name}"
         );
         if expected {
-            assert!(problems.join(" ").contains(&id.to_string()));
+            assert_eq!(open, vec![(id, 1)]);
         }
+        // An exchange's reply never refuses the takeover: it holds its rule only.
+        assert!(rules::takeover_problems(&d.c, &d.q).unwrap().is_empty(), "{name}");
         count += 1;
     }
     assert_eq!(
@@ -518,7 +520,7 @@ fn two_attempts_require_independent_acks_in_either_order() {
         let b = d.log("Unexpected error: bad reply", None);
         d.log("Withdrew", Some("success"));
         let order = if reverse { [b, a] } else { [a, b] };
-        assert_eq!(rules::takeover_problems(&d.c, &d.q).unwrap().len(), 2);
+        assert_eq!(rules::open_attempts(&d.c, None).unwrap().len(), 2);
         for (i, id) in order.into_iter().enumerate() {
             w::resolve(
                 &d.c,
@@ -529,7 +531,7 @@ fn two_attempts_require_independent_acks_in_either_order() {
                 now(),
             )
             .unwrap();
-            assert_eq!(rules::takeover_problems(&d.c, &d.q).unwrap().len(), 1 - i);
+            assert_eq!(rules::open_attempts(&d.c, None).unwrap().len(), 1 - i);
         }
     }
 }
@@ -538,15 +540,16 @@ async fn all_resolvers_seed_before_takeover_and_refuse_historical_id() {
     for mode in 0..3 {
         let d = Db::new();
         let f = Fake::new(&d);
-        let log = d.log("Withdrawal failed: Net::ReadTimeout", None);
-        d.log("Withdrew", Some("X"));
-        d.job("job", false, true);
+        // The intent first: an open 2.x attempt holds the rule's evaluation.
         if mode == 2 {
             let i = d.prepared(&f).await;
             w::mark_dispatched(&d.c, &d.cipher, &f, &i, &FixedClock(now()))
                 .await
                 .unwrap();
         }
+        let log = d.log("Withdrawal failed: Net::ReadTimeout", None);
+        d.log("Withdrew", Some("X"));
+        d.job("job", false, true);
         let target = match mode {
             0 => w::Target::V2(log),
             1 => w::Target::V2Job("job".into()),
@@ -1037,7 +1040,7 @@ fn unresolved_log_can_be_linked_to_job_without_discharging_the_log() {
     )
     .unwrap();
     rules::finish_cleanup(&d.c, &d.q, now()).unwrap();
-    assert_eq!(rules::takeover_problems(&d.c, &d.q).unwrap().len(), 1);
+    assert_eq!(rules::open_attempts(&d.c, None).unwrap().len(), 1);
     w::resolve(
         &d.c,
         &d.q,
@@ -1047,9 +1050,25 @@ fn unresolved_log_can_be_linked_to_job_without_discharging_the_log() {
         now(),
     )
     .unwrap();
-    assert!(rules::takeover_problems(&d.c, &d.q).unwrap().is_empty());
+    assert!(rules::open_attempts(&d.c, None).unwrap().is_empty());
 }
 
+/// An unconfirmed 2.x attempt holds its rule, not the takeover: the rule sends nothing until support resolves it.
+#[tokio::test]
+async fn unconfirmed_v2_attempt_holds_its_rule_until_resolved() {
+    let d = Db::new();
+    let f = Fake::new(&d);
+    let log = d.log("Withdrawal failed: Net::ReadTimeout", None);
+    assert!(rules::takeover_problems(&d.c, &d.q).unwrap().is_empty());
+    assert!(w::evaluate(&d.c, &d.cipher, &f, d.eval(), &FixedClock(now()))
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(d.count("rust_withdrawal_intents"), 0);
+    w::resolve(&d.c, &d.q, &d.cipher, w::Target::V2(log), w::Resolution::NotSent, now()).unwrap();
+    d.prepared(&f).await;
+    assert_eq!(d.count("rust_withdrawal_intents"), 1);
+}
 #[tokio::test]
 async fn imported_execute_and_start_fanout_restarts_send_exactly_once() {
     for all in [false, true] {
