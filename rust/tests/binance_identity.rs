@@ -79,7 +79,8 @@ fn earn_response_models_use_source_specific_product_evidence() {
         let mut keyless = raw.clone(); keyless.as_object_mut().unwrap().remove(id);
         let mut correction = raw.clone(); correction["amount"] = json!("2");
         assert_eq!(classify(&[event(source, &correction)], &[stored(event(source, &keyless))]), [Decision::Conflict]);
-        for unrelated in ["productId", "projectId", "positionId"].into_iter().filter(|f| *f != product) {
+        // A flexible redemption may name its product by productId (Binance's rows do): tested below.
+        for unrelated in ["productId", "projectId", "positionId"].into_iter().filter(|f| *f != product && !(source == Source::FlexibleRedemption && *f == "productId")) {
             let mut incomplete = raw.clone(); incomplete.as_object_mut().unwrap().remove(product);
             incomplete[unrelated] = json!("p1");
             assert!(Event::read(source, &incomplete, Context::default()).is_err(), "{source:?} cannot substitute {unrelated}");
@@ -179,7 +180,7 @@ fn missing_malformed_ambiguous_nil_id_and_deleted_candidates_never_authorize_ins
         vec![Candidate {row_id:7,event:Some(a.clone()),legacy_id:false}]] {
         assert_eq!(classify(std::slice::from_ref(&a),&candidates),[Decision::Unresolved]);
     }
-    for field in ["id","network","address","amount","insertTime"] {
+    for field in ["id","amount","insertTime"] {
         let mut bad=raw(); bad.as_object_mut().unwrap().remove(field);
         if let Ok(e)=Event::read(Source::Deposit,&bad,Context::default()) {assert_eq!(classify(&[e],&[]),[Decision::Unresolved]);}
     }
@@ -331,4 +332,79 @@ async fn live_sync_keeps_siblings_across_a_transfer_page_boundary_and_reverse_re
     std::fs::write(dir.path().join("scenario.json"),scenario.to_string()).unwrap();
     deltabadger::sync::parity::run(dir.path(),std::sync::Arc::new(common::seed::cipher())).await.unwrap();
     assert_eq!(before,deltabadger::sync::parity::snapshot(c).unwrap());
+}
+
+/// A withdrawal from before Binance named networks (2018): no `network`, no `addressTag`.
+fn pre_network(source: Source) -> Value {
+    let mut r=raw(); let o=r.as_object_mut().unwrap(); o.remove("network"); if source==Source::Withdrawal {o.remove("addressTag");} r
+}
+
+#[test]
+fn absent_network_or_address_is_unknown_evidence_not_a_refusal() {
+    for source in [Source::Deposit, Source::Withdrawal] {
+        let old=event(source,&pre_network(source));
+        assert!(old.key().is_some(), "{source:?}: the record id is still the key");
+        // (e) nothing stored: a new row. (a) the identical historical shape stored: that row.
+        assert_eq!(classify(std::slice::from_ref(&old),&[]),[Decision::Missing]);
+        assert_eq!(classify(std::slice::from_ref(&old),&[stored(old.clone())]),[Decision::Existing(7)]);
+        // (b) evidence on one side only, either way: uncertain, never bound or inserted.
+        let full=event(source,&raw());
+        assert_eq!(classify(std::slice::from_ref(&full),&[stored(old.clone())]),[Decision::Unresolved]);
+        assert_eq!(classify(std::slice::from_ref(&old),&[stored(full.clone())]),[Decision::Unresolved]);
+        // (c) a stored row without its record id: never bound, one or two of them.
+        let mut keyless=pre_network(source); keyless.as_object_mut().unwrap().remove("id");
+        let keyless=event(source,&keyless);
+        assert_eq!(classify(std::slice::from_ref(&old),&[stored(keyless.clone())]),[Decision::Unresolved]);
+        assert_eq!(classify(std::slice::from_ref(&old),&[stored(keyless.clone()),Candidate{row_id:8,event:Some(keyless.clone()),legacy_id:true}]),[Decision::Unresolved]);
+        // (d) a changed amount or fee with the network absent on both sides is a correction.
+        for field in ["amount","transactionFee"].into_iter().filter(|f| source==Source::Withdrawal || *f=="amount") {
+            let mut changed=pre_network(source); changed[field]=json!("2");
+            assert_eq!(classify(&[event(source,&changed)],&[stored(old.clone())]),[Decision::Conflict],"{source:?} {field}");
+            assert_eq!(classify(&[event(source,&changed)],&[stored(keyless.clone())]),[Decision::Conflict],"{source:?} {field} keyless");
+        }
+        for (field,absent) in [("network",json!(null)),("network",json!("")),("address",json!(" "))] {
+            let mut r=raw(); r[field]=absent; assert!(Event::read(source,&r,Context::default()).is_ok(),"{source:?} {field}");
+        }
+        // Absent is not malformed: any other value must read.
+        for field in ["network","address"] { for value in [json!({}),json!([]),json!(true),json!(1.5)] {
+            let mut r=raw(); r[field]=value;
+            let error=Event::read(source,&r,Context::default()).unwrap_err();
+            assert_eq!(error.field,Some(field)); assert_eq!(error.what,"malformed identity evidence");
+        }}
+    }
+}
+
+#[test]
+fn a_recased_address_on_a_keyless_stored_withdrawal_is_uncertain() {
+    let mut stored_raw=pre_network(Source::Withdrawal); let o=stored_raw.as_object_mut().unwrap(); o.remove("id");
+    stored_raw["address"]=json!("0xabcdef0123456789abcdef0123456789abcdef01");
+    let mut live=raw(); live["address"]=json!("0xAbCdEf0123456789aBcDeF0123456789AbCdEf01"); live.as_object_mut().unwrap().remove("network");
+    let prior=event(Source::Withdrawal,&stored_raw);
+    assert_eq!(classify(&[event(Source::Withdrawal,&live)],&[stored(prior)]),[Decision::Unresolved]);
+}
+
+#[test]
+fn a_refusal_names_the_source_and_field_never_a_value() {
+    let mut r=raw(); r["txId"]=json!("");
+    assert_eq!(Event::read(Source::Deposit,&r,Context::default()).unwrap_err().to_string(),"missing identity evidence: deposit txId");
+    let mut r=raw(); r["coin"]=json!("");
+    assert_eq!(Event::read(Source::Withdrawal,&r,Context::default()).unwrap_err().to_string(),"missing identity evidence: withdrawal coin");
+    let r=json!({"asset":"BTC","amount":"1","time":1786960800000_i64,"redeemId":1});
+    assert_eq!(Event::read(Source::FlexibleRedemption,&r,Context::default()).unwrap_err().to_string(),"missing Earn product evidence: flex-redeem productId");
+    assert_eq!(deltabadger::sync::binance_identity::Unread::keyless(Source::Deposit).to_string(),"missing stable identity: deposit id");
+}
+
+#[test]
+fn a_flexible_redemption_reads_product_id_when_it_names_no_project() {
+    let base=json!({"asset":"USDT","amount":"10.54","time":1786960800000_i64,"redeemId":40607});
+    let mut product=base.clone(); product["productId"]=json!("USDT001");
+    let a=Event::read(Source::FlexibleRedemption,&product,Context::default()).unwrap();
+    assert!(a.key().is_some());
+    // A row naming projectId keeps it, whatever productId says (bindings retained before keep reading the same).
+    let mut both=product.clone(); both["projectId"]=json!("USDT001");
+    let mut other=both.clone(); other["productId"]=json!("OTHER");
+    let both=Event::read(Source::FlexibleRedemption,&both,Context::default()).unwrap();
+    assert_eq!(classify(&[Event::read(Source::FlexibleRedemption,&other,Context::default()).unwrap()],&[stored(both)]),[Decision::Existing(7)]);
+    let mut blank_project=product.clone(); blank_project["projectId"]=json!("");
+    assert!(Event::read(Source::FlexibleRedemption,&blank_project,Context::default()).is_err(),"a present projectId is the product field");
 }

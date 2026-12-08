@@ -35,7 +35,7 @@
 //!   (converts, fiat payments, dust and Simple Earn: its `import_*` overrides are no-ops; margin and futures are read for
 //!   neither): deposits, withdrawals, spot trades and dividends (`others`' `us`).
 use super::activities::{Entry, Raw};
-use super::{binance_identity::{Context, Event, Source}, binance_writer::{self, Input}};
+use super::{binance_identity::{Context, Event, Source, Unread}, binance_writer::{self, Input}};
 use super::ledger::{self, Outcome, Progress};
 use super::wire::{self, Budget, Node};
 use super::{capture_bound_version, load_key_of, phase, record_sync_error, sql_time, Failure, Key, SyncError};
@@ -669,7 +669,7 @@ pub(super) fn repair_map(path:&str, kind:Option<&str>, raw:&Raw)->Result<Vec<Inp
 
 fn identified(entry: Entry, source: Source, context: Context<'_>) -> Result<Input, Fail> {
     let event = Event::read(source, &entry.raw.value, context).map_err(|reason| (format!("Binance A12 unresolved: {reason}"), true))?;
-    if event.key().is_none() { return Err(("Binance A12 unresolved: missing stable identity".into(), true)); }
+    if event.key().is_none() { return Err((format!("Binance A12 unresolved: {}", Unread::keyless(source)), true)); }
     Ok(Input { entry, event })
 }
 
