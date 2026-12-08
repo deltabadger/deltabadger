@@ -111,7 +111,8 @@ pub struct Incomplete { pub account: AccountRow, pub why: Why }
 /// An account no key can read keeps its rows as final history (as a deleted key's); a venue with no ledger import has
 /// nothing to complete; a reader that completed an import at its current credential is complete while it imports more
 /// (an incremental run), until a run fails, and from then until one succeeds: a failed run may have stored part of what it
-/// read, and a retry under way has not stored the rest yet.
+/// read, and a retry under way has not stored the rest yet. A store that committed part of a read and never completed
+/// (`mark_ledger_partial`) is incomplete too, its failure recorded or not.
 pub fn incomplete(c: &Connection, user: i64) -> Result<Vec<Incomplete>, EngineError> {
     let mut out = vec![];
     for account in accounts(c, user, &Scope::All, false, true)? {
@@ -123,7 +124,7 @@ pub fn incomplete(c: &Connection, user: i64) -> Result<Vec<Incomplete>, EngineEr
             Some(_) if s.last_error.as_deref().is_some_and(|e| e.starts_with("dropped past its ")) => Why::Running,
             Some(_) if venue.as_deref() == Some("Exchanges::Kraken") && s.last_error.as_deref().is_some_and(|e| e.contains("EGeneral:Permission denied")) => Why::KrakenPermission,
             Some(_) => Why::Stopped(s.last_error_at.unwrap_or_default()),
-            None if ledger_current_for(c, id)? && !(s.incomplete_since.is_some() && s.failing()) => continue,
+            None if ledger_current_for(c, id)? && !(s.incomplete_since.is_some() && s.failing()) && !ledger_partial(c, id)? => continue,
             None => Why::Running,
         };
         out.push(Incomplete { account, why });
@@ -231,10 +232,20 @@ pub fn ledger_produced_by(c:&Connection,id:i64,version:&CredentialVersion)->Resu
     let stamp=app_config::get_plain(c,&state::key("ledger_origin",Some(&id.to_string()))).map_err(EngineError::Data)?.and_then(|s|serde_json::from_str::<Value>(&s).ok());
     Ok(stamp.is_some_and(|stamp|model::stamp_current_for(&stamp,&version.cache_stamp()).is_fresh()))
 }
-/// Called inside the Q-checked completion transaction, alongside the public watermark.
+/// Called inside the Q-checked completion transaction, alongside the public watermark. It ends a partial store
+/// (`mark_ledger_partial`).
 pub fn record_ledger(c:&model::FencedTransaction<'_>,id:i64,version:&CredentialVersion,now:DateTime<Utc>)->Result<(),EngineError>{
-
+    c.execute("DELETE FROM app_configs WHERE key=?1",[state::key("ledger_partial",Some(&id.to_string()))])?;
     app_config::set_plain(c,&state::key("ledger_origin",Some(&id.to_string())),&version.cache_stamp().to_string(),now).map_err(EngineError::Data)
+}
+/// In the transaction of a store's write unit: key `id`'s ledger holds part of a read until its completion
+/// (`record_ledger`). Kept in the database with the rows, so a process stopped before the run's failure is recorded
+/// still finds the import incomplete when it starts again.
+pub fn mark_ledger_partial(c:&Connection,id:i64,now:DateTime<Utc>)->Result<(),EngineError>{
+    app_config::set_plain(c,&state::key("ledger_partial",Some(&id.to_string())),"true",now).map_err(EngineError::Data)
+}
+fn ledger_partial(c:&Connection,id:i64)->Result<bool,EngineError>{
+    Ok(app_config::get_plain(c,&state::key("ledger_partial",Some(&id.to_string()))).map_err(EngineError::Data)?.is_some())
 }
 
 /// Whether the balances a read captured are still the ones current keys produced (always, for a read of no balances).

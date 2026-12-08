@@ -778,6 +778,7 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
             // keeps the snapshots the runner published for the new day meanwhile.
             let (key, stored_at) = (key.clone(), clock.now());
             let out = match super::commit_bots_for_ciphered(db, version, move |c, cipher| {
+                super::cache::mark_ledger_partial(c, key_id, stored_at)?;
                 binance_writer::store(c, cipher, &key, &batch, stored_at).map(|out| (out, false))
             }).await {
                 Ok(out) => out,
@@ -792,7 +793,7 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
         let (key, mut to) = (key.clone(), from_entry + 1);
         while to < entries.len().min(from_entry + BATCH) && !guarded.contains(&to) { to += 1; }
         let at = from_entry;
-        progress = super::commit_for(db, version, move |c| ledger::store(c, &key, at..to, None, progress, now)).await?;
+        progress = super::commit_for(db, version, move |c| { super::cache::mark_ledger_partial(c, key_id, now)?; ledger::store(c, &key, at..to, None, progress, now) }).await?;
         from_entry = to;
     }
     ledger::resolve_recent(db, version, &key, progress.assets.clone(), now).await?;

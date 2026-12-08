@@ -3240,13 +3240,12 @@ async fn a_binance_read_across_midnight_keeps_the_new_days_snapshot() {
     assert_eq!(kept, 1, "the new day's snapshot stays");
 }
 
-/// A wide read that cannot be prepared (a stored trade with an unreadable time) fails as the inline read does: the
-/// error is recorded and the tracker walks again.
+/// A wide read that cannot be prepared (the key's stored watermark is unreadable) fails as the inline read does: the
+/// error is recorded and the tracker walks again, and publishes.
 #[tokio::test(flavor = "current_thread")]
 async fn a_binance_read_that_cannot_be_prepared_wakes_the_tracker() {
     let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([]))).await;
-    t.db().execute("INSERT INTO account_transactions(user_id,exchange_id,api_key_id,entry_type,base_currency,base_amount,quote_currency,quote_amount,tx_id,transacted_at,raw_data,manual_values,created_at,updated_at)
-                    VALUES (?1,?2,?3,0,'BTC',0.001,'USDT',60,'BTCUSDT-1-1','not a time','{}','{}','2026-09-01','2026-09-01')", [t.s.user_id, t.s.exchange_id, t.s.api_key_id]).unwrap();
+    t.db().execute("UPDATE api_keys SET last_synced_at = 'not a time' WHERE id = ?1", [t.s.api_key_id]).unwrap();
     let sched = t.scheduler(t.job(), vec![], None);
     let wakers = sched.wakers();
     let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
@@ -3256,11 +3255,41 @@ async fn a_binance_read_that_cannot_be_prepared_wakes_the_tracker() {
     let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
         wakers.wake(jobs::LEDGER_SYNC, Some(&key.to_string()), None);
         until(|| async { record(t.dir.path(), jobs::LEDGER_SYNC, key)[2] != "none" }).await;
-        until(|| async { record(t.dir.path(), "tracker_ledger", user)[0] != "never" || record(t.dir.path(), "tracker_ledger", user)[2] != "none" }).await;
+        until(|| async { record(t.dir.path(), "tracker_ledger", user)[1] != "never" || record(t.dir.path(), "tracker_ledger", user)[2] != "none" }).await;
         stop.send(true).unwrap();
     });
     ended.unwrap();
+    let walk = record(t.dir.path(), "tracker_ledger", user);
+    assert_eq!((walk[1] != "never", walk[2].as_str()), (true, "none"), "the walk published: {walk:?}");
     assert_eq!(t.asked("/api/v3/myTrades").await, 0, "nothing was read");
+}
+
+/// A store that committed part of a read, in a process that stopped before the run's failure was recorded: started
+/// again, the import reads as incomplete (not complete on the earlier import's stamp) until a run completes it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_partly_stored_binance_read_is_incomplete_without_its_failure_recorded() {
+    use wiremock::{matchers::{method, path}, Mock, ResponseTemplate};
+    let t = beside(&["BTCUSDT"], ResponseTemplate::new(200).set_body_json(json!([]))).await;
+    let db = Db::new(t.db(), seed::cipher());
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let key = t.s.api_key_id;
+    let job = LedgerSync::new(LocalBinance(t.server.uri()), key);
+    let incomplete = || deltabadger::sync::cache::incomplete(&t.db(), t.s.user_id).unwrap().len();
+    assert_eq!(job.run(cx(&db, &clock), vec![]).await, Outcome::Done);
+    assert_eq!(incomplete(), 0, "complete after the import");
+    // The next read finds a trade; its batches commit, and the run ends before its completion commits (the process stops).
+    Mock::given(method("GET")).and(path("/api/v3/myTrades")).respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "symbol": "BTCUSDT", "id": 7, "orderId": 70,
+        "price": "60000", "qty": "0.001", "quoteQty": "60", "commission": "0.06", "commissionAsset": "USDT", "time": 1_788_220_800_000_i64, "isBuyer": true, "isMaker": false }])))
+        .up_to_n_times(1).with_priority(1).mount(&t.server).await;
+    t.db().execute_batch("CREATE TRIGGER stop_before_completion BEFORE UPDATE OF last_synced_at ON api_keys BEGIN SELECT RAISE(ABORT, 'stopped'); END;").unwrap();
+    assert!(matches!(job.run(cx(&db, &clock), vec![]).await, Outcome::Failed(_)));
+    let trades: i64 = t.db().query_row("SELECT count(*) FROM account_transactions WHERE tx_id LIKE 'BTCUSDT-70-7%'", [], |r| r.get(0)).unwrap();
+    assert!(trades > 0, "part of the read was stored");
+    assert_eq!(record(t.dir.path(), jobs::LEDGER_SYNC, key)[2], "none", "no failure recorded");
+    assert_eq!(incomplete(), 1, "a partly stored read is incomplete");
+    t.db().execute_batch("DROP TRIGGER stop_before_completion").unwrap();
+    assert_eq!(job.run(cx(&db, &clock), vec![]).await, Outcome::Done);
+    assert_eq!(incomplete(), 0, "complete once a run completes it");
 }
 
 /// An import whose last run failed shows as stopped; once a run begins a read beside the runner it is under way again
