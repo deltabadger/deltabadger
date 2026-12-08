@@ -1060,12 +1060,17 @@ async fn unconfirmed_v2_attempt_holds_its_rule_until_resolved() {
     let f = Fake::new(&d);
     let log = d.log("Withdrawal failed: Net::ReadTimeout", None);
     assert!(rules::takeover_problems(&d.c, &d.q).unwrap().is_empty());
-    assert!(w::evaluate(&d.c, &d.cipher, &f, d.eval(), &FixedClock(now()))
+    let held = d.eval();
+    assert!(w::evaluate(&d.c, &d.cipher, &f, held, &FixedClock(now()))
         .await
         .unwrap()
         .is_none());
     assert_eq!(d.count("rust_withdrawal_intents"), 0);
+    assert_eq!(d.count("rust_rule_evaluations WHERE consumed_at IS NULL"), 0, "a held fire is skipped, not kept");
+    let shown = rules::status(&d.c, 1).unwrap().unwrap();
+    assert_eq!((shown.state.as_str(), shown.reason.as_deref()), ("unresolved", Some("Withdrawal failed: Net::ReadTimeout")));
     w::resolve(&d.c, &d.q, &d.cipher, w::Target::V2(log), w::Resolution::NotSent, now()).unwrap();
+    assert!(rules::status(&d.c, 1).unwrap().is_none());
     d.prepared(&f).await;
     assert_eq!(d.count("rust_withdrawal_intents"), 1);
 }

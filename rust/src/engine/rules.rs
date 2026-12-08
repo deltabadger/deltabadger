@@ -251,7 +251,9 @@ pub fn open_attempts(c: &Connection, rule: Option<i64>) -> Result<Vec<(i64, i64)
     } else {
         ""
     };
-    let mut s=c.prepare(&format!("SELECT l.id,l.rule_id,e.type,l.message FROM rule_logs l JOIN rules r ON r.id=l.rule_id JOIN exchanges e ON e.id=r.exchange_id WHERE (?1 IS NULL OR l.rule_id=?1) {acks} {origins} ORDER BY l.id"))?;
+    // One rule's logs by its index (a held rule asks on every fire and page view); every rule's only at the takeover.
+    let scope = if rule.is_some() { "l.rule_id=?1" } else { "?1 IS NULL" };
+    let mut s=c.prepare(&format!("SELECT l.id,l.rule_id,e.type,l.message FROM rule_logs l JOIN rules r ON r.id=l.rule_id JOIN exchanges e ON e.id=r.exchange_id WHERE {scope} {acks} {origins} ORDER BY l.id"))?;
     let rows = s
         .query_map([rule], |r| {
             Ok((
@@ -518,6 +520,14 @@ pub fn status(c: &Connection, rule: i64) -> Result<Option<Status>, EngineError> 
         s.candidates = raw
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_default();
+    }
+    // A 2.x attempt the venue's reply left unconfirmed holds the rule as an unresolved intent does (withdrawal::evaluation_rule).
+    if status.is_none() {
+        if let Some((log, _)) = open_attempts(c, Some(rule))?.into_iter().next() {
+            status = Some(c.query_row("SELECT message,created_at FROM rule_logs WHERE id=?1", [log], |r| {
+                Ok(Status { state: "unresolved".into(), reason: r.get::<_, Option<String>>(0)?.map(|m| safe_message(&m)), since: r.get(1)?, candidates: vec![] })
+            })?);
+        }
     }
     Ok(status)
 }
