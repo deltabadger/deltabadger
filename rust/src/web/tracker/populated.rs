@@ -149,8 +149,8 @@ fn render_tiles(tiles: &[Tile]) -> String {
 /// The six tiles. `withheld` is why no money is stated (SPEC's never-a-number rule): balances that are stale, unpriced
 /// or not produced by a current key withhold what they decide (money in, value, unrealised, total); with no display rate
 /// every amount is withheld, since none can be written in it.
-/// `stopped`: a venue's history import stopped, so what the history decides is withheld, never waited for.
-fn tiles(ctx: &Ctx, p: &Portfolio, den: &Denomination, withheld: Option<&str>, stopped: bool) -> Result<String, WebError> {
+/// `paused`: an account's history is not complete, so what the history decides is withheld, never waited for.
+fn tiles(ctx: &Ctx, p: &Portfolio, den: &Denomination, withheld: Option<&str>, paused: bool) -> Result<String, WebError> {
     if ctx.user().ok_or_else(invalid)?.hide_balances { return Ok(String::new()); }
     let label = |key: &str| i18n::text(ctx.locale, key, &[]);
     let (value_label, invested_label) = (label("bot.details.stats.portfolio_value"), label("bot.details.stats.total_invested"));
@@ -178,9 +178,9 @@ fn tiles(ctx: &Ctx, p: &Portfolio, den: &Denomination, withheld: Option<&str>, s
         }
         _ => {
             // The value is known from the balances alone; everything the history decides waits for it (or, with an
-            // import stopped, is withheld).
+            // account's history not complete, is withheld).
             let value = match (reason, &p.cold.value) { (Some(r), _) => no_value(r), (None, Some(v)) => money(v, den)?, (None, None) => crate::web::figure::NO_VALUE.to_string() };
-            let wait = stopped.then(|| no_value(&label("tracker.import_stopped_tile")));
+            let wait = paused.then(|| no_value(&label("tracker.import_stopped_tile")));
             vec![
                 tile(invested_label, None, wait.clone(), ""), tile(value_label, None, Some(value), ""), tile(label("tracker.fees_paid"), None, wait.clone(), "data-grid__item__value--quiet"),
                 tile(label("bot.dca_index.realised_pnl"), None, wait.clone(), ""), tile(label("tracker.tiles.unrealised_pnl"), None, wait.clone(), ""), tile(label("tracker.tiles.total_pnl"), Some(total_hint), wait, ""),
@@ -457,19 +457,25 @@ fn duplicate_notice(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope) -> Res
     Ok((format!("<div class=\"widget notice\" role=\"status\">\n{lines}</div>\n"), scope.account().is_some()))
 }
 
-/// A venue whose history import stopped holds the whole ledger back (no figure would be right): with no ledger to show,
-/// the page names each such venue and the day instead of waiting on a publication that cannot come.
-fn stopped_notice(c: &Connection, ctx: &Ctx, owner: i64) -> Result<String, WebError> {
+/// While an account's history is not complete (`sync::cache::incomplete`), no figure the history decides is right: the
+/// page names each such account and why, and states what the balances say.
+fn incomplete_notice(c: &Connection, ctx: &Ctx, incomplete: &[crate::sync::cache::Incomplete]) -> Result<String, WebError> {
+    use crate::sync::cache::Why;
     let zone = ctx.user().map_or("UTC".to_string(), |u| u.time_zone.clone());
     let mut lines = String::new();
-    for s in crate::sync::cache::stopped(c, owner).map_err(|_| invalid())? {
+    for s in incomplete {
         let exchange = if s.account.id > 0 { crate::identity::label(c, s.account.id)?.html() } else {
             escape(&c.query_row("SELECT coalesce(name,'') FROM exchanges WHERE id=?1", [s.account.exchange_id], |r| r.get::<_, String>(0))?)
         };
-        let date = crate::web::format::table_date(s.since, &zone);
-        lines.push_str(&format!("    <p class=\"notice__line\">{}</p>\n", i18n::t(ctx.locale, "tracker.import_stopped_html", &[("exchange", Arg::Html(&exchange)), ("date", Arg::Text(&date))])));
+        let line = match &s.why {
+            Why::KrakenPermission => i18n::t(ctx.locale, "tracker.import_permission_kraken_html", &[("exchange", Arg::Html(&exchange))]),
+            Why::Stopped(at) => i18n::t(ctx.locale, "tracker.import_stopped_html", &[("exchange", Arg::Html(&exchange)), ("date", Arg::Text(&crate::web::format::table_date(*at, &zone)))]),
+            Why::Running => i18n::t(ctx.locale, "tracker.import_running_html", &[("exchange", Arg::Html(&exchange))]),
+        };
+        lines.push_str(&format!("    <p class=\"notice__line\">{line}</p>\n"));
     }
-    Ok(if lines.is_empty() { String::new() } else { format!("<div class=\"widget notice\" role=\"status\">\n{lines}</div>\n") })
+    if lines.is_empty() { return Ok(String::new()); }
+    Ok(format!("<div class=\"widget notice\" role=\"status\">\n{lines}</div>\n"))
 }
 
 pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<Built, WebError> {
@@ -481,7 +487,17 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
     let raw: Option<String> = c.query_row("SELECT tracker_settings FROM users WHERE id=?1", [owner], |r| r.get(0))?;
     let settings: serde_json::Value = match raw.as_deref() { Some(text) => serde_json::from_str(text).map_err(|_| invalid())?, None => serde_json::Value::Null };
     let show_cash = crate::web::bots::show_cash(raw.as_deref());
-    let p = match portfolio(c, ctx, owner, scope, show_cash)? { Ok(p) => p, Err(message) => return Ok(Built::Refused(message)) };
+    let mut p = match portfolio(c, ctx, owner, scope, show_cash)? { Ok(p) => p, Err(message) => return Ok(Built::Refused(message)) };
+    // An account whose history is not complete: every scope states what the balances say and withholds what the history
+    // decides (a transfer carries a lot's cost between accounts, so no scope's history figure is safe). The publication is
+    // still the page's once every account is complete.
+    // With nothing ever published the page waits for the first walk, as it always has (a key's first import just queued),
+    // unless an import already failed.
+    let mut incomplete = crate::sync::cache::incomplete(c, owner).map_err(|_| invalid())?;
+    let never = !crate::app_config::exists(c, &crate::tracker::cache::key(owner)).map_err(|_| invalid())?;
+    if never && incomplete.iter().all(|i| i.why == crate::sync::cache::Why::Running) { incomplete.clear(); }
+    let paused = !incomplete.is_empty();
+    if paused { (p.warm, p.ledger, p.published, p.updating) = (None, None, None, false); }
     // No rate for the display currency: the page is drawn in the figures' own dollars, every region alike.
     let den = fx.shown(c, owner, ctx.app.now().timestamp())?;
     // A warm holding valued without a market price withholds what the balances' value decides, as an unpriced balance does.
@@ -492,14 +508,14 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
     let mut sync = super::holdings::synced_label(ctx, p.cold.synced, p.cold.stale);
     let shown = &den;
     // The history-gap line: read against the entry this page read; any doubt is no line and the page as it was.
-    let gaps = crate::tracker::gaps::read(c, owner, scope, p.published.as_ref(), None).unwrap_or_else(|e| {
+    let gaps = if paused { vec![] } else { crate::tracker::gaps::read(c, owner, scope, p.published.as_ref(), None).unwrap_or_else(|e| {
         crate::engine::log(&format!("[tracker] history gap for user {owner} not read: {}", crate::tracker::jobs::message(e))); vec![]
-    });
-    let stopped = if p.warm.is_none() { stopped_notice(c, ctx, owner)? } else { String::new() };
+    }) };
+    let incomplete_lines = incomplete_notice(c, ctx, &incomplete)?;
     // While the ledger is updating, the tiles and positions this view last showed warm, marked (plan beta.15 item 2). Not
     // while the balances withhold the money (unpriced, stale, unsynced): the page states that, as before.
     let view = shown::View::of(c, ctx, owner, scope, show_cash, &den)?;
-    let reshown = if p.warm.is_none() && p.updating && stopped.is_empty() && withheld.is_none() { shown::get(&view, ctx.app.now()) } else { None };
+    let reshown = if p.warm.is_none() && p.updating && withheld.is_none() { shown::get(&view, ctx.app.now()) } else { None };
     if reshown.is_some() { sync.push_str(&super::holdings::updating_label(ctx)); }
     let (filters, bar_end) = filters(c, ctx, owner, scope, show_cash, sync)?;
     let holdings_pane = holdings(c, ctx, &p, &den, withheld)?;
@@ -512,17 +528,17 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
         return Ok(Built::Regions(Regions { pending: pending_report(c, ctx, owner, &settings)?, notice: duplicate, filters, bar_end, tiles: String::new(),
                                            holdings: String::new(), chart: String::new(), record: String::new(), warnings: crate::web::settings::keys::warnings(c, ctx, owner)? }));
     }
-    let (tiles, positions) = match reshown { Some(s) => (s.tiles, Some(s.positions)), None => (tiles(ctx, &p, &den, withheld, !stopped.is_empty())?, None) };
-    let (record, positions) = super::record::record(c, ctx, owner, scope, p.warm.as_ref().zip(p.ledger.as_deref()), shown, &gaps, &holdings_pane, !stopped.is_empty(), positions)?;
+    let (tiles, positions) = match reshown { Some(s) => (s.tiles, Some(s.positions)), None => (tiles(ctx, &p, &den, withheld, paused)?, None) };
+    let (record, positions) = super::record::record(c, ctx, owner, scope, p.warm.as_ref().zip(p.ledger.as_deref()), shown, &gaps, &holdings_pane, paused, positions)?;
     // Re-shown no longer than the publication it was drawn from would have been read.
     let expires = p.published.as_ref().and_then(|f| f.to_json()["expires"].as_str()?.parse().ok());
     if let (true, Some(expires)) = (p.warm.is_some(), expires) { shown::put(view, tiles.clone(), positions, expires); }
     Ok(Built::Regions(Regions {
         pending: pending_report(c, ctx, owner, &settings)?,
-        notice: duplicate + &stopped + &super::prices_notice::banner(c, ctx, owner, scope, &arrived)?,
+        notice: duplicate + &incomplete_lines + &super::prices_notice::banner(c, ctx, owner, scope, &arrived)?,
         filters, bar_end, tiles,
         holdings: holdings_pane.clone(),
-        chart: super::record::chart(c, ctx, owner, scope, show_cash, shown)?,
+        chart: if paused { String::new() } else { super::record::chart(c, ctx, owner, scope, show_cash, shown)? },
         record,
         warnings: crate::web::settings::keys::warnings(c, ctx, owner)?,
     }))

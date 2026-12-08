@@ -237,8 +237,6 @@ pub enum Published {
     Yes,
     /// The ledger or the prices moved after the pass began: the cache stays as it was.
     Moved,
-    /// No healthy reading slot, or a venue's ledger import is not current: no current page cache can be stated.
-    NotCurrent,
 }
 
 /// The walk, what became of the page cache, and whether today's snapshot was written.
@@ -271,7 +269,7 @@ async fn ledger_run_published<T: Transport>(db: &Db, api: Option<&Feed<T>>, ecb:
                 crate::engine::log(&format!("[tracker] today's snapshot for user {user_id} not written: balances not produced by a current key"));
             }
             if super::cache::version(c, user_id)? != inputs.cache { return Ok((Published::Moved, snapshot)); }
-            Ok((if super::cache::publish(c, user_id, &inputs.cache, Some(&w), now)? { Published::Yes } else { Published::NotCurrent }, snapshot))
+            Ok((if super::cache::publish(c, user_id, &inputs.cache, Some(&w), now)? { Published::Yes } else { Published::Moved }, snapshot))
         })
     }).await?;
     let (published, snapshot) = published;
@@ -483,8 +481,7 @@ impl<T: Transport> Job for LedgerWalk<T> {
     fn run<'a>(&'a self, cx: Cx<'a>, _wakes: Vec<Wake>) -> JobFuture<'a> {
         Box::pin(async move {
             match cached_ledger_run(&cx, (*self.api).as_ref(), self.ecb.as_ref(), self.user_id, self.wall.clone()).await {
-                // The page reloads only for a ledger it can now read: a run that left the cache cold (no current
-                // import yet) would reload a page that wakes it again, with nothing new to walk.
+                // The page reloads only for a ledger it published: a run whose inputs moved under it reloads nothing.
                 Ok(published) => {
                     // The refresh that shows the new numbers; the import toast that ends with this walk says "imported"
                     // (web::sync_status, told by the runner once this run is recorded).
@@ -518,11 +515,6 @@ async fn cached_ledger_run<T:Transport>(cx:&Cx<'_>,api:Option<&Feed<T>>,ecb:Opti
     let mut allowance=Allowance::run();
     let out=match ledger_run_published(&cx.db,api,ecb,owner,cx.clock,wall.clone(),&mut allowance).await {
         Ok((_,Published::Moved,_))=>Err(CACHE_MOVING.to_string()),
-        Ok((_,Published::NotCurrent,snapshot))=>{
-            crate::engine::log(&format!("[tracker] ledger cache for user {owner} not published: a venue with history has a key but no current import"));
-            // Neither the snapshot nor the cache: the run achieved nothing, as a stale balance run always reported.
-            if snapshot {Ok(false)} else {Err(crate::engine::model::CREDENTIALS_CHANGED.to_string())}
-        }
         // The cache is current; a snapshot skipped for balances no current key produced is logged, not a failure.
         Ok((_,Published::Yes,_))=>Ok(true),
         Err(e)=>Err(e),

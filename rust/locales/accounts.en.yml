@@ -1,6 +1,8 @@
 en:
     tracker:
         import_stopped_html: "%{exchange}: its history hasn't imported since %{date}. Totals and positions are paused until it does."
+        import_running_html: "%{exchange}: its history hasn't finished importing yet. Totals and positions are paused until it does."
+        import_permission_kraken_html: "%{exchange}: its history can't be read — the API key needs the “Query Ledger Entries” permission. Totals and positions are paused until it can."
         import_stopped_tile: "Paused: an exchange's history hasn't imported."
         positions_paused: "Paused until every exchange's history imports."
         updating: "Updating…"

@@ -197,20 +197,19 @@ async fn a_pending_key_with_no_rows_does_not_hold_the_cache_back(){
     assert_eq!(job(s.user_id).run(cx(&db,&clock()),vec![]).await,Outcome::Done);
     assert!(matches!(state(&db,s.user_id).await,State::Warm(_)),"a pending key on a venue with no rows has nothing to be current about");
 }
+/// A key whose import never completed (its first one still to come, refused or cut off) holds nothing back: the walk
+/// publishes with the rows it has, so every other account still shows; the page says what is missing
+/// (`sync::cache::incomplete`). The sell-only bot sales are never written from such a history: their row goes.
 #[tokio::test(flavor="current_thread")]
-async fn a_key_without_a_current_import_over_rows_holds_the_cache_back(){
+async fn a_key_without_a_current_import_over_rows_publishes_its_rows(){
     let (_dir,o,s)=common::install_alpaca();let b=binance(&o.primary);key(&o.primary,s.user_id,b,2);row(&o.primary,s.user_id,b);seed(&o.primary,s.user_id,s.exchange_id);
+    deltabadger::app_config::set_plain(&o.primary,&cache::sales_key(s.user_id),"{}",clock().0).unwrap();
     let db=Db::new(o.primary,common::seed::cipher());let owner=s.user_id;
     assert_eq!(job(owner).run(cx(&db,&clock()),vec![]).await,Outcome::Done);
-    // The publication itself was refused: nothing was written (a reader's own check is not what keeps it cold).
-    assert_eq!(db.run(move|c,_|Ok(raw(c,owner))).await.unwrap(),None);
-}
-/// The refusal states its reason.
-#[test]
-fn a_refused_publication_is_logged(){
-    let out=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","a_key_without_a_current_import_over_rows_holds_the_cache_back","--nocapture"]).output().unwrap();
-    assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("not published: a venue with history has a key but no current import"),"{}",String::from_utf8_lossy(&out.stdout));
+    let State::Warm(whole)=state(&db,owner).await else {panic!("published")};
+    assert_eq!(whole.cash.iter().find(|(c,_)|c=="USD").map(|(_,d)|d.to_s_f()),Some("150.0".into()),"the key's stored deposit is in the walk: {whole:?}");
+    assert_eq!(db.run(move|c,_|Ok(deltabadger::app_config::get_plain(c,&cache::sales_key(owner)).unwrap())).await.unwrap(),None,"no bot sales from a partial history");
+    assert!(matches!(db.run(move|c,_|Ok(cache::bot_sales(c,owner,clock().0).unwrap())).await.unwrap(),cache::Sales::Cold));
 }
 /// A key that synced balances, then was deleted: its balances stay (2.x keeps them too), but no current key produced
 /// them. Today's snapshot, which reads them, is skipped; the ledger cache, which does not, publishes on a fresh pass.
@@ -294,16 +293,17 @@ async fn an_oversized_entry_keeps_the_previous_one(){
     assert_eq!(job(owner).run(cx(&db,&clock()),vec![]).await,Outcome::Failed(cache::PAYLOAD_TOO_LARGE.into()));
     assert_eq!(db.run(move|c,_|Ok(deltabadger::app_config::get_plain(c,&cache::key(owner)).unwrap())).await.unwrap(),before,"the previous entry is kept, not replaced by a failure");
 }
-/// The page reloads on the run's refresh and wakes the walk again while the cache is cold: a run that could not publish
-/// (a key with no current import) must not ask for that reload, or page and job chase each other with nothing new.
+/// The page reloads on the run's refresh. A run over a key with no current import publishes too (its rows, the page
+/// stating what is missing), so it refreshes once; a page that loads it finds the entry warm and wakes no walk
+/// (`web::tracker::index`), so page and job never chase each other.
 #[tokio::test(flavor="current_thread")]
-async fn only_a_published_ledger_refreshes_the_page(){
+async fn a_published_ledger_refreshes_the_page_once(){
     let heard=|db:Db|{let sent=Arc::new(std::sync::Mutex::new(Vec::<String>::new()));let into=sent.clone();
         (db.with_notifications(jobs::notifications::Notifications::new(move|_,payload|{into.lock().unwrap().push(payload.to_string());Ok(())})),sent)};
     let (_dir,o,s)=common::install_alpaca();let b=binance(&o.primary);key(&o.primary,s.user_id,b,2);row(&o.primary,s.user_id,b);seed(&o.primary,s.user_id,s.exchange_id);
     let (db,sent)=heard(Db::new(o.primary,common::seed::cipher()));
     assert_eq!(job(s.user_id).run(cx(&db,&clock()),vec![]).await,Outcome::Done);
-    assert!(sent.lock().unwrap().is_empty(),"an unpublished run asked the page to reload");
+    assert_eq!(*sent.lock().unwrap(),vec!["<turbo-stream action=\"refresh\"></turbo-stream>".to_string()],"a partial capture publishes and refreshes once");
     let (_dir,o,s)=common::install_alpaca();seed(&o.primary,s.user_id,s.exchange_id);
     let (db,sent)=heard(Db::new(o.primary,common::seed::cipher()));
     assert_eq!(job(s.user_id).run(cx(&db,&clock()),vec![]).await,Outcome::Done);

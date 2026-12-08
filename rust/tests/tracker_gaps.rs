@@ -38,9 +38,10 @@ async fn a_venue_holding_more_than_its_history_gets_its_gap_after_todays_refresh
     assert_eq!(gap["balances"]["origin_updated_at"].as_str(), Some(origin.as_str()));
     assert_eq!(deltabadger::sync::cache::balance_origin_key(fx.owner(), fx.s.exchange_id), format!("rust_job.balance_origin:{}:{}", fx.owner(), fx.s.exchange_id));
     assert_eq!(gap["balances"]["rows"].as_i64(), Some(2));
-    // Run again over the same publication: `[]`-or-gap is written again, idempotently, and refreshes again.
+    // Run again over the same inputs: the gap is written again, idempotently; the page already shows it (a row judged
+    // against the same inputs holds for the new publication), so only the publication's own refresh is sent.
     assert_eq!(run(&fx).await, Outcome::Done);
-    assert_eq!(fx.refreshes(), 4);
+    assert_eq!(fx.refreshes(), 3);
     assert_eq!(fx.row().unwrap()["gaps"], row["gaps"]);
 }
 
@@ -104,13 +105,14 @@ async fn arrived_and_opened_add_up_to_the_floor() {
 }
 
 /// A KuCoin venue beside the Alpaca one, with a correct key; returns (exchange, key).
-/// No gap unless every rule passes: each case writes `[]`, or (a cold cache) no row and no step at all.
+/// No gap unless every rule passes: each case writes `[]`, or (a cold cache) no row and no step at all. A key whose import is
+/// not current publishes (its rows, the page paused), and its venue is judged no gap.
 #[tokio::test(flavor = "current_thread")]
 async fn no_gap_unless_the_venue_passes_every_rule() {
     struct Case { name: &'static str, cold: bool, setup: fn(&Fx, i64, i64) }
     let cases = [
-        Case { name: "ledger stamp of another credential", cold: true, setup: |fx, _, key| { fx.c().execute("UPDATE app_configs SET value='{}' WHERE key=?1", [format!("rust_job.ledger_origin:{key}")]).unwrap(); } },
-        Case { name: "ledger run left incomplete", cold: true, setup: |fx, _, key| { deltabadger::jobs::state::mark_incomplete(&fx.c(), deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), at()).unwrap(); } },
+        Case { name: "ledger stamp of another credential", cold: false, setup: |fx, _, key| { fx.c().execute("UPDATE app_configs SET value='{}' WHERE key=?1", [format!("rust_job.ledger_origin:{key}")]).unwrap(); } },
+        Case { name: "ledger run left incomplete", cold: false, setup: |fx, _, key| { deltabadger::jobs::state::mark_incomplete(&fx.c(), deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), at()).unwrap(); } },
         Case { name: "balance stamp incomplete", cold: false, setup: |fx, exchange, key| { let c = fx.c(); let v = deltabadger::engine::model::credential_version_by_id(&c, key).unwrap().unwrap(); deltabadger::engine::model::credential_write(&c, &Some(v.clone()), |f| deltabadger::sync::cache::record(f, fx.owner(), exchange, &v, false, at())).unwrap(); } },
         Case { name: "unpriced holding", cold: false, setup: |fx, exchange, _| { fx.c().execute("UPDATE exchange_account_balances SET usd_value=NULL, usd_price=NULL WHERE exchange_id=?1", [exchange]).unwrap(); } },
         Case { name: "stale price", cold: false, setup: |fx, exchange, _| { fx.c().execute("UPDATE exchange_account_balances SET priced_at='2026-09-30 00:00:00' WHERE exchange_id=?1", [exchange]).unwrap(); } },
@@ -554,7 +556,8 @@ async fn a_row_that_cannot_be_trusted_leaves_the_page_as_it_was() {
     let cases: Vec<(&str, String)> = vec![
         ("not JSON", "{".into()),
         ("another version", bad(&|r| r["v"] = json!(2))),
-        ("another publication", bad(&|r| r["from"]["expires"] = json!("2026-10-31T02:00:01+00:00"))),
+        // Judged against other inputs (a publication of the same inputs, another expiry, is the same evidence).
+        ("another publication", bad(&|r| r["from"]["history"] = json!("0_x"))),
         ("a decimal over the bound", bad(&|r| r["gaps"][0]["arrived_usd"] = json!(format!("1.{}", "0".repeat(70))))),
         ("an unknown exchange", bad(&|r| r["gaps"][0]["exchange"] = json!(9999))),
         ("another key", bad(&|r| r["gaps"][0]["key"] = json!(9999))),
@@ -1035,10 +1038,9 @@ async fn an_openings_only_gap_says_what_the_history_needs() {
     assert!(hidden.contains("at that day&#39;s price (•••).") && !hidden.contains("$600.00"), "{hidden}");
 }
 
-/// A venue whose history import stopped (its latest ledger run failed and left the import incomplete) blocks the
-/// ledger, as before; the page now says so, naming the venue and the day, and withholds what the history decides
-/// instead of spinning. A run in progress (no failure since), or a retry importing again, re-shows the figures the page
-/// last showed, marked as updating (plan beta.15 item 2).
+/// A venue whose history import stopped (its latest ledger run failed and left the import incomplete): the page says so,
+/// naming the venue and the day, and withholds what the history decides instead of spinning. An incremental run in
+/// progress (no failure since), or a retry importing again, shows the publication.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stopped_import_is_named_instead_of_a_spinner() {
     let fx = alpaca_synced("0.02").await;
@@ -1064,11 +1066,57 @@ async fn a_stopped_import_is_named_instead_of_a_spinner() {
     let body = get(&fx, &app, "/tracker").await.body;
     assert!(!body.contains("hasn't imported since") && !body.contains("class=\"loader--small"), "a run in progress shows the last figures: {body}");
     assert!(tiles(&body) == tiles(&warm) && positions(&body) == positions(&warm), "as last shown: {body}");
-    assert!(body.contains("<i class=\"tracker-sync__dot\"></i>Updating…"), "marked as updating: {body}");
+    // An incremental run that stored nothing new leaves the publication as it is: the page is that publication, unmarked.
+    assert!(!body.contains("<i class=\"tracker-sync__dot\"></i>Updating…"), "the publication itself: {body}");
     // A retry that imported pages after the failure (a later run) is importing, not stopped.
     let mut retry: serde_json::Value = serde_json::from_str(&state(true)).unwrap();retry["last_run_at"] = serde_json::json!("2026-09-02T10:00:00Z");
     set(retry.to_string());
     assert!(!get(&fx, &app, "/tracker").await.body.contains("hasn't imported since"), "a retry making progress waits");
+}
+
+/// One account's history not complete (a Kraken key whose first import has not finished) never blanks the tracker: the
+/// walk publishes, and every scope states what the balances say (value) and withholds what the history decides, naming
+/// the account and why. A permission refusal says which permission; a new credential is not blamed for the old one's
+/// refusal; once the import completes, the page is the full page again.
+#[tokio::test(flavor = "current_thread")]
+async fn an_incomplete_account_pauses_the_history_figures_and_says_why() {
+    let fx = alpaca_synced("0.02").await;
+    let (kraken, key) = add_venue(&fx, "Exchanges::Kraken", "Kraken", 0);
+    kucoin_balances(&fx, kraken, key, &[("ETH", "1", "2000")]);
+    fx.exec(&format!("DELETE FROM app_configs WHERE key='rust_job.ledger_origin:{key}'"));
+    assert_eq!(run(&fx).await, Outcome::Done);
+    assert!(fx.cache().0.contains("\"whole\""), "published with the account incomplete");
+    let app = app(&fx);
+    let paused = |body: &str| {
+        assert!(!body.contains("class=\"loader--small"), "no spinner: {body}");
+        assert_eq!(body.matches("<span class=\"no-value\" title=\"Paused: an exchange&#39;s history hasn&#39;t imported.\">—</span>").count(), 5, "the history's tiles withheld: {body}");
+        assert!(body.contains("Paused until every exchange"), "positions paused: {body}");
+        assert!(!body.contains("widget--chart"), "no chart: {body}");
+    };
+    let body = get(&fx, &app, "/tracker").await.body;
+    paused(&body);
+    assert!(body.contains("Kraken: its history hasn&#39;t finished importing yet.") || body.contains("Kraken: its history hasn't finished importing yet."), "{body}");
+    // The healthy account's own scope too: a transfer can carry a lot's cost from the incomplete one.
+    paused(&get(&fx, &app, &format!("/tracker?exchange_id={}", fx.s.exchange_id)).await.body);
+    // Kraken refused the ledger read: the permission is named.
+    let refused = json!({"last_run_at": null, "last_success_at": null, "last_error_at": "2026-09-02T09:00:00Z", "last_error": "EGeneral:Permission denied", "incomplete_since": "2026-09-02T08:00:00Z"}).to_string();
+    deltabadger::app_config::set_plain(&fx.c(), &format!("rust_job.ledger_sync:{key}"), &refused, at()).unwrap();
+    let body = get(&fx, &app, "/tracker").await.body;
+    paused(&body);
+    assert!(body.contains("“Query Ledger Entries” permission"), "{body}");
+    let pl = get(&fx, &app, "/pl/tracker").await.body;
+    assert!(pl.contains("„Query Ledger Entries”"), "localized: {pl}");
+    // A new credential: the old one's refusal is not its own.
+    deltabadger::identity::write_credential(&fx.c(), &common::seed::cipher(), key, Some(&common::seed::cipher().encrypt("new-key")), Some(&common::seed::cipher().encrypt("s")), Some(&common::seed::cipher().encrypt("p")), Utc::now()).unwrap();
+    let body = get(&fx, &app, "/tracker").await.body;
+    assert!(!body.contains("Query Ledger Entries") && body.contains("finished importing yet"), "{body}");
+    // The new credential's import completes: the full page.
+    stamp_ledger(&fx.c(), key);
+    deltabadger::jobs::state::record_success(&fx.c(), deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), at()).unwrap();
+    kucoin_balances(&fx, kraken, key, &[]);
+    assert_eq!(run(&fx).await, Outcome::Done);
+    let body = get(&fx, &app, "/tracker").await.body;
+    assert!(!body.contains("Paused") && !body.contains("finished importing"), "{body}");
 }
 
 /// Plan chart-wait §2: Binance books Terra's rename as LUNA out and LUNC in at one instant on 2022-05-28; LUNA 2.0

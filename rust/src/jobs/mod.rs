@@ -596,6 +596,9 @@ impl Scheduler {
                 Err(_) => {
                     self.wakers.finish(); // the job is gone: a press may queue the next run while its leftovers drain
                     self.db.deadline_completion(completion_owner, name, scope.as_deref()).await;
+                    // A ledger import cut at its deadline kept the pages it stored: the owner's tracker walks them, as a run that
+                    // ended itself would have asked (`sync::jobs::LedgerSync`), after this run's record below.
+                    if let (crate::sync::jobs::LEDGER_SYNC, Some(owner)) = (name, completion_owner) { self.wakers.wake(crate::tracker::jobs::TRACKER_LEDGER, Some(&owner.to_string()), None); }
                     crate::engine::model::Produced::new(Outcome::Failed(format!("dropped past its {deadline:?} deadline")),None)
                 }
             },

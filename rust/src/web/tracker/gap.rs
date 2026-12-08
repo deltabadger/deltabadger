@@ -84,9 +84,11 @@ pub fn render(c: &Connection, ctx: &Ctx, owner: i64) -> Result<Response, WebErro
     let reading = run::reading(c, owner).map_err(|e| WebError::Config(e.0))?;
     let entry = crate::figures::budget::within(|| cache::read_published(c, owner, ctx.app.now())).map_err(|_| super::row::invalid())?;
     let from = match &entry { cache::Published::Warm { from, .. } => Some(from.clone()), _ => None };
-    let found = gaps::read(c, owner, &scope, from.as_ref(), Some(&reading)).unwrap_or_else(|e| {
+    // While an account's history is not complete, no evidence is stated: the page withholds what the history decides.
+    let paused = !crate::sync::cache::incomplete(c, owner).map_err(|_| super::row::invalid())?.is_empty();
+    let found = if paused { vec![] } else { gaps::read(c, owner, &scope, from.as_ref(), Some(&reading)).unwrap_or_else(|e| {
         crate::engine::log(&format!("[tracker] history gap for user {owner} not read: {}", crate::tracker::jobs::message(e))); vec![]
-    });
+    }) };
     let user = ctx.user().ok_or_else(super::row::invalid)?;
     let hidden = user.hide_balances;
     let named = [("exchange", Arg::Text(&name))];

@@ -1,6 +1,8 @@
 sk:
     tracker:
         import_stopped_html: "%{exchange}: história sa neimportuje od %{date}. Súčty a pozície sú pozastavené, kým sa neimportuje."
+        import_running_html: "%{exchange}: história sa ešte nedoimportovala. Súčty a pozície sú pozastavené, kým sa neimportuje."
+        import_permission_kraken_html: "%{exchange}: históriu nemožno načítať — kľúč API potrebuje oprávnenie „Query Ledger Entries“. Súčty a pozície sú dovtedy pozastavené."
         import_stopped_tile: "Pozastavené: história burzy sa neimportovala."
         positions_paused: "Pozastavené, kým sa neimportuje história každej burzy."
         updating: "Aktualizácia…"
