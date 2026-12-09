@@ -3320,3 +3320,173 @@ async fn a_binance_read_beside_the_runner_is_an_import_under_way() {
     });
     ended.unwrap();
 }
+
+// ---- binance-backfill: a pair's trades older than the oldest one stored (2.x kept a pair's 500 newest) ----
+
+mod binance_backfill {
+    use super::*;
+    use deltabadger::sync::binance_ledger::{self, Backfilled, Pacing};
+
+    /// A Binance key whose ledger this credential produced (watermark, origin stamp, job state), holding BTCUSDT's trades
+    /// 3 and 4 as the sync stores them.
+    fn binance() -> (tempfile::TempDir, Connection, i64, i64) {
+        let (dir, o, s) = common::install();
+        let c = o.primary;
+        c.execute("UPDATE exchanges SET type = 'Exchanges::Binance', name = 'Binance' WHERE id = ?1", [s.exchange_id]).unwrap();
+        for id in [3, 4] {
+            c.execute("INSERT INTO account_transactions (user_id, exchange_id, api_key_id, tx_id, entry_type, base_currency, base_amount, quote_currency, quote_amount, \
+                       transacted_at, raw_data, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, 'BTC', 1, 'USDT', 10, ?5, ?6, '2026-09-01', '2026-09-01')",
+                      rusqlite::params![s.user_id, s.exchange_id, s.api_key_id, format!("BTCUSDT-7-{id}"), format!("2026-09-0{id} 00:00:00"), trade(id).to_string()]).unwrap();
+        }
+        let producer = deltabadger::engine::model::credential_version_by_id(&c, s.api_key_id).unwrap().unwrap();
+        let tx = c.unchecked_transaction().unwrap();
+        sync::cache::record_ledger(&deltabadger::engine::model::check_credential_result(&tx, &Some(producer.clone())).unwrap(), s.api_key_id, &producer, clock().now()).unwrap();
+        tx.commit().unwrap();
+        c.execute("UPDATE api_keys SET last_synced_at = '2026-09-19 00:00:00' WHERE id = ?1", [s.api_key_id]).unwrap();
+        deltabadger::jobs::state::record_success(&c, jobs::LEDGER_SYNC, Some(&s.api_key_id.to_string()), "2026-09-19T02:00:00Z".parse().unwrap()).unwrap();
+        (dir, c, s.api_key_id, s.user_id)
+    }
+
+    fn trade(id: i64) -> Value { charged(id, "0") }
+
+    /// A trade whose commission, in BNB, is `commission`.
+    fn charged(id: i64, commission: &str) -> Value {
+        json!({ "id": id, "orderId": 7, "time": 1_788_000_000_000i64 + id * 1000, "qty": "1", "quoteQty": "10", "commission": commission, "commissionAsset": "BNB", "isBuyer": true })
+    }
+
+    /// Binance's answers: the pair, and its trades 1 to 4 from id 0 (twice, for a second run).
+    fn venue() -> ScriptedTransport { venue_charging("0") }
+
+    fn venue_charging(commission: &str) -> ScriptedTransport {
+        let info = ok(json!({ "symbols": [{ "symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT", "status": "TRADING" }] }));
+        let trades = ok(json!([charged(1, commission), charged(2, commission), trade(3), trade(4)]));
+        ScriptedTransport::from_script(&json!({ "GET /api/v3/exchangeInfo": [info.clone(), info], "GET /api/v3/myTrades": [trades.clone(), trades] }))
+    }
+
+    async fn backfill(dir: &tempfile::TempDir, c: &Connection, key: i64, t: &ScriptedTransport) -> Result<Vec<Backfilled>, SyncError> {
+        let db = Db::new(Connection::open(dir.path().join("production.sqlite3")).unwrap(), seed::cipher());
+        let (credentials, _) = sync::credentials_with_version(c, &seed::cipher(), key).unwrap();
+        binance_ledger::backfill(&db, t.clone(), "https://api.binance.com", key, &credentials, &clock(), Pacing::NONE, &["BTCUSDT".to_string()]).await
+    }
+
+    /// What the backfill must leave alone: the watermark, every ledger stamp and the ledger job's state.
+    fn untouched(c: &Connection, key: i64) -> (Option<String>, Vec<(String, String)>) {
+        let at = c.query_row("SELECT last_synced_at FROM api_keys WHERE id = ?1", [key], |r| r.get(0)).unwrap();
+        let mut s = c.prepare("SELECT key, value FROM app_configs WHERE key LIKE '%ledger_origin%' OR key LIKE '%ledger_partial%' OR key LIKE '%ledger_sync%' ORDER BY key").unwrap();
+        (at, s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect())
+    }
+
+    fn trade_ids(c: &Connection, user: i64) -> Vec<String> {
+        let mut s = c.prepare("SELECT tx_id FROM account_transactions WHERE user_id = ?1 AND tx_id LIKE 'BTCUSDT-%' ORDER BY tx_id").unwrap();
+        s.query_map([user], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    fn from_ids(t: &ScriptedTransport) -> Vec<String> {
+        t.requests().iter().filter(|q| q.path == "/api/v3/myTrades").map(|q| q.query.iter().find(|(k, _)| *k == "fromId").unwrap().1.clone()).collect()
+    }
+
+    /// Read from id 0, stored up to the oldest trade held, nothing twice; the watermark and stamps unchanged; a second
+    /// run finds nothing older to add.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_pairs_older_trades_are_read_from_its_first_and_stored_once() {
+        let (dir, c, key, user) = binance();
+        let before = untouched(&c, key);
+        let t = venue();
+        assert_eq!(backfill(&dir, &c, key, &t).await.unwrap(), [Backfilled { symbol: "BTCUSDT".into(), inserted: 2, duplicates: 0 }]);
+        assert_eq!(from_ids(&t), ["0"]);
+        assert_eq!(trade_ids(&c, user), ["BTCUSDT-7-1", "BTCUSDT-7-2", "BTCUSDT-7-3", "BTCUSDT-7-4"]);
+        assert_eq!(untouched(&c, key), before, "the watermark, the ledger stamps and the job state stay");
+        assert_eq!(backfill(&dir, &c, key, &t).await.unwrap(), [Backfilled { symbol: "BTCUSDT".into(), inserted: 0, duplicates: 0 }], "a second run adds nothing");
+        assert_eq!(trade_ids(&c, user).len(), 4);
+    }
+
+    /// A row a file wrote on either coin of the pair (an origin recorded, or a file's shape) refuses the pair before
+    /// anything is read.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_file_row_on_either_coin_refuses_the_pair_and_reads_nothing() {
+        for (coin, recorded) in [("BTC", true), ("USDT", false)] {
+            let (dir, c, key, user) = binance();
+            let exchange: i64 = c.query_row("SELECT exchange_id FROM api_keys WHERE id = ?1", [key], |r| r.get(0)).unwrap();
+            c.execute("INSERT INTO account_transactions (user_id, exchange_id, api_key_id, tx_id, entry_type, base_currency, base_amount, transacted_at, raw_data, created_at, updated_at) \
+                       VALUES (?1, ?2, ?3, ?4, 4, ?5, 1, '2026-08-01 00:00:00', ?6, '2026-09-01', '2026-09-01')",
+                      rusqlite::params![user, exchange, key, recorded.then_some("file-1"), coin, if recorded { r#"{"source":"file"}"# } else { "{}" }]).unwrap();
+            if recorded {
+                c.execute("INSERT INTO import_row_origins (transaction_id, import_kind, created_at) VALUES (?1, 'deltabadger', '2026-09-01')", [c.last_insert_rowid()]).unwrap();
+            }
+            let t = venue();
+            let refused = backfill(&dir, &c, key, &t).await.unwrap_err().0;
+            assert!(refused.contains("a file import holds rows"), "{coin}: {refused}");
+            assert!(from_ids(&t).is_empty(), "{coin}: nothing read");
+            assert_eq!(trade_ids(&c, user).len(), 2);
+        }
+    }
+
+    /// A file row of the account: `coin` as its base, `fee` as its fee coin, `tx_id` as the file wrote it.
+    fn file_row(c: &Connection, key: i64, coin: &str, fee: Option<&str>, tx_id: Option<&str>) {
+        let (user, exchange): (i64, i64) = c.query_row("SELECT user_id, exchange_id FROM api_keys WHERE id = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        c.execute("INSERT INTO account_transactions (user_id, exchange_id, api_key_id, tx_id, entry_type, base_currency, base_amount, fee_currency, fee_amount, transacted_at, \
+                   raw_data, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, 1, '2026-08-01 00:00:00', '{}', '2026-09-01', '2026-09-01')",
+                  rusqlite::params![user, exchange, key, tx_id, coin, fee]).unwrap();
+    }
+
+    /// A file row's id never sets where the read stops (a restored ETH row carrying BTCUSDT's id 1 leaves the stop at 3,
+    /// so trades 1 and 2 are read), and a file row holding a fill's id refuses the pair: that fill would be counted a
+    /// duplicate of it. Nothing is stored.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_file_rows_id_neither_sets_the_stop_nor_takes_a_fills_place() {
+        let (dir, c, key, user) = binance();
+        file_row(&c, key, "ETH", None, Some("BTCUSDT-7-1"));
+        let t = venue();
+        assert!(backfill(&dir, &c, key, &t).await.unwrap_err().0.contains("a row with one of its trades' ids"));
+        assert_eq!(from_ids(&t), ["0"], "read up to the venue's own lowest, 3");
+        assert_eq!(trade_ids(&c, user), ["BTCUSDT-7-1", "BTCUSDT-7-3", "BTCUSDT-7-4"]);
+    }
+
+    /// A file's coin in another case, and a file row whose fee is a coin the fills charge (BNB), refuse the pair; the
+    /// second is found once the trades are read, before anything is stored. A commission of nothing charges no coin.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_file_row_in_another_case_or_on_the_fills_fee_coin_refuses_the_pair() {
+        for (coin, fee, read) in [("btc", None, false), ("XRP", Some("bnb"), true)] {
+            let (dir, c, key, user) = binance();
+            file_row(&c, key, coin, fee, None);
+            let t = venue_charging("0.001");
+            assert!(backfill(&dir, &c, key, &t).await.unwrap_err().0.contains("a file import holds rows"), "{coin}");
+            assert_eq!(!from_ids(&t).is_empty(), read, "{coin}");
+            assert_eq!(trade_ids(&c, user).len(), 2, "{coin}: nothing stored");
+        }
+        let (dir, c, key, user) = binance();
+        file_row(&c, key, "XRP", Some("bnb"), None);
+        assert_eq!(backfill(&dir, &c, key, &venue()).await.unwrap(), [Backfilled { symbol: "BTCUSDT".into(), inserted: 2, duplicates: 0 }], "no BNB charged");
+        assert_eq!(trade_ids(&c, user).len(), 4);
+    }
+
+    /// Binance's own words never reach the error text.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_venue_failure_is_said_without_the_venues_answer() {
+        let (dir, c, key, user) = binance();
+        let info = ok(json!({ "symbols": [{ "symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT", "status": "TRADING" }] }));
+        let t = ScriptedTransport::from_script(&json!({ "GET /api/v3/exchangeInfo": [info], "GET /api/v3/myTrades": [{ "status": 400, "body": { "code": -1, "msg": "venue-detail" } }] }));
+        let error = backfill(&dir, &c, key, &t).await.unwrap_err().0;
+        assert!(error.contains("BTCUSDT") && !error.contains("venue-detail"), "{error}");
+        assert_eq!(trade_ids(&c, user).len(), 2);
+    }
+
+    /// Rows landing invalidate the tracker's derived days in their own transaction.
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_trades_invalidate_the_trackers_derived_days() {
+        let (dir, c, key, user) = binance();
+        c.execute("INSERT INTO portfolio_snapshots (user_id, date, value_usd, invested_usd, partial, created_at, updated_at) VALUES (?1, '2099-01-01', 1, 1, 0, 'now', 'now')", [user]).unwrap();
+        backfill(&dir, &c, key, &venue()).await.unwrap();
+        assert_eq!(c.query_row("SELECT count(*) FROM portfolio_snapshots WHERE user_id = ?1", [user], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// A pair with no trade stored is the sync's to read whole: refused.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_pair_with_no_stored_trade_is_refused() {
+        let (dir, c, key, _) = binance();
+        c.execute("DELETE FROM account_transactions WHERE tx_id LIKE 'BTCUSDT-%'", []).unwrap();
+        let t = venue();
+        assert!(backfill(&dir, &c, key, &t).await.unwrap_err().0.contains("no trade of it is stored"));
+        assert!(from_ids(&t).is_empty());
+    }
+}

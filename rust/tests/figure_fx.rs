@@ -418,6 +418,51 @@ async fn known_cost_states_the_realised_pnl(signal: bool) {
     assert!(metrics.contains("Received minus what the sold coins cost, from your account&#39;s history.") || metrics.contains("Received minus what the sold coins cost, from your account's history."), "{metrics}");
     assert!(!metrics.contains("data-grid--two-columns"), "{metrics}");
     assert!(tile(&shown, 3).contains("26.67%") && tile(&shown, 3).contains("text-success"), "{}", tile(&shown, 3));
+    // D-SELL-ONLY-ROW: the pair's row states no P/L of its orders (their +0.0%): the tile's is the bot's.
+    if signal { assert!(!row(&metrics).contains('%') && row(&metrics).contains("no-value"), "{metrics}"); }
+}
+/// The holdings table's rows.
+fn row(metrics: &str) -> String { metrics[metrics.find("assets_metrics_list").expect("no holdings table")..].to_string() }
+
+/// D-SELL-ONLY-ROW on every per-bot surface; the account's total as booked. A signal bot that sold one AAA (from outside)
+/// for 110 dollars, beside the install's two buying baskets.
+#[tokio::test]
+async fn a_sell_only_bot_states_no_pnl_of_its_orders_and_adds_none_to_the_total() {
+    use deltabadger::web::mcp::{reads, tools::Called};
+    let seller = |deleted: bool| {
+        let install = install("USD", script(true, json!(1.0)));
+        let c = rusqlite::Connection::open(&install.file).unwrap();
+        c.execute_batch(&format!("
+            INSERT INTO bots(id,user_id,exchange_id,type,status,settings,transient_data,created_at,updated_at) VALUES (3,1,1,'Bots::Signal',{},'{{\"base_asset_id\":2,\"quote_asset_id\":1}}','{{}}','2026-01-01','2026-01-01');
+            INSERT INTO transactions(bot_id,exchange_id,base,base_asset_id,quote,quote_asset_id,amount,amount_exec,price,quote_amount_exec,side,status,external_status,external_id,transaction_type,created_at,updated_at) VALUES
+                (3,1,'AAA',2,'USD',1,1,1,110,110,1,0,2,'o3','REGULAR','2026-03-03 14:30:00','2026-01-01');
+            -- Times as 2.x stores them, which the MCP read checks.
+            UPDATE bots SET created_at='2026-01-01 00:00:00', updated_at='2026-01-01 00:00:00';
+            UPDATE transactions SET updated_at='2026-03-03 14:30:00';", if deleted { 3 } else { 1 })).unwrap();
+        install
+    };
+    let install = seller(false);
+    let stop = install.consume();
+    let shown = install.shown("ready").await;
+    drop(stop);
+    let metrics = metrics(&shown, 3);
+    assert!(row(&metrics).contains("data-symbol=\"AAA\"") && !row(&metrics).contains('%') && row(&metrics).contains("no-value"), "{metrics}");
+    // The buyers keep theirs.
+    assert!(row(shown["bots"]["1"]["metrics"].as_str().unwrap()).contains('%'));
+    // The seller books each sale as bought at its own price: the total's profit is the buyers' alone.
+    let amount = |v: &Value| { let h = headline(v); let at = h.find("pnl-amount").expect("a total"); h[at..at + h[at..].find("</span>").unwrap()].to_string() };
+    let without = seller(true);
+    let stop = without.consume();
+    assert_eq!(amount(&shown), amount(&without.shown("ready").await));
+    drop(stop);
+    // MCP and REST: the same, with why (the summary's line: `mcp_reads`).
+    let c = rusqlite::Connection::open(&install.file).unwrap();
+    let Called::Done(details) = reads::plan(&c, &install.app, 1, "get_bot_details", &json!({"bot_id": 3})).unwrap() else { panic!("details fetch") };
+    let text = details["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("P/L: Not available for a bot that only sells (its realised P/L is on the bot's page when its cost is known)") && !text.contains("P/L: +"), "{text}");
+    assert_eq!(details["structuredContent"]["metrics"]["pnl"], Value::Null, "{details}");
+    let Called::Done(buyer) = reads::plan(&c, &install.app, 1, "get_bot_details", &json!({"bot_id": 1})).unwrap() else { panic!("details fetch") };
+    assert!(buyer["content"][0]["text"].as_str().unwrap().contains("P/L: +"), "{buyer}");
 }
 #[tokio::test]
 async fn a_sell_only_bot_with_known_cost_states_its_realised_pnl() { known_cost_states_the_realised_pnl(false).await; }

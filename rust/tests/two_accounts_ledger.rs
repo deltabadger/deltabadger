@@ -598,6 +598,26 @@ async fn binance_trade_cursors_are_each_accounts() {
     }
 }
 
+/// binance-backfill reads nothing with a key whose account is not identified (two accounts, its UID unread): its fills
+/// could be another account's (rule N1, as the sync's `waits_for_read`).
+#[tokio::test(flavor = "current_thread")]
+async fn binance_backfill_refuses_a_key_whose_uid_is_unread() {
+    use deltabadger::venue::http::ScriptedTransport;
+    let (dir, o) = install();
+    let c = &o.primary;
+    let kraken = Two::kraken(c, &seed::cipher());
+    let two = Two::venue(c, &seed::cipher(), &kraken.seeded, "Exchanges::Binance", "Binance");
+    two.row(c, 0, 0, "BTC", "1", Some("BTCUSDT-1-900"), None, "2026-09-01 10:00:00");
+    assert!(sync::waits_for_read(c, two.keys[0]).unwrap());
+    let db = deltabadger::jobs::Db::new(store::open(&Paths::from_env(&|_| None, dir.path())).unwrap().primary, seed::cipher());
+    let t = ScriptedTransport::default();
+    let (credentials, _) = sync::credentials_with_version(c, &seed::cipher(), two.keys[0]).unwrap();
+    let error = sync::binance_ledger::backfill(&db, t.clone(), "https://api.binance.com", two.keys[0], &credentials, &deltabadger::engine::FixedClock(now()),
+                                               sync::binance_ledger::Pacing::NONE, &["BTCUSDT".to_string()]).await.unwrap_err().0;
+    assert!(error.contains("UID is unread"), "{error}");
+    assert!(t.requests().is_empty(), "nothing read");
+}
+
 fn deposit_tx(id: &str, tx: &str) -> writer::Input {
     let mut i = deposit(id);
     let mut raw = i.entry.raw.value.clone();

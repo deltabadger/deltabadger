@@ -331,6 +331,21 @@ async fn bounds_transport(dir:&Path,steps:&Value){
     assert!(body.contains("Read unavailable: response exceeds 65536 bytes"),"final text cap {body}");
 }
 
+/// D-SELL-ONLY-ROW: a signal bot whose orders are all sells states no P/L of its orders, in the details and in the
+/// summary's line for it, with why; its own page's tile states the cost-based one.
+#[tokio::test]
+async fn a_sell_only_bot_states_no_pnl_of_its_orders() {
+    let grid=common::frozen("mcp-reads-grid",common::has_subdirs);
+    let copy=tempfile::tempdir().unwrap(); copy_install(&grid.join("m3_r4_signal_known_price"),copy.path());
+    rusqlite::Connection::open(copy.path().join("production.sqlite3")).unwrap().execute_batch("UPDATE transactions SET side=1").unwrap();
+    let steps=read(grid.join("m3_r4_signal_known_price").join("steps.json"));
+    let got=play(copy.path(),steps.as_array().unwrap(),None).await;
+    let bodies=got["responses"].as_array().unwrap().iter().map(|r|r["body"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let why="P/L: Not available for a bot that only sells (its realised P/L is on the bot's page when its cost is known)";
+    assert!(bodies[2].contains(why)&&!bodies[2].contains("P/L: +"),"details {}",bodies[2]);
+    assert!(bodies[3].contains(&format!("| {why} | Invested:"))&&bodies[3].contains("Global P/L"),"summary {}",bodies[3]);
+}
+
 #[tokio::test(flavor="current_thread")]
 async fn polled_open_market_zero_price_uses_the_nil_branch() {
     if !common::v2::enabled() { return; }

@@ -472,6 +472,9 @@ fn members(c:&Connection,kind:&str,s:&Value)->Result<Vec<(i64,String,f64)>,WebEr
         }
     }Ok(out)
 }
+/// Why a bot that only sells states no P/L here: its realised one, from what the sold coins cost, is on its page when
+/// that cost is known.
+const SELLS_ONLY:&str="Not available for a bot that only sells (its realised P/L is on the bot's page when its cost is known)";
 fn pair_kind(kind:&str)->bool{matches!(kind,"Bots::DcaSingleAsset"|"Bots::Signal")}
 fn metrics(c:&Connection,b:&Bot,now:At)->Result<(Subject,walk::Metrics),WebError>{
     if pair_kind(&b.kind){let p=figures::pair::metrics(c,b.id,now).map_err(fail_fig)?;return Ok((p.subject,p.metrics));}
@@ -597,11 +600,14 @@ fn details(c:&Connection,user:i64,id:i64,now:At)->Result<Read,WebError>{
     let (mut shown_metrics,mut shown_error)=(Value::Null,Value::Null);
     match result{
         Err(e)=>{let why=metrics_error(&e);lines.push(format!("Metrics unavailable: {why}"));shown_error=json!(why);}
-        Ok((_,m))=>{
+        Ok((s,m))=>{
+            // D-SELL-ONLY-ROW: a bot that only sells states no P/L of its orders, as its page's table.
+            let pnl=m.pnl.as_ref().filter(|_|!figures::basis::sells_only(&s.orders));
             lines.push("--- Performance ---".into());
             lines.push(format!("Total invested: {} {}",num(&m.total_quote_amount_invested)?,b.quote));
             lines.push(format!("Current value: {} {}",num(&m.total_amount_value_in_quote)?,b.quote));
-            if let Some(p)=&m.pnl{lines.push(format!("P/L: {}",pct(p)?));}
+            if let Some(p)=pnl{lines.push(format!("P/L: {}",pct(p)?));}
+            else if figures::basis::sells_only(&s.orders){lines.push(format!("P/L: {SELLS_ONLY}"));}
             // #holding: a pair bot's own figures; a one-asset basket's from its member's row; none for the others.
             let (mut average,mut amount)=(Value::Null,Value::Null);
             if pair_kind(&b.kind){
@@ -621,7 +627,7 @@ fn details(c:&Connection,user:i64,id:i64,now:At)->Result<Read,WebError>{
                 if d.is_positive(){let r=&row.ok_or_else(error)?.1;average=json!(r.quote_invested.to_d().map_err(|_|error())?.div(&d).map_err(|_|error())?.to_s_f());}
                 amount=json!(d.to_s_f());
             }
-            shown_metrics=json!({"invested":number(&m.total_quote_amount_invested),"value":number(&m.total_amount_value_in_quote),"pnl":m.pnl.as_ref().map_or(Value::Null,number),
+            shown_metrics=json!({"invested":number(&m.total_quote_amount_invested),"value":number(&m.total_amount_value_in_quote),"pnl":pnl.map_or(Value::Null,number),
                                  "average_buy_price":average,"total_base_amount":amount});
         }
     }
@@ -684,6 +690,11 @@ fn summary(c:&Connection,user:i64,cache:&Cache,now:At,ready:bool)->Result<Read,W
         let status=tools::STATUSES.get(usize::try_from(b.status).map_err(|_|error())?).ok_or_else(error)?;
         let name=format!("- {} (ID {}) ({}) | {status} | ",b.label,b.id,b.pair.as_deref().unwrap_or("N/A"));
         let (shown,why)=match metrics(c,&b,now){
+            // D-SELL-ONLY-ROW: a bot that only sells states no P/L of its orders, as its page's table.
+            Ok((s,m)) if figures::basis::sells_only(&s.orders)=>{
+                lines.push(format!("{name}P/L: {SELLS_ONLY} | Invested: {} {}",num(&m.total_quote_amount_invested)?,b.quote));
+                (json!({"pnl":null,"invested":number(&m.total_quote_amount_invested)}),Value::Null)
+            }
             Ok((_,m))=>if let Some(p)=&m.pnl{
                 lines.push(format!("{name}P/L: {} | Invested: {} {}",pct(p)?,num(&m.total_quote_amount_invested)?,b.quote));
                 (json!({"pnl":number(p),"invested":number(&m.total_quote_amount_invested)}),Value::Null)

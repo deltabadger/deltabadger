@@ -29,8 +29,14 @@ pub fn sell_only(s: &Subject, pair: bool, sales: &Sales) -> Result<Option<SellOn
     of(&s.orders, s.quote.as_deref(), pair, sales)
 }
 
+/// A bot that only sells: submitted orders, every one a sell. Its order metrics book each sale as bought at its own price,
+/// so they state no P/L of their own: every per-bot surface shows none for it but its tile's cost-based one
+/// (D-SELL-ONLY-ROW). The account's summed total keeps it as booked: it adds no profit there, and a gain on coins another
+/// bot bought is already that bot's.
+pub fn sells_only(orders: &[Order]) -> bool { !orders.is_empty() && orders.iter().all(|order| order.sell) }
+
 fn of(orders: &[Order], quote: Option<&str>, pair: bool, sales: &Sales) -> Result<Option<SellOnly>, FiguresError> {
-    if orders.is_empty() || orders.iter().any(|order| !order.sell) { return Ok(None); }
+    if !sells_only(orders) { return Ok(None); }
     let by_order = match sales { Sales::Warm { by_order, .. } => Some(by_order), Sales::Cold => None };
     let (mut amount, mut received, mut bases, mut out) = (Dec::zero(), Dec::zero(), HashSet::new(), vec![]);
     let (mut cost, mut known) = (Dec::zero(), by_order.is_some());
@@ -182,6 +188,7 @@ mod tests {
     fn a_bot_that_bought_or_never_ordered_is_not_sell_only() {
         let mut buy = order(1, "1", "1", "REGULAR");
         buy.sell = false; buy.buy = true;
+        assert!(!sells_only(&[buy.clone(), order(2, "1", "1", "REGULAR")]) && !sells_only(&[]) && sells_only(&[order(2, "1", "1", "REGULAR")]));
         assert_eq!(of(&[buy, order(2, "1", "1", "REGULAR")], Some("USDC"), false, &Sales::Cold).unwrap(), None);
         assert_eq!(of(&[], Some("USDC"), false, &Sales::Cold).unwrap(), None);
     }
