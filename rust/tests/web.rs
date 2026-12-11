@@ -729,6 +729,32 @@ mod rate_limits {
             assert_eq!(rate_limit::client_key(&config("true"), &headers, peer), case["ip"].as_str().unwrap(), "{case}");
         }
     }
+
+    #[test]
+    fn behind_cloudflare_the_client_is_cf_connecting_ip_only_with_the_zone_secret() {
+        // D-CLOUDFLARE-CLIENT-IP. kamal-proxy terminates TLS and writes its peer, a Cloudflare edge, as X-Forwarded-For.
+        let config = |secret: Option<&'static str>| Config::from_env(&move |name| match name {
+            "SECRET_KEY_BASE" => Some("s".into()), "BEHIND_PROXY" => Some("true".into()), "CLOUDFLARE_EDGE_SECRET" => secret.map(Into::into), _ => None,
+        }).unwrap();
+        let proxy = Some("10.0.0.5".parse().unwrap());
+        let key = |secret, headers: &[(&'static str, &str)]| rate_limit::client_key(&config(secret), &header_map(headers), proxy);
+        let edge = ("x-forwarded-for", "172.70.1.2");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "zone"), ("cf-connecting-ip", "198.51.100.7")]), "198.51.100.7");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "zone"), ("cf-connecting-ip", "2001:db8::1")]), "2001:db8::1");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "zone"), ("cf-connecting-ip", "::ffff:198.51.100.7")]), "198.51.100.7");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "other"), ("cf-connecting-ip", "198.51.100.7")]), "172.70.1.2", "another zone's request");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "zon"), ("cf-connecting-ip", "198.51.100.7")]), "172.70.1.2", "a prefix of the secret");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "zonX"), ("cf-connecting-ip", "198.51.100.7")]), "172.70.1.2", "same length, one byte off");
+        assert_eq!(key(Some("zone"), &[edge, ("cf-connecting-ip", "198.51.100.7")]), "172.70.1.2", "no secret sent");
+        assert_eq!(key(None, &[edge, ("x-edge-secret", "zone"), ("cf-connecting-ip", "198.51.100.7")]), "172.70.1.2", "not configured: as before");
+        assert_eq!(key(Some(" "), &[edge, ("x-edge-secret", " "), ("cf-connecting-ip", "198.51.100.7")]), "172.70.1.2", "a blank secret is no secret");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "zone")]), "172.70.1.2", "no client header: the edge");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "zone"), ("cf-connecting-ip", "garbage")]), "172.70.1.2");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "zone"), ("cf-connecting-ip", "198.51.100.7"), ("cf-connecting-ip", "198.51.100.8")]),
+            "172.70.1.2", "two lines: not Cloudflare's single answer");
+        assert_eq!(key(Some("zone"), &[edge, ("x-edge-secret", "zone"), ("x-edge-secret", "zone"), ("cf-connecting-ip", "198.51.100.7")]),
+            "172.70.1.2", "two secret lines: not the zone rule's single value");
+    }
 }
 
 mod navbar_numbers {

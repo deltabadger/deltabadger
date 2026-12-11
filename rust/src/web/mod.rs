@@ -188,6 +188,9 @@ pub struct Config {
     pub force_ssl: bool,
     /// `behind_proxy_from_env`: BEHIND_PROXY, else the same signal as `force_ssl`.
     pub behind_proxy: bool,
+    /// CLOUDFLARE_EDGE_SECRET: the value of X-Edge-Secret that marks a request as having come through the
+    /// deployment's own Cloudflare zone, so its CF-Connecting-IP names the client (rate_limit::client_key).
+    pub edge_secret: Option<String>,
     /// The origin (`scheme://host[:port]`) of APP_ROOT_URL, when that is set.
     pub own_origin: Option<String>,
     /// MarketDataSettings.deltabadger_available?: a hosted install, where stock trading is always on.
@@ -262,6 +265,7 @@ impl Config {
             secret_key_base,
             force_ssl,
             behind_proxy: env_boolean(env("BEHIND_PROXY")).unwrap_or(force_ssl),
+            edge_secret: present("CLOUDFLARE_EDGE_SECRET"),
             own_origin,
             market_data_url: present("MARKET_DATA_URL").is_some(),
             market_data_env: crate::market_data::Env::read(env),
