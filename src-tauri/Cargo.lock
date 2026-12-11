@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "deltabadger-desktop"
-version = "3.0.0-beta.27"
+version = "3.0.0-beta.28"
 dependencies = [
  "base64 0.22.1",
  "block2",
