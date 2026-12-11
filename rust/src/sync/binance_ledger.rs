@@ -581,10 +581,20 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
         }
     }
 
-    for (start, end) in windows(since.unwrap_or(HISTORY_FROM_MS), now, DIVIDEND_DAYS) {
+    // A full answer may be cut short: its window is read again as two disjoint halves, down to a single millisecond.
+    let mut pending: Vec<(i64, i64)> = windows(since.unwrap_or(HISTORY_FROM_MS), now, DIVIDEND_DAYS).into_iter().rev().collect();
+    let mut split = false;
+    while let Some((start, end)) = pending.pop() {
+        if split { tokio::time::sleep(pacing.trades).await; }
         let page = object_at(venue, clock, DIVIDEND_PATH, vec![("startTime", start.to_string()), ("endTime", end.to_string()), ("limit", DIVIDEND_LIMIT.to_string()), recv()]).await?;
         let rows = listed(&page, "rows", "dividend")?;
-        if rows.len() >= DIVIDEND_LIMIT { return Err(("more dividends in one window than Binance answers at once: nothing was stored".into(), true)); }
+        if rows.len() >= DIVIDEND_LIMIT {
+            if start >= end { return Err(("more dividends in one millisecond than Binance answers at once: nothing was stored".into(), true)); }
+            let mid = start + (end - start) / 2;
+            pending.extend([(mid + 1, end), (start, mid)]);
+            split = true;
+            continue;
+        }
         for div in &rows {
             let id = text(div.value.get("id")).ok_or_else(|| ("unreadable dividend id".to_string(), true))?;
             let mut e = entry(AIRDROP, &coin(div, "asset", "dividend")?, amount(div, "amount", "dividend")?, div, millis_at(div, &["divTime"], "dividend")?);
