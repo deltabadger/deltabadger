@@ -21,8 +21,8 @@ export function renderDonut(svg, data, opts = {}) {
   const valueColor  = opts.valueColor  ?? '#999';
   const labelSize   = opts.labelSize   ?? 10;
   const valueSize   = opts.valueSize   ?? 9;
-  // Match the rest of the UI: theme --font-family (Montserrat by default), with fallbacks.
-  const FONT        = opts.fontFamily  ?? "var(--font-family, 'Montserrat', sans-serif)";
+  // Match the rest of the UI: theme --font-family (Deltabadger Sans by default), with fallbacks.
+  const FONT        = opts.fontFamily  ?? "var(--font-family, 'Deltabadger Sans', sans-serif)";
   // Horizontal breathing room beyond the labels (keeps the left/right margins tight).
   const padX        = opts.padX        ?? (showLabels ? 24 : 4);
   const LABEL_HEIGHT = opts.labelHeight ?? Math.ceil(labelSize + valueSize + 7); // ≥2px gap between labels

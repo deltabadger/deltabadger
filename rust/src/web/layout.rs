@@ -315,7 +315,7 @@ pub fn devise(ctx: &Ctx, csrf: &str, page: Page) -> Result<Response, WebError> {
 }
 
 /// The devise layout for an onboarding page (D-DEVISE-STABLE-TOP): `devise--onboarding devise--<name>` on its root, which
-/// anchors the block's top where its untouched height would be centred, and Montserrat preloaded (the step is a first visit).
+/// anchors the block's top where its untouched height would be centred, and Deltabadger Sans preloaded (the step is a first visit).
 pub fn onboarding(ctx: &Ctx, csrf: &str, page: Page, name: &str) -> Result<Response, WebError> {
     if ctx.turbo_frame.is_some() {
         return frame(csrf, &page);

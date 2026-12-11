@@ -991,7 +991,7 @@ export default class extends Controller {
     const datasets = this.plot.datasets;
     const maxPointsToDraw = this.plot.points;
 
-    Chart.defaults.font.family = getComputedStyle(document.documentElement).getPropertyValue('--font-family').trim() || 'Montserrat';
+    Chart.defaults.font.family = getComputedStyle(document.documentElement).getPropertyValue('--font-family').trim() || 'Deltabadger Sans';
     const options = this.#options(maxPointsToDraw);
     if (this.chart) {
       // The same chart on the same canvas: a rebuild would reset the canvas to its authored 10x2
