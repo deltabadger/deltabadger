@@ -852,7 +852,7 @@ async fn the_admin_form_has_no_language_choice_and_its_logo_leads_back() {
         let create = web::i18n::text(code, "setup.create", &[]);
         assert!(body.contains(&format!("name=\"commit\" value=\"{create}\"")), "{path}");
         assert!(body.contains("class=\"devise devise--onboarding devise--setup\""), "{path}");
-        assert!(body.contains("<link rel=\"preload\" href=\"/fonts/Montserrat-VariableFont_wght.woff2\""), "{path}");
+        assert!(body.contains("<link rel=\"preload\" href=\"/fonts/DeltabadgerSans-VariableFont_wght.woff2\""), "{path}");
         assert_eq!(body.contains("GoogleSans-greek.woff2\" as=\"font\""), code == "el", "{path}");
     }
     // The error list sits below the logo and the title, above the first field.

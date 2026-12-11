@@ -12,12 +12,12 @@ fn main() {
   .expect("failed to run tauri-build")
 }
 
-/// D-LANGUAGE-STEP: the status page's language picker draws in the app's own faces: Montserrat, and the Greek faces the
-/// app serves for what Montserrat lacks. Copied next to ui/index.html (git-ignored) from the engine's sources, before
+/// D-LANGUAGE-STEP: the status page's language picker draws in the app's own faces: Deltabadger Sans, and the Greek faces the
+/// app serves for what Deltabadger Sans lacks. Copied next to ui/index.html (git-ignored) from the engine's sources, before
 /// tauri-build bundles ui/; a file whose bytes are already there is left alone.
 fn copy_fonts() {
   let ui = std::path::Path::new("ui");
-  for source in ["../rust/web/fonts/Montserrat-VariableFont_wght.woff2", "../rust/web/public/fonts/GoogleSans-greek.woff2", "../rust/web/public/fonts/GoogleSans-greek-ext.woff2"] {
+  for source in ["../rust/web/fonts/DeltabadgerSans-VariableFont_wght.woff2", "../rust/web/public/fonts/GoogleSans-greek.woff2", "../rust/web/public/fonts/GoogleSans-greek-ext.woff2"] {
     println!("cargo:rerun-if-changed={source}");
     let bytes = std::fs::read(source).unwrap_or_else(|e| panic!("{source}: {e}"));
     let target = ui.join(std::path::Path::new(source).file_name().unwrap());

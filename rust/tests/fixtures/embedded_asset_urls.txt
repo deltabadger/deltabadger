@@ -4,7 +4,7 @@
 /422.html
 /500.html
 /assets/application-*.js
-/assets/application-061674264871dd12.css
+/assets/application-76b0ba546005a983.css
 /assets/application.js-*.map
 /assets/desktop-intro-87e9942556c4ecdc.png
 /assets/favicon-86f2871a97f495f3.ico
@@ -33,11 +33,11 @@
 /assets/flags/us-266d92362ab80723.svg
 /assets/flags/za-08c5304181b51456.svg
 /assets/icon-6cbdea9d9be02d05.svg
+/fonts/DeltabadgerSans-VariableFont_wght.woff2
 /fonts/Dosis-digits.woff2
 /fonts/GoogleSans-greek-ext.woff2
 /fonts/GoogleSans-greek.woff2
 /fonts/GoogleSans-latin.woff2
-/fonts/Montserrat-VariableFont_wght.woff2
 /icon.png
 /logo_email_app.png
 /robots.txt

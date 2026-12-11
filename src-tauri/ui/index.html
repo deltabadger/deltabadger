@@ -30,9 +30,9 @@
   @media (prefers-reduced-motion: reduce) { #logo { animation: none; } }
   pre { background: var(--box); padding: 0.75rem; border-radius: 6px; overflow: auto; max-height: 40vh; font-size: 12px; white-space: pre-wrap; word-break: break-word; user-select: text; }
   /* D-LANGUAGE-STEP: the engine's language step (rust/web/stylesheets/new/_language_picker.sass) in the app's tokens and
-     faces, at the app's 8px rem. Montserrat has no Greek: the app's Greek faces draw it. Every height is fixed, so a
+     faces, at the app's 8px rem. Deltabadger Sans has no Greek: the app's Greek faces draw it. Every height is fixed, so a
      late font swaps glyphs without moving anything. The font files are copied here by build.rs. */
-  @font-face { font-family: "Montserrat"; src: url("Montserrat-VariableFont_wght.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+  @font-face { font-family: "Deltabadger Sans"; src: url("DeltabadgerSans-VariableFont_wght.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
   @font-face { font-family: "Google Sans"; src: url("GoogleSans-greek.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap;
     unicode-range: U+0370-0377, U+037A-037F, U+0384-038A, U+038C, U+038E-03A1, U+03A3-03FF; }
   @font-face { font-family: "Google Sans"; src: url("GoogleSans-greek-ext.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap;
@@ -43,7 +43,7 @@
   :root.dark { --paper: #00152a; --washed: #0c1e37; --ink: #def; --highlight: #FFFFFF; --dropdown-hover: #3f5569;
     --shadow-widget: inset 0.6px 0.6px #88f2, inset -0.6px -0.6px #0006; }
   #language { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; width: 100%; max-width: 320px;
-    margin: 0 auto; padding: 0 16px 64px; box-sizing: border-box; font-family: "Montserrat", "Google Sans", sans-serif; }
+    margin: 0 auto; padding: 0 16px 64px; box-sizing: border-box; font-family: "Deltabadger Sans", "Google Sans", sans-serif; }
   #language[hidden], main[hidden] { display: none; }
   #language form { display: contents; }
   @keyframes fade-in { from { opacity: 0; } }
@@ -67,7 +67,7 @@
   .langs__row:has(input:checked) svg { opacity: 1; transform: none; }
   .langs__row:has(input:focus-visible) { outline: 2px solid var(--highlight); outline-offset: -2px; }
   #go { display: grid; place-items: center; width: 100%; height: 56px; padding: 0 32px; border: 0; border-radius: 16px; corner-shape: squircle; background: var(--accent); color: #FFFFFF;
-    font: 600 16px/16px "Montserrat", "Google Sans", sans-serif; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
+    font: 600 16px/16px "Deltabadger Sans", "Google Sans", sans-serif; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
 </style>
 <script>
   // D-SCHEME-SWITCH, D-MODE-SWITCH: the engine's look, so the window starts in the colours its pages paint. The app names

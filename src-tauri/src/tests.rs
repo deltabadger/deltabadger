@@ -1317,7 +1317,7 @@ fn the_status_page_draws_nothing_bare_the_icon_only_for_starting_and_the_picker_
         "document.getElementById(\"logo\").hidden = !(name && text[0] === \"\");",
         "var asking = parts[0] === \"language\";",
         "<form id=\"language-form\" method=\"get\" action=\"/\">",
-        "url(\"Montserrat-VariableFont_wght.woff2\")",
+        "url(\"DeltabadgerSans-VariableFont_wght.woff2\")",
         "url(\"GoogleSans-greek.woff2\")",
         "url(\"GoogleSans-greek-ext.woff2\")",
     ] {
@@ -1325,7 +1325,7 @@ fn the_status_page_draws_nothing_bare_the_icon_only_for_starting_and_the_picker_
     }
     assert_eq!(supervisor::Page::Language("pl").fragment(Path::new("")), "language&preselect=pl");
     // build.rs copies the app's faces next to the page.
-    for font in ["Montserrat-VariableFont_wght.woff2", "GoogleSans-greek.woff2", "GoogleSans-greek-ext.woff2"] {
+    for font in ["DeltabadgerSans-VariableFont_wght.woff2", "GoogleSans-greek.woff2", "GoogleSans-greek-ext.woff2"] {
         assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join(font).is_file(), "{font}");
     }
 }
