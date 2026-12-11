@@ -273,6 +273,9 @@ pub(crate) fn request(wire: Wire, client: &reqwest::Client, r: &HttpRequest, key
         Wire::Ibkr => {
             if let Some(header) = keys.ibkr.and_then(|login| login.authorization(r)) { b = b.header("Authorization", header); }
             if let Some(body) = &r.body { b = b.header("Content-Type", "application/json").body(body.to_string()); }
+            // IBKR's front end answers a POST without a length with 411 (the LST mint is one). hyper writes no length for
+            // an empty body, even `body("")`, so the header is set; it is not part of the OAuth signature base.
+            else if r.method == "POST" { b = b.header("Content-Length", "0"); }
         }
     }
     b

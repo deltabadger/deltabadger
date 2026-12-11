@@ -1197,3 +1197,19 @@ fn s7b_ibkr_figures_pick_a_key_that_passes_the_gate() {
     let picked: i64 = fx.c.query_row(&sql, [fx.s.user_id], |r| r.get(0)).unwrap();
     assert_eq!(picked, two, "the key that passes the gate");
 }
+
+/// IBKR's front end answers a POST without a length with HTTP 411, and the LST mint is a body-less POST: through the real
+/// transport it carries `Content-Length: 0` (hyper writes no length for an empty body on its own).
+#[tokio::test(flavor = "current_thread")]
+async fn a_body_less_ibkr_post_carries_a_zero_content_length() {
+    freeze_dh();
+    let server = ibkr_server(json!({ "accounts": ["U1234567"] })).await;
+    let login = login();
+    let t = s7b_wire(&login);
+    let clock = FixedClock(at(NOW));
+    ibkr::Session::new(&t, login, &clock).with_base(&server.uri()).live_session_token().await.unwrap();
+    let sent = server.received_requests().await.unwrap();
+    let mint = sent.iter().find(|r| r.url.path() == LST).unwrap();
+    assert!(mint.body.is_empty());
+    assert_eq!(mint.headers.get("content-length").map(|v| v.to_str().unwrap()), Some("0"));
+}
