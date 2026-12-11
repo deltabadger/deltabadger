@@ -6,8 +6,8 @@ en:
             trading_html: "%{exchange}: your trading key is missing a permission it needs, so its history can't be imported. Totals and positions are paused until it can."
             read_only_html: "%{exchange}: your tracker key is missing a permission it needs, so its history can't be imported. Totals and positions are paused until it can."
             kraken:
-                trading_html: "%{exchange}: your trading key is missing the <b>%{permission}</b> permission, so its history can't be imported. Totals and positions are paused until it can. Kraken can't add a permission to an existing key: create a new one with it."
-                read_only_html: "%{exchange}: your tracker key is missing the <b>%{permission}</b> permission, so its history can't be imported. Totals and positions are paused until it can. Kraken can't add a permission to an existing key: create a new one with it."
+                trading_html: "%{exchange}: your trading key is missing the <b>%{permission}</b> permission, so its history can't be imported. Totals and positions are paused until it can. Add it to the key on Kraken, or create a new key with it."
+                read_only_html: "%{exchange}: your tracker key is missing the <b>%{permission}</b> permission, so its history can't be imported. Totals and positions are paused until it can. Add it to the key on Kraken, or create a new key with it."
         import_stopped_tile: "Paused: an exchange's history hasn't imported."
         positions_paused: "Paused until every exchange's history imports."
         updating: "Updating…"

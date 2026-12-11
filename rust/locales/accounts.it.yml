@@ -6,8 +6,8 @@ it:
             trading_html: "%{exchange}: alla tua chiave di trading manca un permesso necessario, quindi lo storico non si può importare. Totali e posizioni sono in pausa fino ad allora."
             read_only_html: "%{exchange}: alla chiave del tracker manca un permesso necessario, quindi lo storico non si può importare. Totali e posizioni sono in pausa fino ad allora."
             kraken:
-                trading_html: "%{exchange}: alla tua chiave di trading manca il permesso <b>%{permission}</b>, quindi lo storico non si può importare. Totali e posizioni sono in pausa fino ad allora. Kraken non permette di aggiungere un permesso a una chiave esistente: creane una nuova con quel permesso."
-                read_only_html: "%{exchange}: alla chiave del tracker manca il permesso <b>%{permission}</b>, quindi lo storico non si può importare. Totali e posizioni sono in pausa fino ad allora. Kraken non permette di aggiungere un permesso a una chiave esistente: creane una nuova con quel permesso."
+                trading_html: "%{exchange}: alla tua chiave di trading manca il permesso <b>%{permission}</b>, quindi lo storico non si può importare. Totali e posizioni sono in pausa fino ad allora. Aggiungilo alla chiave su Kraken, oppure crea una nuova chiave con quel permesso."
+                read_only_html: "%{exchange}: alla chiave del tracker manca il permesso <b>%{permission}</b>, quindi lo storico non si può importare. Totali e posizioni sono in pausa fino ad allora. Aggiungilo alla chiave su Kraken, oppure crea una nuova chiave con quel permesso."
         import_stopped_tile: "In pausa: lo storico di un exchange non è importato."
         positions_paused: "In pausa finché lo storico di ogni exchange non è importato."
         updating: "Aggiornamento…"

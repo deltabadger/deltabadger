@@ -480,6 +480,15 @@ fn incomplete_notice(c: &Connection, ctx: &Ctx, incomplete: &[crate::sync::cache
     Ok(format!("<div class=\"widget notice\" role=\"status\">\n{lines}</div>\n"))
 }
 
+/// The keys whose missing permission the banner over `incomplete` names, with their fix (the sync warning leaves them out).
+pub(crate) fn permission_keys(incomplete: &[crate::sync::cache::Incomplete]) -> Vec<i64> {
+    incomplete.iter().filter_map(|i| match i.why { crate::sync::cache::Why::Permission(k) => Some(k), _ => None }).collect()
+}
+/// `permission_keys` on the All scope's page.
+pub(crate) fn bannered(c: &Connection, owner: i64) -> Result<Vec<i64>, WebError> {
+    Ok(permission_keys(&crate::sync::cache::incomplete(c, owner).map_err(|_| invalid())?))
+}
+
 /// A key the venue refused a permission: the line names it (Kraken's, the one permission there is a name for) and offers
 /// the new key, as the sync warning's buttons do.
 fn permission_line(c: &Connection, ctx: &Ctx, key: i64, account: i64, exchange: &str) -> Result<String, WebError> {
@@ -546,7 +555,7 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
     if replaced {
         // A duplicate's own scope: its figures would only repeat its survivor's.
         return Ok(Built::Regions(Regions { pending: pending_report(c, ctx, owner, &settings)?, notice: duplicate, filters, bar_end, tiles: String::new(),
-                                           holdings: String::new(), chart: String::new(), record: String::new(), warnings: crate::web::settings::keys::warnings(c, ctx, owner)? }));
+                                           holdings: String::new(), chart: String::new(), record: String::new(), warnings: crate::web::settings::keys::warnings_beside(c, ctx, owner, &[])? }));
     }
     let (tiles, positions) = match reshown { Some(s) => (s.tiles, Some(s.positions)), None => (tiles(ctx, &p, &den, withheld, paused)?, None) };
     let (record, positions) = super::record::record(c, ctx, owner, scope, p.warm.as_ref().zip(p.ledger.as_deref()), shown, &gaps, &holdings_pane, paused, positions)?;
@@ -560,7 +569,7 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
         holdings: holdings_pane.clone(),
         chart: if !history { String::new() } else { super::record::chart(c, ctx, owner, scope, show_cash, shown)? },
         record,
-        warnings: crate::web::settings::keys::warnings(c, ctx, owner)?,
+        warnings: crate::web::settings::keys::warnings_beside(c, ctx, owner, &permission_keys(&incomplete))?,
     }))
 }
 

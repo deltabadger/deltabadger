@@ -6,8 +6,8 @@ pl:
             trading_html: "%{exchange}: Twojemu kluczowi handlowemu brakuje potrzebnego uprawnienia, więc nie można zaimportować historii. Sumy i pozycje czekają, aż będzie to możliwe."
             read_only_html: "%{exchange}: kluczowi trackera brakuje potrzebnego uprawnienia, więc nie można zaimportować historii. Sumy i pozycje czekają, aż będzie to możliwe."
             kraken:
-                trading_html: "%{exchange}: Twojemu kluczowi handlowemu brakuje uprawnienia <b>%{permission}</b>, więc nie można zaimportować historii. Sumy i pozycje czekają, aż będzie to możliwe. Kraken nie pozwala dodać uprawnienia do istniejącego klucza: utwórz nowy z tym uprawnieniem."
-                read_only_html: "%{exchange}: kluczowi trackera brakuje uprawnienia <b>%{permission}</b>, więc nie można zaimportować historii. Sumy i pozycje czekają, aż będzie to możliwe. Kraken nie pozwala dodać uprawnienia do istniejącego klucza: utwórz nowy z tym uprawnieniem."
+                trading_html: "%{exchange}: Twojemu kluczowi handlowemu brakuje uprawnienia <b>%{permission}</b>, więc nie można zaimportować historii. Sumy i pozycje czekają, aż będzie to możliwe. Dodaj je do klucza na Krakenie albo utwórz nowy klucz z tym uprawnieniem."
+                read_only_html: "%{exchange}: kluczowi trackera brakuje uprawnienia <b>%{permission}</b>, więc nie można zaimportować historii. Sumy i pozycje czekają, aż będzie to możliwe. Dodaj je do klucza na Krakenie albo utwórz nowy klucz z tym uprawnieniem."
         import_stopped_tile: "Wstrzymane: historia giełdy się nie zaimportowała."
         positions_paused: "Wstrzymane, dopóki historia każdej giełdy się nie zaimportuje."
         updating: "Aktualizowanie…"

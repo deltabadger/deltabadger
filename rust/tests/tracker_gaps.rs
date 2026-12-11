@@ -1134,7 +1134,7 @@ async fn a_missing_permission_is_named_in_the_banner_with_the_key_buttons() {
     let body = get(&fx, &app, "/tracker").await.body;
     let notice = &body[body.find("widget notice").unwrap()..];
     let notice = &notice[..notice.find("</div>").unwrap()];
-    assert!(notice.contains("Kraken: your trading key is missing the <b>Data → Query ledger entries</b> permission, so its history can't be imported. Totals and positions are paused until it can. Kraken can't add a permission to an existing key: create a new one with it."), "{notice}");
+    assert!(notice.contains("Kraken: your trading key is missing the <b>Data → Query ledger entries</b> permission, so its history can't be imported. Totals and positions are paused until it can. Add it to the key on Kraken, or create a new key with it."), "{notice}");
     assert!(notice.contains(&format!("href=\"/tracker/add_api_key/new?exchange_id={kraken}&amp;key_type=trading\">Replace Kraken trading key</a>")), "{notice}");
     assert!(notice.contains(&format!("href=\"/tracker/add_api_key/new?exchange_id={kraken}&amp;key_type=read_only\">Add Kraken tracker key</a>")), "{notice}");
     assert!(!body.contains("hasn't imported since"), "{body}");

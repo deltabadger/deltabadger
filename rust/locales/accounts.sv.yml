@@ -6,8 +6,8 @@ sv:
             trading_html: "%{exchange}: din handelsnyckel saknar en behörighet den behöver, så historiken kan inte importeras. Summor och positioner är pausade tills dess."
             read_only_html: "%{exchange}: din trackernyckel saknar en behörighet den behöver, så historiken kan inte importeras. Summor och positioner är pausade tills dess."
             kraken:
-                trading_html: "%{exchange}: din handelsnyckel saknar behörigheten <b>%{permission}</b>, så historiken kan inte importeras. Summor och positioner är pausade tills dess. Kraken kan inte lägga till en behörighet i en befintlig nyckel: skapa en ny med behörigheten."
-                read_only_html: "%{exchange}: din trackernyckel saknar behörigheten <b>%{permission}</b>, så historiken kan inte importeras. Summor och positioner är pausade tills dess. Kraken kan inte lägga till en behörighet i en befintlig nyckel: skapa en ny med behörigheten."
+                trading_html: "%{exchange}: din handelsnyckel saknar behörigheten <b>%{permission}</b>, så historiken kan inte importeras. Summor och positioner är pausade tills dess. Lägg till den i nyckeln hos Kraken, eller skapa en ny nyckel med behörigheten."
+                read_only_html: "%{exchange}: din trackernyckel saknar behörigheten <b>%{permission}</b>, så historiken kan inte importeras. Summor och positioner är pausade tills dess. Lägg till den i nyckeln hos Kraken, eller skapa en ny nyckel med behörigheten."
         import_stopped_tile: "Pausat: en börs historik har inte importerats."
         positions_paused: "Pausat tills varje börs historik har importerats."
         updating: "Uppdaterar…"

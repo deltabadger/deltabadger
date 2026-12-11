@@ -892,8 +892,13 @@ impl WarningKey{
     /// ApiKey#missing_permission?: the venue's own permission_denied texts (Exchange#permission_error?), one table for every venue.
     fn permission(&self)->bool{crate::tracker::import::run::missing_permission(&self.venue,self.error.as_deref())}
 }
-/// `ApiKey.sync_warnings` rendered as tracker/_sync_warnings: the contents of #sync-warnings.
+/// `ApiKey.sync_warnings` rendered as tracker/_sync_warnings: the contents of #sync-warnings, for the tracker's All scope
+/// (where a key save lands).
 pub(crate) fn warnings(c:&Connection,v:&Ctx,user:i64)->Result<String,WebError>{
+    warnings_beside(c,v,user,&crate::web::tracker::populated::bannered(c,user)?)
+}
+/// `warnings` beside a banner that names `bannered` keys' missing permission, with their buttons: not said twice.
+pub(crate) fn warnings_beside(c:&Connection,v:&Ctx,user:i64,bannered:&[i64])->Result<String,WebError>{
     let keys=crate::identity::with_key_account("k",|account|c.prepare(&format!("SELECT k.exchange_id,{},e.type,k.status,k.key_type,k.last_sync_error,EXISTS(SELECT 1 FROM app_configs a WHERE a.key='rust_sync.kraken_unresolved:'||k.id),{account},k.id FROM api_keys k JOIN exchanges e ON e.id=k.exchange_id WHERE k.user_id=?1 AND k.key_type!=1 ORDER BY k.id",crate::identity::plain_label_sql("e.name",account)))?
     .query_map([user],|r|Ok(WarningKey{id:r.get(8)?,exchange:r.get(0)?,account:r.get(7)?,name:r.get(1)?,venue:r.get(2)?,status:r.get(3)?,kind:r.get(4)?,error:r.get(5)?,unresolved:r.get(6)?}))?.collect::<Result<Vec<_>,_>>())?;
     // Per account (#710).
@@ -905,8 +910,6 @@ pub(crate) fn warnings(c:&Connection,v:&Ctx,user:i64)->Result<String,WebError>{
         let chosen=if let Some(reading)=reading{reading.failed().then_some(reading)}else{group.iter().copied().find(|k|k.kind==2&&k.failed()).or_else(||group.iter().copied().find(|k|k.failed()))};
         if let Some(key)=chosen{failed.push(key)}
     }
-    // A key the tracker's banner already names for its missing permission, with the same buttons: not said twice.
-    let bannered:Vec<i64>=crate::sync::cache::incomplete(c,user).map_err(|e|WebError::Config(format!("{e:?}")))?.into_iter().filter_map(|i|match i.why{crate::sync::cache::Why::Permission(k)=>Some(k),_=>None}).collect();
     failed.retain(|k|!bannered.contains(&k.id));
     if failed.is_empty(){return Ok(String::new())}
     let names=failed.iter().map(|k|k.name.as_str()).collect::<Vec<_>>().join(", ");

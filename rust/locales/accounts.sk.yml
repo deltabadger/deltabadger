@@ -6,8 +6,8 @@ sk:
             trading_html: "%{exchange}: tvojmu obchodnému kľúču chýba potrebné oprávnenie, takže históriu nemožno importovať. Súčty a pozície sú dovtedy pozastavené."
             read_only_html: "%{exchange}: kľúču pre tracker chýba potrebné oprávnenie, takže históriu nemožno importovať. Súčty a pozície sú dovtedy pozastavené."
             kraken:
-                trading_html: "%{exchange}: tvojmu obchodnému kľúču chýba oprávnenie <b>%{permission}</b>, takže históriu nemožno importovať. Súčty a pozície sú dovtedy pozastavené. Kraken nevie pridať oprávnenie k existujúcemu kľúču: vytvor nový s týmto oprávnením."
-                read_only_html: "%{exchange}: kľúču pre tracker chýba oprávnenie <b>%{permission}</b>, takže históriu nemožno importovať. Súčty a pozície sú dovtedy pozastavené. Kraken nevie pridať oprávnenie k existujúcemu kľúču: vytvor nový s týmto oprávnením."
+                trading_html: "%{exchange}: tvojmu obchodnému kľúču chýba oprávnenie <b>%{permission}</b>, takže históriu nemožno importovať. Súčty a pozície sú dovtedy pozastavené. Pridaj ho ku kľúču na Krakene alebo vytvor nový kľúč s týmto oprávnením."
+                read_only_html: "%{exchange}: kľúču pre tracker chýba oprávnenie <b>%{permission}</b>, takže históriu nemožno importovať. Súčty a pozície sú dovtedy pozastavené. Pridaj ho ku kľúču na Krakene alebo vytvor nový kľúč s týmto oprávnením."
         import_stopped_tile: "Pozastavené: história burzy sa neimportovala."
         positions_paused: "Pozastavené, kým sa neimportuje história každej burzy."
         updating: "Aktualizácia…"

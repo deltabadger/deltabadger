@@ -881,6 +881,17 @@ async fn t14_the_page_says_a_duplicate_is_left_out() {
     assert_eq!(own.status, 200);
     assert!(own.body.contains("left out of your totals") && own.body.contains("/settings/api_keys"), "{}", cut(&own.body, "notice", 600));
     assert!(!own.body.contains("data-grid--six"), "the notice replaces the duplicate's figures");
+    // The survivor's key lacks a permission and its import stopped: where the banner names it (All), the sync warning
+    // does not; on the duplicate's own scope, whose notice replaces the banner, the sync warning keeps the fix.
+    c.execute("UPDATE api_keys SET last_sync_error = 'EGeneral:Permission denied' WHERE id = ?1", [two.keys[0]]).unwrap();
+    let stopped = serde_json::json!({"last_run_at": null, "last_success_at": null, "last_error_at": "2026-09-02T09:00:00Z", "last_error": "venue refused", "incomplete_since": "2026-09-02T08:00:00Z"}).to_string();
+    deltabadger::app_config::set_plain(c, &format!("rust_job.ledger_sync:{}", two.keys[0]), &stopped, chrono::Utc::now()).unwrap();
+    let all = get(&app, c, user, "/tracker").await;
+    assert!(all.body.contains("Kraken<sup>1</sup>: your trading key is missing the <b>Data → Query ledger entries</b> permission"), "{}", cut(&all.body, "notice", 1200));
+    assert!(!all.body.contains("key-fix__line"), "{}", cut(&all.body, "sync-warnings", 1200));
+    let own = get(&app, c, user, &format!("/tracker?account_id={}", two.id(1))).await;
+    assert!(!own.body.contains("Query ledger entries"), "no banner on the duplicate's scope");
+    assert!(cut(&own.body, "sync-warnings", 1500).contains("key-fix__line") && own.body.contains("Replace Kraken 1 trading key"), "{}", cut(&own.body, "sync-warnings", 1500));
 }
 
 struct NoVenue;

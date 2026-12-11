@@ -6,8 +6,8 @@ nl:
             trading_html: "%{exchange}: je handelssleutel mist een recht dat nodig is, dus de geschiedenis kan niet worden geïmporteerd. Totalen en posities zijn tot dan gepauzeerd."
             read_only_html: "%{exchange}: je trackersleutel mist een recht dat nodig is, dus de geschiedenis kan niet worden geïmporteerd. Totalen en posities zijn tot dan gepauzeerd."
             kraken:
-                trading_html: "%{exchange}: je handelssleutel mist het recht <b>%{permission}</b>, dus de geschiedenis kan niet worden geïmporteerd. Totalen en posities zijn tot dan gepauzeerd. Kraken kan geen recht toevoegen aan een bestaande sleutel: maak een nieuwe aan met dat recht."
-                read_only_html: "%{exchange}: je trackersleutel mist het recht <b>%{permission}</b>, dus de geschiedenis kan niet worden geïmporteerd. Totalen en posities zijn tot dan gepauzeerd. Kraken kan geen recht toevoegen aan een bestaande sleutel: maak een nieuwe aan met dat recht."
+                trading_html: "%{exchange}: je handelssleutel mist het recht <b>%{permission}</b>, dus de geschiedenis kan niet worden geïmporteerd. Totalen en posities zijn tot dan gepauzeerd. Voeg het toe aan de sleutel op Kraken, of maak een nieuwe sleutel aan met dat recht."
+                read_only_html: "%{exchange}: je trackersleutel mist het recht <b>%{permission}</b>, dus de geschiedenis kan niet worden geïmporteerd. Totalen en posities zijn tot dan gepauzeerd. Voeg het toe aan de sleutel op Kraken, of maak een nieuwe sleutel aan met dat recht."
         import_stopped_tile: "Gepauzeerd: de geschiedenis van een exchange is niet geïmporteerd."
         positions_paused: "Gepauzeerd tot de geschiedenis van elke exchange is geïmporteerd."
         updating: "Bijwerken…"
