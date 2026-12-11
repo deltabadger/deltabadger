@@ -881,17 +881,29 @@ async fn t14_the_page_says_a_duplicate_is_left_out() {
     assert_eq!(own.status, 200);
     assert!(own.body.contains("left out of your totals") && own.body.contains("/settings/api_keys"), "{}", cut(&own.body, "notice", 600));
     assert!(!own.body.contains("data-grid--six"), "the notice replaces the duplicate's figures");
-    // The survivor's key lacks a permission and its import stopped: where the banner names it (All), the sync warning
-    // does not; on the duplicate's own scope, whose notice replaces the banner, the sync warning keeps the fix.
+    // The survivor's key lacks a permission (its last sync says) and its import stopped: where the banner names it
+    // (All), with plain-labelled buttons, the sync warning does not; on the duplicate's own scope, whose notice replaces
+    // the banner, the sync warning keeps the fix. Its last sync's refusal alone may be the balance read's: no permission named.
     c.execute("UPDATE api_keys SET last_sync_error = 'EGeneral:Permission denied' WHERE id = ?1", [two.keys[0]]).unwrap();
-    let stopped = serde_json::json!({"last_run_at": null, "last_success_at": null, "last_error_at": "2026-09-02T09:00:00Z", "last_error": "venue refused", "incomplete_since": "2026-09-02T08:00:00Z"}).to_string();
-    deltabadger::app_config::set_plain(c, &format!("rust_job.ledger_sync:{}", two.keys[0]), &stopped, chrono::Utc::now()).unwrap();
+    let stopped = |error: &str| serde_json::json!({"last_run_at": null, "last_success_at": null, "last_error_at": "2026-09-02T09:00:00Z", "last_error": error, "incomplete_since": "2026-09-02T08:00:00Z"}).to_string();
+    deltabadger::app_config::set_plain(c, &format!("rust_job.ledger_sync:{}", two.keys[0]), &stopped("venue refused"), chrono::Utc::now()).unwrap();
     let all = get(&app, c, user, "/tracker").await;
-    assert!(all.body.contains("Kraken<sup>1</sup>: your trading key is missing the <b>Data → Query ledger entries</b> permission"), "{}", cut(&all.body, "notice", 1200));
+    assert!(all.body.contains("Kraken<sup>1</sup>: your trading key is missing a permission it needs"), "{}", cut(&all.body, "notice", 1200));
+    assert!(all.body.contains(">Replace Kraken 1 trading key</a>") && all.body.contains(">Add Kraken 1 tracker key</a>") && !all.body.contains("<sup>1</sup> trading key"), "{}", cut(&all.body, "key-fix", 1200));
     assert!(!all.body.contains("key-fix__line"), "{}", cut(&all.body, "sync-warnings", 1200));
     let own = get(&app, c, user, &format!("/tracker?account_id={}", two.id(1))).await;
-    assert!(!own.body.contains("Query ledger entries"), "no banner on the duplicate's scope");
+    assert!(!own.body.contains("missing a permission it needs"), "no banner on the duplicate's scope");
     assert!(cut(&own.body, "sync-warnings", 1500).contains("key-fix__line") && own.body.contains("Replace Kraken 1 trading key"), "{}", cut(&own.body, "sync-warnings", 1500));
+    // The scope switch loads the frame alone: the permanent sync warning outside it is sent for that scope.
+    let warning = |body: &str| cut(body, "<turbo-stream action=\"update\" target=\"sync-warnings\">", 2000);
+    for (path, fix) in [(format!("/tracker?account_id={}", two.id(1)), true), ("/tracker".to_string(), false)] {
+        let frame = browser(&app, c, user).send(&app, "GET", &path, None, common::web::Csrf::None, &[("turbo-frame", "tracker_scope")]).await.body;
+        assert!(!warning(&frame).contains("not found") && warning(&frame).contains("key-fix__line") == fix, "{path}: {frame}");
+    }
+    // The ledger run's own refusal: the permission is named.
+    deltabadger::app_config::set_plain(c, &format!("rust_job.ledger_sync:{}", two.keys[0]), &stopped("EGeneral:Permission denied"), chrono::Utc::now()).unwrap();
+    let all = get(&app, c, user, "/tracker").await;
+    assert!(all.body.contains("Kraken<sup>1</sup>: your trading key is missing the <b>Data → Query ledger entries</b> permission"), "{}", cut(&all.body, "notice", 1200));
 }
 
 struct NoVenue;

@@ -1119,8 +1119,9 @@ async fn an_incomplete_account_pauses_the_history_figures_and_says_why() {
     assert!(!body.contains("Paused") && !body.contains("finished importing"), "{body}");
 }
 
-/// A Kraken trading key without "Query ledger entries" (its last sync refused, its import stopped): the banner names the
-/// permission and carries the two key buttons; the sync warning does not say it again.
+/// A Kraken trading key refused a permission (its last sync refused, its import stopped): the banner says so and carries
+/// the two key buttons; it names "Query ledger entries" only when the ledger run itself was refused; the sync warning
+/// does not say it again.
 #[tokio::test(flavor = "current_thread")]
 async fn a_missing_permission_is_named_in_the_banner_with_the_key_buttons() {
     let fx = alpaca_synced("0.02").await;
@@ -1134,11 +1135,18 @@ async fn a_missing_permission_is_named_in_the_banner_with_the_key_buttons() {
     let body = get(&fx, &app, "/tracker").await.body;
     let notice = &body[body.find("widget notice").unwrap()..];
     let notice = &notice[..notice.find("</div>").unwrap()];
-    assert!(notice.contains("Kraken: your trading key is missing the <b>Data → Query ledger entries</b> permission, so its history can't be imported. Totals and positions are paused until it can. Add it to the key on Kraken, or create a new key with it."), "{notice}");
+    // Only the last sync says it (Kraken's balance read can be refused for another permission): none is named.
+    assert!(notice.contains("Kraken: your trading key is missing a permission it needs, so its history can't be imported.") && !notice.contains("Query ledger entries"), "{notice}");
     assert!(notice.contains(&format!("href=\"/tracker/add_api_key/new?exchange_id={kraken}&amp;key_type=trading\">Replace Kraken trading key</a>")), "{notice}");
     assert!(notice.contains(&format!("href=\"/tracker/add_api_key/new?exchange_id={kraken}&amp;key_type=read_only\">Add Kraken tracker key</a>")), "{notice}");
     assert!(!body.contains("hasn't imported since"), "{body}");
     assert!(!body.contains("key-fix__line") && !body.contains("missing a permission."), "no second fix in the sync warning: {body}");
+    // The ledger run's own refusal: the ledger read's permission is named.
+    let refused = json!({"last_run_at": null, "last_success_at": null, "last_error_at": "2026-09-02T09:00:00Z", "last_error": "EGeneral:Permission denied", "incomplete_since": "2026-09-02T08:00:00Z"}).to_string();
+    deltabadger::app_config::set_plain(&fx.c(), &format!("rust_job.ledger_sync:{key}"), &refused, at()).unwrap();
+    let body = get(&fx, &app, "/tracker").await.body;
+    assert!(body.contains("Kraken: your trading key is missing the <b>Data → Query ledger entries</b> permission, so its history can't be imported. Totals and positions are paused until it can. Add it to the key on Kraken, or create a new key with it."), "{body}");
+    assert!(body.contains("Replace Kraken trading key") && !body.contains("key-fix__line"), "{body}");
     // A tracker key: its one button.
     fx.c().execute("UPDATE api_keys SET key_type=2 WHERE id=?1", [key]).unwrap();
     let body = get(&fx, &app, "/tracker").await.body;
