@@ -96,8 +96,10 @@ pub fn stale(c: &Connection, user: i64, scope: &Scope) -> Result<bool, EngineErr
 /// Why an account's history is not complete yet, as the tracker page says it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Why {
-    /// Kraken refused the key's ledger read: the key lacks "Query Ledger Entries".
-    KrakenPermission,
+    /// The venue refused key `0` a permission (`tracker::import::run::missing_permission`), as its stopped ledger run or
+    /// its last sync says: a new key with the permission is the way out. `1`: the ledger run's own error says it (the
+    /// ledger read's permission can be named); the last sync's alone may be the balance read's.
+    Permission(i64, bool),
     /// The reader's last ledger run failed (`at`: when) and left the import incomplete.
     Stopped(DateTime<Utc>),
     /// The reader's import has not completed under its current credential yet: a first import queued or running, a
@@ -117,12 +119,13 @@ pub fn incomplete(c: &Connection, user: i64) -> Result<Vec<Incomplete>, EngineEr
     let mut out = vec![];
     for account in accounts(c, user, &Scope::All, false, true)? {
         let Some(id) = reading_key(c, &account)? else { continue };
-        let venue: Option<String> = c.query_row("SELECT e.type FROM api_keys k JOIN exchanges e ON e.id = k.exchange_id WHERE k.id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        let (venue, key_error): (Option<String>, Option<String>) = c.query_row("SELECT e.type, k.last_sync_error FROM api_keys k JOIN exchanges e ON e.id = k.exchange_id WHERE k.id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default();
         if venue.as_deref().and_then(crate::venue::registry::row).is_none_or(|r| r.ledger.is_none()) { continue; }
         let s = state::read(c, "ledger_sync", Some(&id.to_string())).map_err(EngineError::Data)?;
         let why = match halted(&s) {
             Some(_) if s.last_error.as_deref().is_some_and(|e| e.starts_with("dropped past its ")) => Why::Running,
-            Some(_) if venue.as_deref() == Some("Exchanges::Kraken") && s.last_error.as_deref().is_some_and(|e| e.contains("EGeneral:Permission denied")) => Why::KrakenPermission,
+            Some(_) if crate::tracker::import::run::missing_permission(venue.as_deref().unwrap_or_default(), s.last_error.as_deref()) => Why::Permission(id, true),
+            Some(_) if crate::tracker::import::run::missing_permission(venue.as_deref().unwrap_or_default(), key_error.as_deref()) => Why::Permission(id, false),
             Some(_) => Why::Stopped(s.last_error_at.unwrap_or_default()),
             None if ledger_current_for(c, id)? && !(s.incomplete_since.is_some() && s.failing()) && !ledger_partial(c, id)? => continue,
             None => Why::Running,

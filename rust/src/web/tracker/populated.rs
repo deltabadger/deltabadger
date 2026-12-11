@@ -470,7 +470,7 @@ fn incomplete_notice(c: &Connection, ctx: &Ctx, incomplete: &[crate::sync::cache
             escape(&c.query_row("SELECT coalesce(name,'') FROM exchanges WHERE id=?1", [s.account.exchange_id], |r| r.get::<_, String>(0))?)
         };
         let line = match &s.why {
-            Why::KrakenPermission => i18n::t(ctx.locale, "tracker.import_permission_kraken_html", &[("exchange", Arg::Html(&exchange))]),
+            Why::Permission(key, ledger) => permission_line(c, ctx, *key, *ledger, s.account.id, &exchange)?,
             Why::Stopped(at) => i18n::t(ctx.locale, "tracker.import_stopped_html", &[("exchange", Arg::Html(&exchange)), ("date", Arg::Text(&crate::web::format::table_date(*at, &zone)))]),
             Why::Running => i18n::t(ctx.locale, "tracker.import_running_html", &[("exchange", Arg::Html(&exchange))]),
         };
@@ -478,6 +478,35 @@ fn incomplete_notice(c: &Connection, ctx: &Ctx, incomplete: &[crate::sync::cache
     }
     if lines.is_empty() { return Ok(String::new()); }
     Ok(format!("<div class=\"widget notice\" role=\"status\">\n{lines}</div>\n"))
+}
+
+/// The keys whose missing permission the banner over `incomplete` names, with their fix (the sync warning leaves them out).
+pub(crate) fn permission_keys(incomplete: &[crate::sync::cache::Incomplete]) -> Vec<i64> {
+    incomplete.iter().filter_map(|i| match i.why { crate::sync::cache::Why::Permission(k, _) => Some(k), _ => None }).collect()
+}
+/// `permission_keys` on the All scope's page.
+pub(crate) fn bannered(c: &Connection, owner: i64) -> Result<Vec<i64>, WebError> {
+    Ok(permission_keys(&crate::sync::cache::incomplete(c, owner).map_err(|_| invalid())?))
+}
+
+/// A key the venue refused a permission: the line names it (Kraken's ledger read, the one permission there is a name for,
+/// when the ledger run itself was refused) and offers the new key, as the sync warning's buttons do.
+fn permission_line(c: &Connection, ctx: &Ctx, key: i64, ledger: bool, account: i64, exchange: &str) -> Result<String, WebError> {
+    let (trading, exchange_id, venue): (bool, i64, String) = c.query_row("SELECT k.key_type = 0, k.exchange_id, e.type FROM api_keys k JOIN exchanges e ON e.id = k.exchange_id WHERE k.id = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let side = if trading { "trading" } else { "read_only" };
+    let named = [("exchange", Arg::Html(exchange))];
+    let line = if ledger && venue == "Exchanges::Kraken" {
+        let permission = ctx.t("api_key_permissions.kraken.query_ledger");
+        i18n::t(ctx.locale, &format!("tracker.import_permission.kraken.{side}_html"), &[("exchange", Arg::Html(exchange)), ("permission", Arg::Html(&permission))])
+    } else { i18n::t(ctx.locale, &format!("tracker.import_permission.{side}_html"), &named) };
+    // #710 7a §2: the fix names the account it is for; a button's text is plain (`Kraken 1`, not its <sup>).
+    let target = crate::web::settings::keys::target_query(c, (account > 0).then_some(account))?;
+    let plain = if account > 0 { crate::identity::label(c, account)?.plain() } else { String::new() };
+    let button = if account > 0 { [("exchange", Arg::Text(&plain))] } else { named };
+    let link = |key_type: &str, label: &str| format!("    <a class=\"rbutton rbutton--small\" data-turbo-frame=\"modal\" href=\"{}\">{}</a>\n",
+        escape(&ctx.path(&format!("/tracker/add_api_key/new?exchange_id={exchange_id}&key_type={key_type}{target}"))), i18n::t(ctx.locale, label, &button));
+    let links = if trading { link("trading", "tracker.replace_trading_key") + &link("read_only", "tracker.add_tracker_key") } else { link("read_only", "tracker.replace_tracker_key") };
+    Ok(format!("{line}\n        <span class=\"key-fix\">\n{links}</span>"))
 }
 
 pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<Built, WebError> {
@@ -528,7 +557,7 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
     if replaced {
         // A duplicate's own scope: its figures would only repeat its survivor's.
         return Ok(Built::Regions(Regions { pending: pending_report(c, ctx, owner, &settings)?, notice: duplicate, filters, bar_end, tiles: String::new(),
-                                           holdings: String::new(), chart: String::new(), record: String::new(), warnings: crate::web::settings::keys::warnings(c, ctx, owner)? }));
+                                           holdings: String::new(), chart: String::new(), record: String::new(), warnings: crate::web::settings::keys::warnings_beside(c, ctx, owner, &[])? }));
     }
     let (tiles, positions) = match reshown { Some(s) => (s.tiles, Some(s.positions)), None => (tiles(ctx, &p, &den, withheld, paused)?, None) };
     let (record, positions) = super::record::record(c, ctx, owner, scope, p.warm.as_ref().zip(p.ledger.as_deref()), shown, &gaps, &holdings_pane, paused, positions)?;
@@ -542,7 +571,7 @@ pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<B
         holdings: holdings_pane.clone(),
         chart: if !history { String::new() } else { super::record::chart(c, ctx, owner, scope, show_cash, shown)? },
         record,
-        warnings: crate::web::settings::keys::warnings(c, ctx, owner)?,
+        warnings: crate::web::settings::keys::warnings_beside(c, ctx, owner, &permission_keys(&incomplete))?,
     }))
 }
 
@@ -620,7 +649,10 @@ pub fn page(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<axum
     let tiles = if r.tiles.is_empty() { "\n    ".to_string() } else { format!("  {}", r.tiles) };
     // The scope frame (3.0, Rust only): what the venue switch scopes, under the bar that holds the switch. A load of
     // the frame alone also sends the bar's far end, which states the scope from outside it.
-    let stream = if ctx.turbo_frame.as_deref() == Some(SCOPE_FRAME) { crate::web::turbo::stream("replace", "tracker_bar_end", &r.bar_end) } else { String::new() };
+    // The sync warning sits outside the frame (and is permanent): it is sent for this scope's banner too.
+    let stream = if ctx.turbo_frame.as_deref() == Some(SCOPE_FRAME) {
+        crate::web::turbo::stream("replace", "tracker_bar_end", &r.bar_end) + &crate::web::turbo::stream("update", "sync-warnings", &r.warnings)
+    } else { String::new() };
     let body = format!("{}  <div class=\"tracker\">\n    {}\n    <turbo-frame id=\"{SCOPE_FRAME}\" class=\"scope-frame\" target=\"_top\" data-turbo-action=\"advance\">\n    {}{}\n    {tiles}    {}{stream}</turbo-frame>\n  </div>\n", r.pending, r.filters, r.notice, r.chart, r.record);
     let body = Page { v: ctx, preferences: format!("user_{owner}:preferences"), tax_report: format!("user_{owner}:tax_report"), sync: format!("user_{owner}:sync"), body }.render()?;
     let page = super::layout::Page { status: axum::http::StatusCode::OK, body, flash_now: vec![] };

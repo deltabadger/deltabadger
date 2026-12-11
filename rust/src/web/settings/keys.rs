@@ -886,16 +886,21 @@ struct Warnings{title:String,fixes:Vec<Fix>}
 struct Fix{message:String,trading:bool,trading_path:String,reading_path:String,trading_label:String,add_label:String,replace_label:String}
 /// `unresolved`: the key's last balance sync held codes no asset is named by (`rust_sync.kraken_unresolved:<key_id>`, D-KR-6),
 /// a failure 2.x never records; it reads as the sync's own failure.
-struct WarningKey{exchange:i64,account:Option<i64>,name:String,venue:String,status:i64,kind:i64,error:Option<String>,unresolved:bool}
+struct WarningKey{id:i64,exchange:i64,account:Option<i64>,name:String,venue:String,status:i64,kind:i64,error:Option<String>,unresolved:bool}
 impl WarningKey{
     fn failed(&self)->bool{self.unresolved||self.error.as_deref().is_some_and(|e|!crate::v2::blank(e))}
     /// ApiKey#missing_permission?: the venue's own permission_denied texts (Exchange#permission_error?), one table for every venue.
     fn permission(&self)->bool{crate::tracker::import::run::missing_permission(&self.venue,self.error.as_deref())}
 }
-/// `ApiKey.sync_warnings` rendered as tracker/_sync_warnings: the contents of #sync-warnings.
+/// `ApiKey.sync_warnings` rendered as tracker/_sync_warnings: the contents of #sync-warnings, for the tracker's All scope
+/// (where a key save lands).
 pub(crate) fn warnings(c:&Connection,v:&Ctx,user:i64)->Result<String,WebError>{
-    let keys=crate::identity::with_key_account("k",|account|c.prepare(&format!("SELECT k.exchange_id,{},e.type,k.status,k.key_type,k.last_sync_error,EXISTS(SELECT 1 FROM app_configs a WHERE a.key='rust_sync.kraken_unresolved:'||k.id),{account} FROM api_keys k JOIN exchanges e ON e.id=k.exchange_id WHERE k.user_id=?1 AND k.key_type!=1 ORDER BY k.id",crate::identity::plain_label_sql("e.name",account)))?
-    .query_map([user],|r|Ok(WarningKey{exchange:r.get(0)?,account:r.get(7)?,name:r.get(1)?,venue:r.get(2)?,status:r.get(3)?,kind:r.get(4)?,error:r.get(5)?,unresolved:r.get(6)?}))?.collect::<Result<Vec<_>,_>>())?;
+    warnings_beside(c,v,user,&crate::web::tracker::populated::bannered(c,user)?)
+}
+/// `warnings` beside a banner that names `bannered` keys' missing permission, with their buttons: not said twice.
+pub(crate) fn warnings_beside(c:&Connection,v:&Ctx,user:i64,bannered:&[i64])->Result<String,WebError>{
+    let keys=crate::identity::with_key_account("k",|account|c.prepare(&format!("SELECT k.exchange_id,{},e.type,k.status,k.key_type,k.last_sync_error,EXISTS(SELECT 1 FROM app_configs a WHERE a.key='rust_sync.kraken_unresolved:'||k.id),{account},k.id FROM api_keys k JOIN exchanges e ON e.id=k.exchange_id WHERE k.user_id=?1 AND k.key_type!=1 ORDER BY k.id",crate::identity::plain_label_sql("e.name",account)))?
+    .query_map([user],|r|Ok(WarningKey{id:r.get(8)?,exchange:r.get(0)?,account:r.get(7)?,name:r.get(1)?,venue:r.get(2)?,status:r.get(3)?,kind:r.get(4)?,error:r.get(5)?,unresolved:r.get(6)?}))?.collect::<Result<Vec<_>,_>>())?;
     // Per account (#710).
     let mut failed=vec![];let mut seen=std::collections::HashSet::new();
     for key in &keys{
@@ -905,6 +910,7 @@ pub(crate) fn warnings(c:&Connection,v:&Ctx,user:i64)->Result<String,WebError>{
         let chosen=if let Some(reading)=reading{reading.failed().then_some(reading)}else{group.iter().copied().find(|k|k.kind==2&&k.failed()).or_else(||group.iter().copied().find(|k|k.failed()))};
         if let Some(key)=chosen{failed.push(key)}
     }
+    failed.retain(|k|!bannered.contains(&k.id));
     if failed.is_empty(){return Ok(String::new())}
     let names=failed.iter().map(|k|k.name.as_str()).collect::<Vec<_>>().join(", ");
     let mut fixes=vec![];

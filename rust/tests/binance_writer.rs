@@ -1707,3 +1707,16 @@ fn a_redemption_2x_stored_under_its_time_is_never_inserted_again() {
     assert!(error.0.starts_with("Binance A12 unresolved:"),"{}",error.0);
     assert_eq!((count(c),state(c)),(rows,before),"nothing written");
 }
+
+// A flexible reward Binance names by productId (no projectId) imports, once: a re-read is a duplicate.
+#[test]
+fn a_flexible_reward_named_by_product_id_is_stored_once() {
+    let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+    let raw=json!({"asset":"USDT","rewards":"0.5","productId":"USDT001","type":"BONUS","time":1786960800000_i64});
+    let reward=writer::Input { event:Event::read(Source::FlexibleReward,&raw,Context{requested_type:Some("BONUS"),..Context::default()}).unwrap(), entry:Entry {
+        entry_type:6,base_currency:Some("USDT".into()),base_amount:deltabadger::v2::BigDec::parse("0.5").unwrap(),
+        quote_currency:None,quote_amount:None,fee_currency:None,fee_amount:None,tx_id:Some("flex-reward-1786960800000-USDT".into()),group_id:None,
+        description:Some("Earn reward".into()),transacted_at:Some("2026-08-17T10:00:00Z".parse().unwrap()),raw:Raw::from_value(raw) } };
+    assert_eq!(write(c,&key,std::slice::from_ref(&reward)).unwrap().imported,1);
+    assert_eq!(write(c,&key,std::slice::from_ref(&reward)).unwrap().imported,0);assert_eq!(count(c),1);
+}

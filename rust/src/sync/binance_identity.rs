@@ -49,6 +49,15 @@ impl std::fmt::Display for Unread {
     }
 }
 type Why = (&'static str, Option<&'static str>);
+/// A row with no stable identity, for the log: its source, the reward type asked for and its field names, never a value.
+pub fn keyless_line(source: Source, raw: &Value, requested_type: Option<&str>) -> String {
+    let mut fields: Vec<&str> = raw.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+    fields.sort();
+    format!("[binance-identity] {}: no stable identity; type query {}; fields {}", source.name(), requested_type.unwrap_or("none"), fields.join(","))
+}
+/// The field a flexible Earn row names its product by: Binance's rows carry `productId`; a row that names `projectId`
+/// (as Binance documents rewards) keeps it, so identities retained before read the same.
+fn flexible_product(raw: &Value) -> &'static str { if raw.get("projectId").is_some() {"projectId"} else {"productId"} }
 /// An EVM address (`0x` and 40 hex digits): its letter case is only a checksum (EIP-55). Every other format compares
 /// exactly (base58 and others are case-sensitive).
 fn evm(address: &str) -> bool {
@@ -100,7 +109,7 @@ impl Event {
             }
             Source::FlexibleReward|Source::LockedReward=> {
                 let asset=required("asset")?; let at=time("time")?;
-                let discriminator=if source==Source::FlexibleReward {"projectId"} else {"positionId"};
+                let discriminator=if source==Source::FlexibleReward {flexible_product(raw)} else {"positionId"};
                 let mut fields=tuple(&[discriminator]);
                 let mut evidence=known(vec![asset.clone(),at.clone(),
                     decimal(if raw.get("rewards").is_some_and(|v|!v.is_null()) {"rewards"} else {"amount"})?]);
@@ -126,7 +135,7 @@ impl Event {
                 let product_field=match source {
                     Source::FlexibleSubscription=>"productId",
                     // Binance's flexible redemption rows carry productId; a row that names projectId keeps it (retained bindings).
-                    Source::FlexibleRedemption=>if raw.get("projectId").is_some() {"projectId"} else {"productId"},
+                    Source::FlexibleRedemption=>flexible_product(raw),
                     Source::LockedSubscription=>"projectId",
                     Source::LockedRedemption=>"positionId",
                     _=>unreachable!(),

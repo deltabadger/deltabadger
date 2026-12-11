@@ -1960,6 +1960,55 @@ async fn a_binance_ledger_job_leaves_the_tracker_ledger_current() {
     }
 }
 
+/// Binance answers at most 500 dividends a call. A full answer may be cut short, so its window is read again as two
+/// disjoint halves ([start, mid], [mid + 1, end]) until each answer is short: 600 dividends are all stored, once each. 500 in one millisecond cannot be split: the run refuses and stores nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_full_dividend_window_is_split_until_whole_and_one_millisecond_full_refuses() {
+    use wiremock::{matchers::{method, path, path_regex}, Mock, MockServer, ResponseTemplate};
+    let at = 1_789_000_000_000_i64; // 2026-09-09
+    for (times, stored) in [((0..600).map(|i| at + i * 60_000).collect::<Vec<i64>>(), true), (vec![at; 500], false)] {
+        let (dir, o, s) = common::install();
+        let c = o.primary;
+        c.execute("UPDATE exchanges SET type = 'Exchanges::Binance', name = 'Binance' WHERE id = ?1", [s.exchange_id]).unwrap();
+        let lock = deltabadger::lease::lock(&deltabadger::store::Paths::from_env(&|_|None,dir.path()),chrono::Utc::now()).unwrap();
+        deltabadger::lease::claim(&lock,&c,&seed::cipher(),"binance-dividend-test",chrono::Utc::now()).unwrap();
+        let server = MockServer::builder().start().await;
+        let reply = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+        Mock::given(method("GET")).and(path("/api/v3/exchangeInfo")).respond_with(reply(json!({ "symbols": [{ "symbol": "BTCUSDT", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "USDT" }] }))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/api/v3/account")).respond_with(reply(json!({ "balances": [{ "asset": "BTC", "free": "0.1", "locked": "0" }] }))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/sapi/v1/convert/tradeFlow")).respond_with(reply(json!({ "list": [], "moreData": false }))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/sapi/v1/fiat/payments")).respond_with(reply(json!({ "data": [], "total": 0 }))).mount(&server).await;
+        Mock::given(method("GET")).and(path("/sapi/v1/asset/dribblet")).respond_with(reply(json!({ "total": 0, "userAssetDribblets": [] }))).mount(&server).await;
+        Mock::given(method("GET")).and(path_regex("^/sapi/v1/simple-earn/.*$")).respond_with(reply(json!({ "rows": [], "total": 0 }))).mount(&server).await;
+        Mock::given(method("GET")).and(path_regex("^/(sapi/v1/capital/(deposit/hisrec|withdraw/history)|api/v3/myTrades)$")).respond_with(reply(json!([]))).mount(&server).await;
+        // As Binance: startTime and endTime inclusive, the newest `limit` first.
+        let dividends = times.clone();
+        Mock::given(method("GET")).and(path("/sapi/v1/asset/assetDividend")).respond_with(move |r: &wiremock::Request| {
+            let q = |k: &str| r.url.query_pairs().find(|(n, _)| n == k).unwrap().1.parse::<i64>().unwrap();
+            let (start, end, limit) = (q("startTime"), q("endTime"), q("limit") as usize);
+            let rows: Vec<Value> = dividends.iter().enumerate().rev().filter(|(_, t)| (start..=end).contains(*t)).take(limit)
+                .map(|(i, t)| json!({ "id": i, "asset": "BNB", "amount": "0.001", "divTime": t, "enInfo": "Launchpool", "tranId": i })).collect();
+            ResponseTemplate::new(200).set_body_json(json!({ "rows": rows, "total": rows.len() }))
+        }).mount(&server).await;
+        drop(c);
+        ran_at(dir.path(), s.api_key_id, "2026-09-19T02:00:05Z", "2026-09-19T02:30:05Z");
+        let db = Db::new(Connection::open(dir.path().join("production.sqlite3")).unwrap(), seed::cipher());
+        let job = LedgerSync::new(LocalBinance(server.uri()), s.api_key_id);
+        let clock = FixedClock("2026-09-20T02:00:00Z".parse().unwrap());
+        jobs::run_within_deadline(&job, cx(&db, &clock), vec![Wake::Manual(None)]).await;
+        let key = s.api_key_id;
+        let (rows, distinct, error): (i64, i64, Option<String>) = db.run(move |c, _| Ok((
+            c.query_row("SELECT count(*) FROM account_transactions WHERE tx_id LIKE 'dividend-%'", [], |r| r.get(0)).map_err(|e| e.to_string())?,
+            c.query_row("SELECT count(DISTINCT tx_id) FROM account_transactions WHERE tx_id LIKE 'dividend-%'", [], |r| r.get(0)).map_err(|e| e.to_string())?,
+            c.query_row("SELECT last_sync_error FROM api_keys WHERE id = ?1", [key], |r| r.get(0)).map_err(|e| e.to_string())?))).await.unwrap();
+        if stored {
+            assert_eq!((rows, distinct, error.as_deref()), (600, 600, None), "every dividend is stored once");
+        } else {
+            assert_eq!((rows, error.as_deref()), (0, Some("more dividends in one millisecond than Binance answers at once: nothing was stored")));
+        }
+    }
+}
+
 // ---- an order-woken Binance sync reads only the account's traded pairs (item 3) ----
 
 /// A Binance key with a stored AUSDT trade (id 5), a bot order on CUSDT (no trade of it stored) and a held coin X whose
