@@ -659,6 +659,30 @@ async fn a_sync_job_run_enqueues_its_user_once_per_debounce() {
     assert_eq!(queued[&2].not_before, due, "a later run never pushes the debounce back");
 }
 
+#[tokio::test]
+async fn a_reference_job_run_enqueues_only_active_accounts_and_an_idle_one_refills_when_shown() {
+    let install = Install::new(2, 0);
+    // Account 1 signed in a minute ago; account 2 has not been seen (2.x's WarmMetricsCachesJob: warming follows use).
+    install.app.figure_service.mark_active(1, install.now() - 60);
+    let jobs: Vec<Box<dyn deltabadger::jobs::Job>> = vec![Box::new(Ran { name: deltabadger::jobs::reference::TICKERS, scope: None })];
+    let scheduler = deltabadger::jobs::Scheduler::new(install.connection(), install.app.cipher.clone(), jobs, None)
+        .with_ran(deltabadger::web::figure::warm::job_ran(install.app.clone()));
+    let wakers = scheduler.wakers();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let (ended, ()) = tokio::join!(scheduler.run(stopped, &*install.clock), async {
+        wakers.wake(deltabadger::jobs::reference::TICKERS, None, None);
+        until(5, "the run's work", async || install.app.figure_service.next_due().is_some()).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.send(true).unwrap();
+    });
+    ended.unwrap();
+    assert_eq!(queued(&install.app).keys().copied().collect::<Vec<_>>(), vec![1], "the idle account asks no market data");
+    assert_eq!(fills(&install.app, 2), 0);
+    // Account 2 comes back: the page's read of its figures starts their fill.
+    loading::prepare(&install.app, 2).await.unwrap();
+    until(10, "account 2's fill on return", async || fills(&install.app, 2) > 0).await;
+}
+
 // ---- Review: queued work survives a failed render-only pass; a page reads a precomputed reason ---------------------
 
 #[tokio::test]

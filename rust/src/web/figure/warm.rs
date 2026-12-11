@@ -36,17 +36,22 @@ pub async fn boot(app: &App) {
 /// Bot::WarmMetricsCachesJob keeps their caches warm.
 pub async fn tick(app: &App) {
     let now = app.now().timestamp();
-    let active = app.figure_service.active_since(now - ACTIVITY_WINDOW);
-    for (user, key) in accounts(app).await.into_iter().filter(|(user, _)| active.contains(user)) {
+    for (user, key) in active_accounts(app).await {
         app.figure_service.enqueue(user, Work { publish: false, locales: [key].into(), not_before: now });
     }
+}
+/// The accounts with figures signed in within the activity window: Bot::WarmMetricsCachesJob warms only while the app is
+/// in use; an account away longer refills when it is next shown (`loading::render_page` queues a stale or cold one).
+async fn active_accounts(app: &App) -> Vec<(i64, (String, String))> {
+    let active = app.figure_service.active_since(app.now().timestamp() - ACTIVITY_WINDOW);
+    accounts(app).await.into_iter().filter(|(user, _)| active.contains(user)).collect()
 }
 /// When the tick after `now` falls.
 pub fn next_tick(now: i64) -> i64 { let at = now - now.rem_euclid(300) + 2; if at > now { at } else { at + 300 } }
 
 /// The scheduler's hook (`Scheduler::with_ran`): a job that rewrites what the figures read queues its accounts'
 /// figures, `DEBOUNCE` seconds on. A key's ledger and balances: its owner. The tracker's ledger: its user. The reference
-/// data (listings, assets, indices, the setup's seed): every account with figures.
+/// data (listings, assets, indices, the setup's seed): every account with figures active within the window, as the tick.
 pub fn job_ran(app: App) -> crate::jobs::Ran {
     Box::new(move |name, scope| {
         use crate::jobs::reference;
@@ -63,7 +68,7 @@ pub fn job_ran(app: App) -> crate::jobs::Ran {
             let users = match whom {
                 Whom::User(user) => vec![user],
                 Whom::Key(key) => app.db(move |c| { use rusqlite::OptionalExtension; Ok(c.query_row("SELECT user_id FROM api_keys WHERE id=?1", [key], |r| r.get::<_, i64>(0)).optional()?) }).await.ok().flatten().into_iter().collect(),
-                Whom::All => accounts(&app).await.into_iter().map(|(user, _)| user).collect(),
+                Whom::All => active_accounts(&app).await.into_iter().map(|(user, _)| user).collect(),
             };
             for user in users { app.figure_service.enqueue(user, Work { publish: false, locales: Default::default(), not_before }); }
         });
