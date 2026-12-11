@@ -470,7 +470,7 @@ fn incomplete_notice(c: &Connection, ctx: &Ctx, incomplete: &[crate::sync::cache
             escape(&c.query_row("SELECT coalesce(name,'') FROM exchanges WHERE id=?1", [s.account.exchange_id], |r| r.get::<_, String>(0))?)
         };
         let line = match &s.why {
-            Why::KrakenPermission => i18n::t(ctx.locale, "tracker.import_permission_kraken_html", &[("exchange", Arg::Html(&exchange))]),
+            Why::Permission(key) => permission_line(c, ctx, *key, s.account.id, &exchange)?,
             Why::Stopped(at) => i18n::t(ctx.locale, "tracker.import_stopped_html", &[("exchange", Arg::Html(&exchange)), ("date", Arg::Text(&crate::web::format::table_date(*at, &zone)))]),
             Why::Running => i18n::t(ctx.locale, "tracker.import_running_html", &[("exchange", Arg::Html(&exchange))]),
         };
@@ -478,6 +478,24 @@ fn incomplete_notice(c: &Connection, ctx: &Ctx, incomplete: &[crate::sync::cache
     }
     if lines.is_empty() { return Ok(String::new()); }
     Ok(format!("<div class=\"widget notice\" role=\"status\">\n{lines}</div>\n"))
+}
+
+/// A key the venue refused a permission: the line names it (Kraken's, the one permission there is a name for) and offers
+/// the new key, as the sync warning's buttons do.
+fn permission_line(c: &Connection, ctx: &Ctx, key: i64, account: i64, exchange: &str) -> Result<String, WebError> {
+    let (trading, exchange_id, venue): (bool, i64, String) = c.query_row("SELECT k.key_type = 0, k.exchange_id, e.type FROM api_keys k JOIN exchanges e ON e.id = k.exchange_id WHERE k.id = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let side = if trading { "trading" } else { "read_only" };
+    let named = [("exchange", Arg::Html(exchange))];
+    let line = if venue == "Exchanges::Kraken" {
+        let permission = ctx.t("api_key_permissions.kraken.query_ledger");
+        i18n::t(ctx.locale, &format!("tracker.import_permission.kraken.{side}_html"), &[("exchange", Arg::Html(exchange)), ("permission", Arg::Html(&permission))])
+    } else { i18n::t(ctx.locale, &format!("tracker.import_permission.{side}_html"), &named) };
+    // #710 7a §2: the fix names the account it is for.
+    let target = crate::web::settings::keys::target_query(c, (account > 0).then_some(account))?;
+    let link = |key_type: &str, label: &str| format!("    <a class=\"rbutton rbutton--small\" data-turbo-frame=\"modal\" href=\"{}\">{}</a>\n",
+        escape(&ctx.path(&format!("/tracker/add_api_key/new?exchange_id={exchange_id}&key_type={key_type}{target}"))), i18n::t(ctx.locale, label, &named));
+    let links = if trading { link("trading", "tracker.replace_trading_key") + &link("read_only", "tracker.add_tracker_key") } else { link("read_only", "tracker.replace_tracker_key") };
+    Ok(format!("{line}\n        <span class=\"key-fix\">\n{links}</span>"))
 }
 
 pub fn regions(c: &Connection, ctx: &Ctx, owner: i64, fx: &Prepared) -> Result<Built, WebError> {

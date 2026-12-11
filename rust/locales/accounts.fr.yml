@@ -2,7 +2,12 @@ fr:
     tracker:
         import_stopped_html: "%{exchange} : l'historique ne s'importe plus depuis le %{date}. Les totaux et les positions sont en pause jusqu'à son import."
         import_running_html: "%{exchange} : l'import de l'historique n'est pas encore terminé. Les totaux et les positions sont en pause jusqu'à son import."
-        import_permission_kraken_html: "%{exchange} : l'historique ne peut pas être lu — la clé API doit avoir l'autorisation « Query Ledger Entries ». Les totaux et les positions sont en pause d'ici là."
+        import_permission:
+            trading_html: "%{exchange} : il manque à votre clé de trading une permission nécessaire, l'historique ne peut donc pas être importé. Les totaux et les positions sont en pause d'ici là."
+            read_only_html: "%{exchange} : il manque à votre clé tracker une permission nécessaire, l'historique ne peut donc pas être importé. Les totaux et les positions sont en pause d'ici là."
+            kraken:
+                trading_html: "%{exchange} : il manque à votre clé de trading la permission <b>%{permission}</b>, l'historique ne peut donc pas être importé. Les totaux et les positions sont en pause d'ici là. Kraken ne permet pas d'ajouter une permission à une clé existante : créez-en une nouvelle avec cette permission."
+                read_only_html: "%{exchange} : il manque à votre clé tracker la permission <b>%{permission}</b>, l'historique ne peut donc pas être importé. Les totaux et les positions sont en pause d'ici là. Kraken ne permet pas d'ajouter une permission à une clé existante : créez-en une nouvelle avec cette permission."
         import_stopped_tile: "En pause : l'historique d'une plateforme n'est pas importé."
         positions_paused: "En pause jusqu'à ce que l'historique de chaque plateforme soit importé."
         updating: "Mise à jour…"

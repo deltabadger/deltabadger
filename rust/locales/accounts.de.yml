@@ -2,7 +2,12 @@ de:
     tracker:
         import_stopped_html: "%{exchange}: Der Verlauf wird seit dem %{date} nicht importiert. Summen und Positionen pausieren, bis er importiert ist."
         import_running_html: "%{exchange}: Der Verlauf ist noch nicht fertig importiert. Summen und Positionen pausieren, bis er importiert ist."
-        import_permission_kraken_html: "%{exchange}: Der Verlauf kann nicht gelesen werden — der API-Schlüssel braucht die Berechtigung „Query Ledger Entries“. Summen und Positionen pausieren bis dahin."
+        import_permission:
+            trading_html: "%{exchange}: Dem Handelsschlüssel fehlt eine nötige Berechtigung, daher kann der Verlauf nicht importiert werden. Summen und Positionen pausieren, bis das möglich ist."
+            read_only_html: "%{exchange}: Dem Tracker-Schlüssel fehlt eine nötige Berechtigung, daher kann der Verlauf nicht importiert werden. Summen und Positionen pausieren, bis das möglich ist."
+            kraken:
+                trading_html: "%{exchange}: Dem Handelsschlüssel fehlt die Berechtigung <b>%{permission}</b>, daher kann der Verlauf nicht importiert werden. Summen und Positionen pausieren, bis das möglich ist. Kraken kann einem bestehenden Schlüssel keine Berechtigung hinzufügen: Erstelle einen neuen mit dieser Berechtigung."
+                read_only_html: "%{exchange}: Dem Tracker-Schlüssel fehlt die Berechtigung <b>%{permission}</b>, daher kann der Verlauf nicht importiert werden. Summen und Positionen pausieren, bis das möglich ist. Kraken kann einem bestehenden Schlüssel keine Berechtigung hinzufügen: Erstelle einen neuen mit dieser Berechtigung."
         import_stopped_tile: "Pausiert: Der Verlauf einer Börse ist nicht importiert."
         positions_paused: "Pausiert, bis der Verlauf jeder Börse importiert ist."
         updating: "Wird aktualisiert…"

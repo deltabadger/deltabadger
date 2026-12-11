@@ -2,7 +2,12 @@ da:
     tracker:
         import_stopped_html: "%{exchange}: historikken er ikke blevet importeret siden %{date}. Totaler og positioner er sat på pause, til den er importeret."
         import_running_html: "%{exchange}: historikken er ikke færdigimporteret endnu. Totaler og positioner er sat på pause, til den er importeret."
-        import_permission_kraken_html: "%{exchange}: historikken kan ikke læses — API-nøglen skal have tilladelsen “Query Ledger Entries”. Totaler og positioner er sat på pause indtil da."
+        import_permission:
+            trading_html: "%{exchange}: din handelsnøgle mangler en nødvendig tilladelse, så historikken kan ikke importeres. Totaler og positioner er sat på pause indtil da."
+            read_only_html: "%{exchange}: din trackernøgle mangler en nødvendig tilladelse, så historikken kan ikke importeres. Totaler og positioner er sat på pause indtil da."
+            kraken:
+                trading_html: "%{exchange}: din handelsnøgle mangler tilladelsen <b>%{permission}</b>, så historikken kan ikke importeres. Totaler og positioner er sat på pause indtil da. Kraken kan ikke tilføje en tilladelse til en eksisterende nøgle: opret en ny med tilladelsen."
+                read_only_html: "%{exchange}: din trackernøgle mangler tilladelsen <b>%{permission}</b>, så historikken kan ikke importeres. Totaler og positioner er sat på pause indtil da. Kraken kan ikke tilføje en tilladelse til en eksisterende nøgle: opret en ny med tilladelsen."
         import_stopped_tile: "På pause: en børs' historik er ikke importeret."
         positions_paused: "På pause, indtil hver børs' historik er importeret."
         updating: "Opdaterer…"

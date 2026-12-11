@@ -2,7 +2,12 @@ cs:
     tracker:
         import_stopped_html: "%{exchange}: historie se neimportuje od %{date}. Součty a pozice jsou pozastavené, dokud se neimportuje."
         import_running_html: "%{exchange}: historie se ještě nedoimportovala. Součty a pozice jsou pozastavené, dokud se neimportuje."
-        import_permission_kraken_html: "%{exchange}: historii nelze načíst — klíč API potřebuje oprávnění „Query Ledger Entries“. Součty a pozice jsou do té doby pozastavené."
+        import_permission:
+            trading_html: "%{exchange}: tvému obchodnímu klíči chybí potřebné oprávnění, takže historii nelze importovat. Součty a pozice jsou do té doby pozastavené."
+            read_only_html: "%{exchange}: klíči pro tracker chybí potřebné oprávnění, takže historii nelze importovat. Součty a pozice jsou do té doby pozastavené."
+            kraken:
+                trading_html: "%{exchange}: tvému obchodnímu klíči chybí oprávnění <b>%{permission}</b>, takže historii nelze importovat. Součty a pozice jsou do té doby pozastavené. Kraken neumí přidat oprávnění k existujícímu klíči: vytvoř nový s tímto oprávněním."
+                read_only_html: "%{exchange}: klíči pro tracker chybí oprávnění <b>%{permission}</b>, takže historii nelze importovat. Součty a pozice jsou do té doby pozastavené. Kraken neumí přidat oprávnění k existujícímu klíči: vytvoř nový s tímto oprávněním."
         import_stopped_tile: "Pozastaveno: historie burzy se neimportovala."
         positions_paused: "Pozastaveno, dokud se neimportuje historie každé burzy."
         updating: "Aktualizace…"
