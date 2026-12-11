@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
+use subtle::ConstantTimeEq;
 
 const PERIOD: i64 = 60;
 
@@ -164,5 +165,20 @@ pub fn client_key(config: &Config, headers: &HeaderMap, peer: Option<IpAddr>) ->
     let (forwarded_for, client_ip) = (super::joined(headers, "x-forwarded-for"), super::joined(headers, "client-ip"));
     let peer = peer.map(|ip| ip.to_canonical()); // an IPv4 peer on a dual-stack socket arrives as ::ffff:a.b.c.d
     let ip = if config.behind_proxy { remote_ip(peer, forwarded_for.as_deref(), client_ip.as_deref()) } else { peer };
+    let ip = edge_client(config, headers).or(ip);
     ip.map_or_else(|| "unattributed".to_string(), |ip| ip.to_string())
+}
+
+/// D-CLOUDFLARE-CLIENT-IP: behind Cloudflare the hop that reaches the proxy in front is an edge, so
+/// without this every visitor counts as the edge that carried the request: one edge's visitors share
+/// a limit, and a client spread over several edges gets the limit once per edge. The client is the
+/// one address in CF-Connecting-IP, believed only when the request also carries CLOUDFLARE_EDGE_SECRET
+/// in X-Edge-Secret, which a rule on the deployment's own zone writes over whatever the caller sent.
+/// A Cloudflare source address alone proves nothing: another zone's Worker or Spectrum app reaches the
+/// origin from the same ranges and can send any CF-Connecting-IP it likes.
+fn edge_client(config: &Config, headers: &HeaderMap) -> Option<IpAddr> {
+    let secret = config.edge_secret.as_deref()?;
+    let single = |name: &str| { let mut lines = headers.get_all(name).iter(); lines.next().filter(|_| lines.next().is_none()) };
+    if !bool::from(single("x-edge-secret")?.as_bytes().ct_eq(secret.as_bytes())) { return None }
+    single("cf-connecting-ip")?.to_str().ok()?.trim().parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
 }
