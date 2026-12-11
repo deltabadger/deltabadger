@@ -680,7 +680,10 @@ pub(super) fn repair_map(path:&str, kind:Option<&str>, raw:&Raw)->Result<Vec<Inp
 
 fn identified(entry: Entry, source: Source, context: Context<'_>) -> Result<Input, Fail> {
     let event = Event::read(source, &entry.raw.value, context).map_err(|reason| (format!("Binance A12 unresolved: {reason}"), true))?;
-    if event.key().is_none() { return Err((format!("Binance A12 unresolved: {}", Unread::keyless(source)), true)); }
+    if event.key().is_none() {
+        crate::engine::log(&super::binance_identity::keyless_line(source, &entry.raw.value, context.requested_type));
+        return Err((format!("Binance A12 unresolved: {}", Unread::keyless(source)), true));
+    }
     Ok(Input { entry, event })
 }
 

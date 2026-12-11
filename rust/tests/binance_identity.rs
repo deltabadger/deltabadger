@@ -22,6 +22,8 @@ fn incomplete_historical_reward_identity_is_uncertain() {
         for missing in [None, Some(Value::Null), Some(json!(""))] {
             let mut historical = raw();
             historical.as_object_mut().unwrap().remove(discriminator);
+            // A flexible reward without projectId reads productId: neither leaves it keyless.
+            if source == Source::FlexibleReward { historical.as_object_mut().unwrap().remove("productId"); }
             if let Some(value) = missing { historical[discriminator] = value; }
             let prior = event(source, &historical);
             assert!(prior.key().is_none());
@@ -428,4 +430,24 @@ fn a_redemption_without_its_redeem_id_names_redeem_id() {
     assert!(Event::read(Source::LockedRedemption,&r,Context::default()).unwrap().key().is_none());
     assert_eq!(deltabadger::sync::binance_identity::Unread::keyless(Source::LockedRedemption).to_string(),"missing stable identity: lock-redeem redeemId");
     assert_eq!(deltabadger::sync::binance_identity::Unread::keyless(Source::LockedReward).to_string(),"missing stable identity: lock-reward positionId");
+}
+
+#[test]
+fn a_flexible_reward_without_project_id_reads_its_product_id_and_a_keyless_one_logs_only_field_names() {
+    use deltabadger::sync::binance_identity::{keyless_line, Unread};
+    let mut product = raw(); product.as_object_mut().unwrap().remove("projectId");
+    let read = event(Source::FlexibleReward, &product);
+    assert!(read.key().is_some(), "productId is the product");
+    let mut other = product.clone(); other["productId"] = json!("p2");
+    assert_ne!(read.key(), event(Source::FlexibleReward, &other).key());
+    // A row naming both keeps projectId, as identities retained before read.
+    let mut both = raw(); both["productId"] = json!("p2");
+    assert_eq!(event(Source::FlexibleReward, &both).key(), event(Source::FlexibleReward, &raw()).key());
+    let mut neither = product.clone(); neither.as_object_mut().unwrap().remove("productId");
+    assert!(event(Source::FlexibleReward, &neither).key().is_none());
+    assert_eq!(Unread::keyless(Source::FlexibleReward).to_string(), "missing stable identity: flex-reward projectId", "the refusal is unchanged");
+    let row = json!({"asset":"SECRETCOIN","rewards":"123.456","type":"BONUS","time":1786960800000_i64});
+    let line = keyless_line(Source::FlexibleReward, &row, Some("BONUS"));
+    assert!(line.ends_with("flex-reward: no stable identity; type query BONUS; fields asset,rewards,time,type"), "{line}");
+    for value in ["SECRETCOIN", "123.456", "1786960800000"] { assert!(!line.contains(value), "{line}"); }
 }
