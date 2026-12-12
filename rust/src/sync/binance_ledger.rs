@@ -48,6 +48,7 @@ use crate::venue::http::Transport;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{params, Connection};
 use serde_json::Value;
+use sha2::Digest;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -411,18 +412,22 @@ impl Packed {
         let raw = std::mem::replace(&mut entry.raw, Raw::from_value(Value::Null)).into_verbatim().into();
         Self { entry, raw, guard: None }
     }
-    fn guarded(Input { entry, event }: Input) -> Self { Self { guard: Some(Box::new(event.seed())), ..Self::new(entry) } }
+    pub(super) fn guarded(Input { entry, event }: Input) -> Self { Self { guard: Some(Box::new(event.seed())), ..Self::new(entry) } }
     fn unpack(&self) -> Result<Entry, SyncError> {
         let raw = Raw::parse(&self.raw).and_then(Result::ok).ok_or_else(|| SyncError("a fetched Binance row no longer reads".into()))?;
         Ok(Entry { raw, ..self.entry.clone() })
     }
     /// `unpack` of a guarded row, its identity read again from the row itself.
-    fn input(&self) -> Result<Input, SyncError> {
+    pub(super) fn input(&self) -> Result<Input, SyncError> {
         let entry = self.unpack()?;
         let (Some(seed), Some(at)) = (&self.guard, entry.transacted_at) else { return Err(SyncError("a fetched Binance row lost its identity".into())) };
         let event = seed.legacy(&entry.raw.value, binance_writer::identity_ms(at)).map_err(|reason| SyncError(format!("Binance A12 unresolved: {reason}")))?;
         Ok(Input { entry, event })
     }
+    /// The row without its raw record.
+    pub(super) fn entry(&self) -> &Entry { &self.entry }
+    pub(super) fn entry_digest(&self) -> [u8; 32] { sha2::Sha256::digest(format!("{:?}{}", self.entry, self.raw)).into() }
+    pub(super) fn digest(&self) -> String { hex::encode(sha2::Sha256::digest(format!("{:?}{}{}", self.entry, self.raw, serde_json::to_string(&self.guard).expect("event")))) }
 }
 
 /// Refuses a read past MAX_ENTRIES, asked after every page.
@@ -812,6 +817,7 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
         Err(error) => return fail(error.0, true, false).await,
     };
     let mut identity_outcome = Outcome::default();
+    let mut retained = binance_writer::Retained::default();
     // Stored a unit at a time, each unpacked as it is written (`Progress::over`): every row of this read outside the
     // guarded writer names its id, so none is judged by another row of the read.
     let mut progress = {
@@ -825,11 +831,15 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
             // keeps the snapshots the runner published for the new day meanwhile.
             let batch = batch.into_iter().map(|n| entries[n].input()).collect::<Result<Vec<_>, _>>()?;
             let (key, stored_at) = (key.clone(), clock.now());
+            // (A failed write ends the import, and the retained history it was handed goes with it.)
             let out = match super::commit_bots_for_ciphered(db, version, move |c, cipher| {
+                retained.check(c)?;
                 super::cache::mark_ledger_partial(c, key_id, stored_at)?;
-                binance_writer::store(c, cipher, &key, &batch, stored_at).map(|out| (out, false))
+                let (out, added) = binance_writer::store_with(c, cipher, &key, &batch, &mut retained, stored_at)?;
+                retained.settle(c, added)?;
+                Ok(((out, retained), false))
             }).await {
-                Ok(out) => out,
+                Ok((out, kept)) => { retained = kept; out }
                 Err(error) if error.0.starts_with("Binance A12 unresolved:") => return fail(error.0, true, false).await,
                 Err(error) => return Err(error),
             };

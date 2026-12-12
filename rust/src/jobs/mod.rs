@@ -245,7 +245,19 @@ type SlotId = (String, Option<String>);
 struct Queue { pending: Vec<Pending>, running: Option<SlotId>, open: bool, starts: std::collections::HashMap<SlotId, u64> }
 
 #[derive(Default)]
-struct Shared { pending: Mutex<Queue>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>>, watch: std::sync::OnceLock<Watch> }
+struct Shared { pending: Mutex<Queue>, notify: Notify, engine:std::sync::OnceLock<Arc<Notify>>, listing: Mutex<Vec<Listed>>, watch: std::sync::OnceLock<Watch>,
+    /// Wide imports being read beside the runner, and whether the history repair waits for them (`Wakers::import_beside`).
+    beside: std::sync::atomic::AtomicUsize, repair_waits: std::sync::atomic::AtomicBool }
+
+/// A wide import read beside the runner, for as long as it is held. The last one gone wakes the history repair that waited.
+pub struct ImportBeside(Wakers);
+impl Drop for ImportBeside {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        use crate::sync::binance_repair::{JOB, REPAIR_VERSION};
+        if self.0.0.beside.fetch_sub(1, SeqCst) == 1 && self.0.0.repair_waits.swap(false, SeqCst) { self.0.wake(JOB, Some(&REPAIR_VERSION.to_string()), None); }
+    }
+}
 
 /// Told the name and scope of a watched job (`WATCHED`) whose wake was queued, or whose slot started, ended or was woken.
 type Watch = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
@@ -287,6 +299,14 @@ pub struct Listed {
 }
 
 impl Wakers {
+    pub fn import_beside(&self) -> ImportBeside { self.0.beside.fetch_add(1, std::sync::atomic::Ordering::SeqCst); ImportBeside(self.clone()) }
+    /// Whether a wide import is being read beside the runner; if so the asking repair is woken once none is.
+    pub fn repair_waits(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let reading = self.0.beside.load(SeqCst) > 0;
+        if reading { self.0.repair_waits.store(true, SeqCst); }
+        reading
+    }
     /// Bind the process's engine once; every clone shares its wake handle.
     pub fn attach_engine(&self,wake:Arc<Notify>){self.0.engine.get_or_init(||wake);}
     pub fn wake_engine(&self){if let Some(wake)=self.0.engine.get(){wake.notify_one();}}

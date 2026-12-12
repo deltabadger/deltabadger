@@ -108,6 +108,53 @@ async fn a_long_history_holds_each_row_small() {
     }
 }
 
+struct Reader(Binance);
+impl sync::binance_repair::HistoryReader for Reader {
+    async fn read(&self, _: &sync::Key, credentials: &deltabadger::crypto::Credentials, _: Option<&str>, clock: &dyn deltabadger::engine::Clock, cutoff: chrono::DateTime<chrono::Utc>) -> sync::binance_repair::Evidence {
+        let venue = deltabadger::venue::binance::BinanceVenue::new(self.0.clone(), deltabadger::venue::binance::URL, &credentials.secret).background();
+        sync::binance_repair::fetch(&venue, clock, cutoff, false, Pacing::NONE).await
+    }
+}
+
+/// The history repair over a history the import has just stored (it runs after it) writes nothing again; over one no import
+/// stored it writes it all. Either way it holds each row small, and its time grows with the history, not with its square.
+#[tokio::test(flavor = "current_thread")]
+async fn the_repair_after_an_import_stays_small_and_linear() {
+    use deltabadger::jobs::{Cx, Db, Job, Outcome};
+    let _alone = ALONE.lock().await;
+    let mut took = vec![];
+    for (rewards, first) in [(1_000, true), (4_000, true), (4_500, false)] {
+        let venue = Binance { trades: 0, rewards, stop: false };
+        let began = std::time::Instant::now();
+        let (dir, o, s) = common::install();
+        let c = o.primary;
+        c.execute("UPDATE exchanges SET type = 'Exchanges::Binance' WHERE id = ?1", [s.exchange_id]).unwrap();
+        let lock = deltabadger::lease::lock(&Paths::from_env(&|_| None, dir.path()), chrono::Utc::now()).unwrap();
+        deltabadger::lease::claim(&lock, &c, &seed::cipher(), "long-history", chrono::Utc::now()).unwrap();
+        let db = || Db::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(), seed::cipher());
+        let (credentials, _) = sync::credentials_with_version(&c, &seed::cipher(), s.api_key_id).unwrap();
+        let clock = deltabadger::engine::FixedClock("2026-12-12T00:00:00Z".parse().unwrap());
+        if first {
+            let out = binance_ledger::sync(&db(), venue.clone(), s.api_key_id, &credentials, &clock, Pacing::NONE).await.unwrap().map_err(|f| f.error);
+            assert_eq!(out.unwrap().imported, rewards);
+        }
+        let imported = began.elapsed();
+        let ledger = |c: &rusqlite::Connection| c.query_row("SELECT count(*), coalesce(sum(id), 0) FROM account_transactions", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap();
+        let before = ledger(&c);
+        let (base, began) = (mark(), std::time::Instant::now());
+        let out = sync::binance_repair::HistoryRepair::new(Reader(venue)).run(Cx { db: db(), clock: &clock, wakers: Default::default() }, vec![]).await;
+        let (held, repaired) = (PEAK.load(Relaxed).saturating_sub(base), began.elapsed());
+        assert_eq!(out, Outcome::Done);
+        if first { assert_eq!(ledger(&c), before); } else { assert_eq!(ledger(&c).0, rewards as i64); }
+        eprintln!("{rewards} rewards, imported first {first}: import {imported:?}, repair {repaired:?}, {} bytes a row", held / rewards);
+        took.push((repaired, held / rewards));
+    }
+    assert!(took[1].0 < took[0].0 * 8, "four times the rows: {took:?}");
+    assert!(took[1].1 < 3_000, "bytes a row, nothing to write: {took:?}");
+    // Three slices: one's after-images at a time (all of them at once were 11,000 a row).
+    assert!(took[2].1 < 8_000, "bytes a row, all to write: {took:?}");
+}
+
 /// Two fills of one event with one id-less copy of it stored (a file's row): one is that row, the other is new, also when
 /// a stored unit ends between them.
 #[tokio::test(flavor = "current_thread")]

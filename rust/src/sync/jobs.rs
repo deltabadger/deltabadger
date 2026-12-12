@@ -314,7 +314,7 @@ pub const BINANCE_READ_CAP: Duration = Duration::from_secs(12 * 3600);
 /// credential version and reader (#710 N7). `deferred`: the wakes of the runs it answered meanwhile, run again once it is
 /// stored, each as it came. Dropped (the key's reader or credential changed, the scheduler stopped), the read is aborted.
 struct Beside { task: tokio::task::JoinHandle<()>, done: std::sync::Arc<std::sync::Mutex<Option<Read>>>, version: crate::engine::model::CredentialVersion,
-                entry: Option<crate::sync::Reader>, deferred: Vec<Wake> }
+                entry: Option<crate::sync::Reader>, deferred: Vec<Wake>, _reading: crate::jobs::ImportBeside }
 impl Drop for Beside { fn drop(&mut self) { self.task.abort(); } }
 /// What a read beside the runner left: what it was prepared from, and the read or why it failed (`limited`: Binance's rate limit).
 struct Read { prepared: crate::sync::binance_ledger::Prepared, fetched: Result<crate::sync::binance_ledger::Fetched, crate::sync::binance_ledger::Fail>, limited: bool }
@@ -515,7 +515,7 @@ impl<C: Connect> Job for LedgerSync<C> {
                             Err(e) => Err(e),
                             Ok(prepared) => {
                                 let (task, done) = self.begin(&cx, prepared, self.venues.binance_transport(&credentials, proxy.as_deref()), base, credentials.secret.clone(), version.clone(), entry);
-                                *self.read.borrow_mut() = Some(Beside { task, done, version: version.clone(), entry, deferred: vec![] });
+                                *self.read.borrow_mut() = Some(Beside { task, done, version: version.clone(), entry, deferred: vec![], _reading: cx.wakers.import_beside() });
                                 return Outcome::NothingNew;
                             }
                         }
