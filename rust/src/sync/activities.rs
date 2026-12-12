@@ -82,6 +82,8 @@ impl Raw {
         let members = match Node::from_value(&value) { Node::Object(members) => members, _ => vec![] };
         Self { value, members }
     }
+    /// The object as the venue wrote it, in one text: `parse` of it is this object again.
+    pub fn into_verbatim(self) -> String { Node::Object(self.members).text() }
     /// The member `key`, as the venue wrote it.
     pub fn member(&self, key: &str) -> Option<&Node> { self.members.iter().find(|(k, _)| k == key).map(|(_, node)| node) }
     /// `self[key]&.to_d`, within the venue caps. The error names the key and never the value.

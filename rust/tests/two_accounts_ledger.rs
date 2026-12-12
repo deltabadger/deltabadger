@@ -232,20 +232,20 @@ fn a_repair_manifest_from_before_accounts_is_refused_and_writes_nothing() {
     let two = Two::venue(c, &seed::cipher(), &kraken.seeded, "Exchanges::Binance", "Binance");
     let _lock = claim(c, dir.path());
     let [_, k2] = keys(c, &two, "Exchanges::Binance");
-    let fetched = repair::Evidence { inputs: vec![deposit("d9")], coverage: vec![] };
+    let fetched = std::sync::Arc::new(repair::Evidence::new(vec![deposit("d9")], vec![]));
     let version = model::credential_version_by_id(c, k2.id).unwrap().unwrap();
     let mut m = repair::dry_run(c, &seed::cipher(), &k2, &version, now(), &fetched).unwrap();
     assert_eq!((m.version, m.account_id), (repair::MANIFEST_VERSION, two.accounts[1].id));
     let rows = one::<i64>(c, "SELECT count(*) FROM account_transactions");
     m.version = 1;
     let digest = m.digest();
-    assert_eq!(repair::ApplySession::new(&m, &digest, &fetched).err().unwrap().0, repair::OLD_MANIFEST);
+    assert_eq!(repair::ApplySession::new(std::sync::Arc::new(m.clone()), &digest, fetched.clone()).err().unwrap().0, repair::OLD_MANIFEST);
     assert_eq!(repair::validate(c, &seed::cipher(), &k2, &m, &digest, &fetched).unwrap_err().0, repair::OLD_MANIFEST);
     assert_eq!(one::<i64>(c, "SELECT count(*) FROM account_transactions"), rows);
     // The version-2 preview applies on account 2, its row relocated.
     m.version = repair::MANIFEST_VERSION;
     let digest = m.digest();
-    let mut session = repair::ApplySession::new(&m, &digest, &fetched).unwrap();
+    let mut session = repair::ApplySession::new(std::sync::Arc::new(m.clone()), &digest, fetched.clone()).unwrap();
     for n in 0..m.batches.len() { session.apply_batch(c, &seed::cipher(), &k2, n).unwrap(); }
     session.verify(c, &seed::cipher(), &k2).unwrap();
     assert_eq!(ids(c, &two.scopes[1]).len(), 1);
@@ -639,28 +639,28 @@ fn a_repair_resumed_from_a_manifest_before_accounts_is_refused_and_a_fresh_previ
     let two = Two::venue(c, &seed::cipher(), &kraken.seeded, "Exchanges::Binance", "Binance");
     let _lock = claim(c, dir.path());
     let ks = keys(c, &two, "Exchanges::Binance");
-    let fetched = repair::Evidence { inputs: vec![deposit_tx("d1", "h1"), deposit_tx("d2", "h2")], coverage: vec![] };
+    let fetched = std::sync::Arc::new(repair::Evidence::new(vec![deposit_tx("d1", "h1"), deposit_tx("d2", "h2")], vec![]));
     let plan = |key: &sync::Key| { let version = model::credential_version_by_id(c, key.id).unwrap().unwrap();
                                    repair::dry_run(c, &seed::cipher(), key, &version, now(), &fetched).unwrap() };
     let m = plan(&ks[1]);
     assert_eq!(m.batches.len(), 2);
-    repair::ApplySession::new(&m, &m.digest(), &fetched).unwrap().apply_batch(c, &seed::cipher(), &ks[1], 0).unwrap();
+    repair::ApplySession::new(std::sync::Arc::new(m.clone()), &m.digest(), fetched.clone()).unwrap().apply_batch(c, &seed::cipher(), &ks[1], 0).unwrap();
     let journal = |c: &Connection| one::<i64>(c, "SELECT count(*) FROM app_configs WHERE key LIKE 'rust_binance_a12_v1:repair:%'");
     let (rows, journaled) = (ids(c, &two.scopes[1]), journal(c));
     assert_eq!((rows.len(), journaled), (1, 1));
     let mut old = m.clone();
     old.version = 1;
     let digest = old.digest();
-    assert_eq!(repair::ApplySession::new(&old, &digest, &fetched).err().unwrap().0, repair::OLD_MANIFEST);
+    assert_eq!(repair::ApplySession::new(std::sync::Arc::new(old.clone()), &digest, fetched.clone()).err().unwrap().0, repair::OLD_MANIFEST);
     assert_eq!((ids(c, &two.scopes[1]), journal(c)), (rows, journaled), "nothing written; the committed batch stays");
     let fresh = plan(&ks[1]);
-    let mut session = repair::ApplySession::new(&fresh, &fresh.digest(), &fetched).unwrap();
+    let mut session = repair::ApplySession::new(std::sync::Arc::new(fresh.clone()), &fresh.digest(), fetched.clone()).unwrap();
     for n in 0..fresh.batches.len() { session.apply_batch(c, &seed::cipher(), &ks[1], n).unwrap(); }
     session.verify(c, &seed::cipher(), &ks[1]).unwrap();
     assert_eq!(ids(c, &two.scopes[1]).len(), 2);
     // Account 1 repairs the same legacy buckets into its own names.
     let first = plan(&ks[0]);
-    let mut session = repair::ApplySession::new(&first, &first.digest(), &fetched).unwrap();
+    let mut session = repair::ApplySession::new(std::sync::Arc::new(first.clone()), &first.digest(), fetched.clone()).unwrap();
     for n in 0..first.batches.len() { session.apply_batch(c, &seed::cipher(), &ks[0], n).unwrap(); }
     session.verify(c, &seed::cipher(), &ks[0]).unwrap();
     assert_eq!(ids(c, &two.scopes[0]).len(), 2);
@@ -764,7 +764,7 @@ fn s7a_a_repair_through_a_key_found_to_open_another_account_writes_nothing() {
     let two = Two::venue(c, &seed::cipher(), &kraken.seeded, "Exchanges::Binance", "Binance");
     let _lock = claim(c, dir.path());
     let [_, k2] = keys(c, &two, "Exchanges::Binance");
-    let fetched = repair::Evidence { inputs: vec![deposit("d9")], coverage: vec![] };
+    let fetched = std::sync::Arc::new(repair::Evidence::new(vec![deposit("d9")], vec![]));
     let version = model::credential_version_by_id(c, k2.id).unwrap().unwrap();
     let m = repair::dry_run(c, &seed::cipher(), &k2, &version, now(), &fetched).unwrap();
     assert!(!m.batches.is_empty());
@@ -773,6 +773,6 @@ fn s7a_a_repair_through_a_key_found_to_open_another_account_writes_nothing() {
     let rows = one::<i64>(c, "SELECT count(*) FROM account_transactions");
     let digest = m.digest();
     assert!(repair::validate(c, &seed::cipher(), &k2, &m, &digest, &fetched).is_err(), "validation refuses");
-    assert!(repair::ApplySession::new(&m, &digest, &fetched).unwrap().apply_batch(c, &seed::cipher(), &k2, 0).is_err(), "the batch refuses");
+    assert!(repair::ApplySession::new(std::sync::Arc::new(m.clone()), &digest, fetched.clone()).unwrap().apply_batch(c, &seed::cipher(), &k2, 0).is_err(), "the batch refuses");
     assert_eq!(one::<i64>(c, "SELECT count(*) FROM account_transactions"), rows, "nothing written");
 }

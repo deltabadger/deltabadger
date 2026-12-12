@@ -714,12 +714,12 @@ async fn production_import_route_keeps_unexpected_database_errors_as_errors() {
 
 // PR 3: maintenance uses the live guarded writer, without normal-sync mutation paths.
 use deltabadger::sync::binance_repair as repair;
-fn evidence(rows: Vec<writer::Input>) -> repair::Evidence { repair::Evidence { inputs: rows, coverage: vec![] } }
-fn plan(c: &Connection, key: &sync::Key, fetched: &repair::Evidence) -> repair::Manifest {
+fn evidence(rows: Vec<writer::Input>) -> std::sync::Arc<repair::Evidence> { std::sync::Arc::new(repair::Evidence::new(rows, vec![])) }
+fn plan(c: &Connection, key: &sync::Key, fetched: &std::sync::Arc<repair::Evidence>) -> repair::Manifest {
     let version=model::credential_version_by_id(c,key.id).unwrap().unwrap();
     repair::dry_run(c,&common::seed::cipher(),key,&version,now(),fetched).unwrap()
 }
-fn apply(c: &Connection,key: &sync::Key,m:&repair::Manifest,fetched:&repair::Evidence) -> Result<usize,sync::SyncError> {
+fn apply(c: &Connection,key: &sync::Key,m:&repair::Manifest,fetched:&std::sync::Arc<repair::Evidence>) -> Result<usize,sync::SyncError> {
     let mut inserted=0;for n in 0..m.batches.len() {inserted+=repair::apply_batch(c,&common::seed::cipher(),key,m,&m.digest(),fetched,n)?;}Ok(inserted)
 }
 
@@ -774,7 +774,7 @@ fn repair_refuses_changed_credentials_ownership_evidence_and_survivors() {
             "credentials"=>{c.execute("UPDATE api_keys SET key='rotated' WHERE id=?1",[key.id]).unwrap();},
             "ownership"=>{c.execute("DELETE FROM app_configs WHERE key='engine_lease'",[]).unwrap();},
             "survivor"=>{c.execute("UPDATE account_transactions SET manual_values='{\"price\":\"42\"}'",[]).unwrap();},
-            "evidence"=>{fetched.inputs.push(input(Source::Deposit,"d3","","BTC"));},
+            "evidence"=>{let mut rows=fetched.inputs().unwrap();rows.push(input(Source::Deposit,"d3","","BTC"));fetched=evidence(rows);},
             "suppression"=>{suppress(c,"BTC");},_=>unreachable!()
         }
         let before=state(c);assert!(apply(c,&key,&m,&fetched).is_err(),"{change}");assert_eq!(state(c),before);
@@ -830,7 +830,7 @@ async fn repair_fetch_scans_full_history_and_never_completes_unavailable_windows
         let calls=std::rc::Rc::new(std::cell::RefCell::new(vec![]));let transport=RepairVenue{state:None,mode,calls:calls.clone()};
         let venue=BinanceVenue::new(transport,if us {US_URL}else{URL},"test-secret");
         let e=repair::fetch(&venue,&FixedClock(now()),now(),us,b::Pacing::NONE).await;
-        assert_eq!(e.inputs.len(),if ["ok","missing"].contains(&mode){1}else{0});
+        assert_eq!(e.inputs().unwrap().len(),if ["ok","missing"].contains(&mode){1}else{0});
         let calls=calls.borrow();assert_eq!(calls[0].query.iter().find(|(k,_)|*k=="startTime").unwrap().1,b::HISTORY_FROM_MS.to_string());
         assert!(calls.iter().all(|r|!r.path.contains("margin") && !r.path.contains("futures") && !r.path.contains("myTrades")));
         if us {assert!(calls.iter().all(|r|[b::DEPOSITS_PATH,b::WITHDRAWALS_PATH].contains(&r.path.as_str())));}
@@ -843,7 +843,7 @@ async fn repair_fetch_scans_full_history_and_never_completes_unavailable_windows
 #[test]
 fn repair_metadata_only_marker_is_atomic_and_suppressions_remain_unrecovered() {
     let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
-    let fetched=evidence(vec![input(Source::Deposit,"d1","","BTC")]);write(c,&key,&fetched.inputs).unwrap();
+    let fetched=evidence(vec![input(Source::Deposit,"d1","","BTC")]);write(c,&key,&fetched.inputs().unwrap()).unwrap();
     c.execute("DELETE FROM app_configs WHERE key LIKE 'rust_binance_a12_v1:%'",[]).unwrap();let m=plan(c,&key,&fetched);
     assert_eq!(m.batches.len(),1);assert_eq!(m.tally.missing,0);
     let before=state(c);c.execute_batch("CREATE TEMP TRIGGER crash BEFORE INSERT ON app_configs WHEN NEW.key='rust_binance_a12_v1:install_written' BEGIN SELECT RAISE(ABORT,'marker'); END").unwrap();
@@ -860,8 +860,8 @@ async fn repair_matches_recorded_accounting_for_collision_free_and_lost_dust_sib
         let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let lock=claim(c,dir.path());
         let (venue_state,file)=accounting_history(&fixture,colliding,earn);import(c,&key,"deltabadger",&file).unwrap();
         let venue=BinanceVenue::new(RepairVenue{state:Some(venue_state),mode:"ok",calls:Default::default()},URL,"test-secret");
-        let fetched=repair::fetch(&venue,&FixedClock(now()),now(),false,sync::binance_ledger::Pacing::NONE).await;
-        write(c,&key,&fetched.inputs).unwrap();
+        let fetched=std::sync::Arc::new(repair::fetch(&venue,&FixedClock(now()),now(),false,sync::binance_ledger::Pacing::NONE).await);
+        write(c,&key,&fetched.inputs().unwrap()).unwrap();
         // Model an install with a completed normal sync. Repair must preserve this provenance,
         // not pretend its affected-source-only scan completed a full sync for a rotated key.
         let version=model::credential_version_by_id(c,key.id).unwrap().unwrap();let tx=model::immediate(c).unwrap();
@@ -921,13 +921,13 @@ fn repair_preserves_manual_inverse_and_bot_links_byte_for_byte() {
 fn repair_refuses_nil_twins_changed_amounts_deleted_aliases_and_partial_pairs() {
     for case in ["nil twin","changed amount","deleted alias","partial pair","missing ID"] {
         let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
-        let mut fetched=evidence(if case=="partial pair" {pair("p","BTC")}else{vec![input(Source::Deposit,"d1","","BTC")]});write(c,&key,&fetched.inputs).unwrap();
+        let mut fetched=evidence(if case=="partial pair" {pair("p","BTC")}else{vec![input(Source::Deposit,"d1","","BTC")]});write(c,&key,&fetched.inputs().unwrap()).unwrap();
         match case {
             "nil twin"=>{c.execute("DELETE FROM app_configs WHERE key LIKE 'rust_binance_a12_v1:bucket:%'",[]).unwrap();c.execute("UPDATE account_transactions SET tx_id=NULL",[]).unwrap();},
             "changed amount"=>{c.execute("UPDATE account_transactions SET raw_data=json_set(raw_data,'$.amount','2')",[]).unwrap();},
             "deleted alias"=>{c.execute("DELETE FROM account_transactions",[]).unwrap();},
             "partial pair"=>{c.execute("DELETE FROM account_transactions WHERE entry_type=2",[]).unwrap();},
-            _=>{let i=&mut fetched.inputs[0];i.entry.raw.value["id"]=Value::Null;i.event=Event::read(Source::Deposit,&i.entry.raw.value,Context::default()).unwrap();},
+            _=>{let mut rows=fetched.inputs().unwrap();let i=&mut rows[0];let mut raw=i.entry.raw.value.clone();raw["id"]=Value::Null;i.entry.raw=Raw::from_value(raw);i.event=Event::read(Source::Deposit,&i.entry.raw.value,Context::default()).unwrap();fetched=evidence(rows);},
         }
         let before=state(c);let m=plan(c,&key,&fetched);assert!(!m.unresolved.is_empty(),"{case}");assert!(m.batches.is_empty());assert_eq!(state(c),before);
     }
@@ -944,7 +944,7 @@ async fn repair_then_restart_refuses_the_handback_command() {
     let venue=deltabadger::venue::binance::BinanceVenue::new(RepairVenue{state:None,mode:"ok",calls:Default::default()},deltabadger::venue::binance::URL,"test-secret");
     let empty=repair::fetch(&venue,&FixedClock(now()),cutoff,false,sync::binance_ledger::Pacing::NONE).await;
     let version=model::credential_version_by_id(c,key.id).unwrap().unwrap();
-    let m=repair::dry_run(c,&common::seed::cipher(),&key,&version,cutoff,&empty).unwrap();let path=dir.path().join("approved.json");std::fs::write(&path,serde_json::to_vec(&m).unwrap()).unwrap();
+    let m=repair::dry_run(c,&common::seed::cipher(),&key,&version,cutoff,&std::sync::Arc::new(empty)).unwrap();let path=dir.path().join("approved.json");std::fs::write(&path,serde_json::to_vec(&m).unwrap()).unwrap();
     let out=std::process::Command::new(env!("CARGO_BIN_EXE_deltabadger")).args(["repair-binance-history","--apply","--manifest",path.to_str().unwrap(),"--approve",&m.digest()])
         .env("STORAGE_DIR",dir.path()).env("SECRET_KEY_BASE","engine-test-secret").env_remove("DATABASE_URL").env_remove("ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY").env_remove("ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT").output().unwrap();
     assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));assert_eq!(state(c),before);
@@ -956,8 +956,8 @@ async fn repair_then_restart_refuses_the_handback_command() {
 #[test]
 fn repair_refuses_evidence_overlapping_an_unreachable_window() {
     let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
-    let mut fetched=evidence(vec![input(Source::Deposit,"d1","","BTC")]);let at=fetched.inputs[0].entry.transacted_at.unwrap().timestamp_millis();
-    fetched.coverage.push(repair::Window{source:sync::binance_ledger::DEPOSITS_PATH.into(),kind:None,start:at-1000,end:at,pages:vec![],unresolved:Some("venue window unavailable".into())});
+    let row=input(Source::Deposit,"d1","","BTC");let at=row.entry.transacted_at.unwrap().timestamp_millis();
+    let fetched=std::sync::Arc::new(repair::Evidence::new(vec![row],vec![repair::Window{source:sync::binance_ledger::DEPOSITS_PATH.into(),kind:None,start:at-1000,end:at,pages:vec![],unresolved:Some("venue window unavailable".into())}]));
     let before=state(c);let m=plan(c,&key,&fetched);assert_eq!(m.tally.unresolved,1);assert!(m.batches.is_empty());assert_eq!(state(c),before);
 }
 
@@ -1033,7 +1033,7 @@ async fn repair_update_unresolved_identity_stays_off_the_gap_line() {
     struct Ambiguous;
     impl repair::HistoryReader for Ambiguous {
         async fn read(&self,_:&sync::Key,_:&deltabadger::crypto::Credentials,_:Option<&str>,_:&dyn deltabadger::engine::Clock,_:DateTime<Utc>)->repair::Evidence {
-            evidence(vec![input(Source::Deposit,"d1","","BTC"),input(Source::Deposit,"d2","","BTC")])
+            repair::Evidence::new(vec![input(Source::Deposit,"d1","","BTC"),input(Source::Deposit,"d2","","BTC")],vec![])
         }
     }
     assert_eq!(run_repair(&repair::HistoryRepair::new(Ambiguous),o.primary).await,deltabadger::jobs::Outcome::Done);
@@ -1068,7 +1068,7 @@ fn repair_session_keeps_guards_between_batches_and_avoids_repeated_full_scans() 
     for change in ["none","same connection","other connection","trigger"] {
         let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
         let fetched=evidence((0..12).map(|n|input(Source::Deposit,&format!("d{n}"),"",&format!("COIN{n}"))).collect());
-        let m=plan(c,&key,&fetched);let mut session=repair::ApplySession::new(&m,&m.digest(),&fetched).unwrap();
+        let m=plan(c,&key,&fetched);let mut session=repair::ApplySession::new(std::sync::Arc::new(m.clone()),&m.digest(),fetched.clone()).unwrap();
         session.apply_batch(c,&common::seed::cipher(),&key,0).unwrap();
         match change {
             "same connection"=>{c.execute("UPDATE account_transactions SET manual_values='{}x'",[]).unwrap();},
@@ -1105,7 +1105,7 @@ async fn repair_update_authentication_failure_does_not_complete_the_version() {
 fn repair_session_zero_batch_completion_refuses_a_changed_account_scope() {
     let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
     let fetched=evidence(vec![]);let manifest=plan(c,&key,&fetched);assert!(manifest.batches.is_empty());
-    let mut session=repair::ApplySession::new(&manifest,&manifest.digest(),&fetched).unwrap();
+    let mut session=repair::ApplySession::new(std::sync::Arc::new(manifest.clone()),&manifest.digest(),fetched.clone()).unwrap();
     c.execute("INSERT INTO exchanges(name,type,created_at,updated_at) VALUES ('Other Binance','Exchanges::BinanceUs','2026-01-01','2026-01-01')",[]).unwrap();
     c.execute("UPDATE api_keys SET exchange_id=?1 WHERE id=?2",(c.last_insert_rowid(),key.id)).unwrap();
     let before=state(c);
@@ -1719,4 +1719,114 @@ fn a_flexible_reward_named_by_product_id_is_stored_once() {
         description:Some("Earn reward".into()),transacted_at:Some("2026-08-17T10:00:00Z".parse().unwrap()),raw:Raw::from_value(raw) } };
     assert_eq!(write(c,&key,std::slice::from_ref(&reward)).unwrap().imported,1);
     assert_eq!(write(c,&key,std::slice::from_ref(&reward)).unwrap().imported,0);assert_eq!(count(c),1);
+}
+
+/// One deposit per bucket: `n` of them, each with its own transaction.
+fn deposits(from: usize, n: usize) -> Vec<writer::Input> {
+    (from..from+n).map(|i| {
+        let mut row=input(Source::Deposit,&format!("d{i}"),"","BTC");row.entry.tx_id=Some(format!("hash{i}"));
+        let mut raw=row.entry.raw.value.clone();raw["txId"]=json!(format!("hash{i}"));row.entry.raw=Raw::from_value(raw);
+        row.event=Event::read(Source::Deposit,&row.entry.raw.value,Context{parent:Some(""),occurred_ms:Some(1786960800000),..Context::default()}).unwrap();row
+    }).collect()
+}
+/// One store with a kept history, as the import does.
+fn write_kept(c: &Connection, key: &sync::Key, rows: &[writer::Input], kept: &mut writer::Retained) -> Result<sync::ledger::Outcome,sync::SyncError> {
+    let tx=model::immediate(c)?;let fenced=model::fence_versions(&tx,&[])?;
+    kept.check(c)?;let (out,added)=writer::store_with(&fenced,&common::seed::cipher(),key,rows,kept,now())?;kept.settle(c,added)?;
+    tx.commit()?;Ok(out)
+}
+fn scans() -> usize { writer::SCANS.get() }
+
+/// The retained history was read once for every bucket: a long history's repair took hours, holding the jobs' database.
+#[test]
+fn a_repair_reads_the_retained_history_once_whatever_its_buckets() {
+    for n in [5,40] {
+        let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+        let fetched=evidence(deposits(0,n));let before=scans();
+        let m=plan(c,&key,&fetched);assert_eq!((m.batches.len(),scans()-before),(n,1),"the preview");
+        let mut session=repair::ApplySession::new(std::sync::Arc::new(m.clone()),&m.digest(),fetched.clone()).unwrap();let before=scans();
+        for i in 0..n {session.apply_batch(c,&common::seed::cipher(),&key,i).unwrap();}
+        assert_eq!((count(c),scans()-before),(n as i64,1),"the writes");
+    }
+}
+
+/// A kept history stands only while nothing else wrote: an identity another connection retained meanwhile is seen.
+#[test]
+fn a_kept_history_is_read_again_once_another_connection_writes() {
+    for other in [false,true] {
+        let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
+        let mut kept=writer::Retained::default();
+        for batch in deposits(0,6).chunks(2) {write_kept(c,&key,batch,&mut kept).unwrap();}
+        let held=deposits(9,1);
+        if other {write(&Connection::open(c.path().unwrap()).unwrap(),&key,&held).unwrap();} else {write_kept(c,&key,&held,&mut kept).unwrap();}
+        // The same deposit under another transaction is in another bucket: refused, whoever retained the first.
+        let mut moved=held;moved[0].entry.tx_id=Some("elsewhere".into());
+        assert_eq!(write_kept(c,&key,&moved,&mut kept).err().map(|e|e.0),Some("Binance A12 unresolved: canonical identity moved to another legacy bucket".into()),"another connection: {other}");
+        assert_eq!(count(c),7);
+    }
+}
+
+/// Storing a bucket costs the same on a long ledger as on a short one, for a number 1 and an account 2: every reward of a
+/// history is such a bucket.
+#[test]
+fn a_buckets_store_does_not_grow_with_the_ledger() {
+    use std::sync::{Arc,atomic::{AtomicUsize,Ordering::Relaxed}};
+    for second in [false,true] {
+        let steps=|total:usize| {
+            let (dir,o,s)=common::install();let c=&o.primary;let _lock=claim(c,dir.path());
+            let two=common::two_accounts::Two::venue(c,&common::seed::cipher(),&s,"Exchanges::Binance","Binance");
+            let key=if second {sync::load_key_of(c,two.keys[1],&["Exchanges::Binance"]).unwrap()} else {sync::load_key_of(c,two.keys[0],&["Exchanges::Binance"]).unwrap()};
+            assert_eq!(key.scope.member.is_some(),second);
+            let tx=c.unchecked_transaction().unwrap();
+            for i in 0..total {
+                let id=format!("t{i}");
+                c.execute("INSERT INTO account_transactions (user_id,api_key_id,exchange_id,entry_type,base_currency,base_amount,tx_id,transacted_at,raw_data,manual_values,transfer_link_rejected,created_at,updated_at) VALUES (?1,?2,?3,0,'BTC',1,?4,'2026-08-17 10:00:00','{}','{}',0,'2026-08-17 10:00:00','2026-08-17 10:00:00')",
+                    params![key.user_id,key.id,key.exchange_id,key.scope.stored(Some(&id))]).unwrap();
+                deltabadger::venue_ids::after_insert(c,&key.scope,c.last_insert_rowid(),Some(&id)).unwrap();
+            }
+            tx.commit().unwrap();
+            let mut kept=writer::Retained::default();
+            write_kept(c,&key,&pair("p0","ETH"),&mut kept).unwrap();
+            let (n,counted)=(Arc::new(AtomicUsize::new(0)),pair("p1","SOL"));let seen=n.clone();
+            let counted:Vec<_>=counted.into_iter().map(|mut i|{i.entry.tx_id=i.entry.tx_id.map(|t|t.replace("detail","other").as_str().into());i}).collect();
+            c.progress_handler(10,Some(move || {seen.fetch_add(10,Relaxed);false}));
+            let out=write_kept(c,&key,&counted,&mut kept);
+            c.progress_handler(0,None::<fn()->bool>);
+            assert_eq!(out.unwrap().imported,2);n.load(Relaxed)
+        };
+        let (short,long)=(steps(100),steps(3000));
+        println!("second account {second}: {short} steps at 100 rows, {long} at 3,000");
+        assert!(long<short*2,"second account {second}: {short} then {long} steps");
+    }
+}
+
+/// A slice that wrote 2,000 buckets is verified, then the next is previewed: a row of the first changed in between ends the
+/// run, and the account is not repaired until a run finds it whole.
+#[tokio::test(flavor="current_thread")]
+async fn a_repaired_row_changed_between_two_slices_ends_the_run() {
+    use deltabadger::jobs::{state,Outcome};
+    struct Many;
+    impl repair::HistoryReader for Many {
+        async fn read(&self,_:&sync::Key,_:&deltabadger::crypto::Credentials,_:Option<&str>,_:&dyn deltabadger::engine::Clock,_:DateTime<Utc>)->repair::Evidence {
+            repair::Evidence::new(deposits(0,2005),vec![])
+        }
+    }
+    let (dir,o,s)=common::install();key(&o.primary,&s);let _lock=claim(&o.primary,dir.path());
+    let path=dir.path().join("production.sqlite3");
+    let web=Connection::open(&path).unwrap();web.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let editing=async {
+        loop {
+            if count(&web)==2000 {break}
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        web.execute("UPDATE account_transactions SET manual_values='{\"edited\":1}' WHERE id=(SELECT min(id) FROM account_transactions)",[]).unwrap();
+    };
+    let job=repair::HistoryRepair::new(Many);
+    let (out,())=tokio::join!(run_repair(&job,o.primary),editing);
+    assert!(matches!(out,Outcome::Transient(_)),"{out:?}");
+    let repaired=||state::read(&web,repair::JOB,Some(&repair::REPAIR_VERSION.to_string())).unwrap().last_success_at.is_some();
+    assert!(!repaired());
+    assert!(web.query_row("SELECT EXISTS(SELECT 1 FROM app_configs WHERE key LIKE 'rust_binance_a12_v1:repair:%:windows')",[],|r|r.get::<_,bool>(0)).unwrap(),"the pages behind the journals");
+    assert_eq!(run_repair(&job,Connection::open(&path).unwrap()).await,Outcome::Done);
+    assert_eq!((count(&web),repaired()),(2005,true));
 }

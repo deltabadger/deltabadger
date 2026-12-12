@@ -993,6 +993,7 @@ fn repair_binance_history(env:&dyn Fn(&str)->Option<String>)->i32 {
         let venue=BinanceVenue::new(transport,binance::host(&key.exchange_type).expect("supported venue").0,&credentials.secret).background();
         repair::fetch(&venue,&SystemClock,cutoff,key.exchange_type==binance::BINANCE_US,Pacing::LIVE).await
     });
+    let fetched=std::sync::Arc::new(fetched);
     let m=approved.unwrap_or_else(||repair::dry_run(c,&cipher,&key,&version,cutoff,&fetched).unwrap_or_else(|e|fail(&e.0)));
     if mode=="--dry-run" {
         let mut file=new_file(options["--manifest"]).unwrap_or_else(|_|fail("manifest must be a new writable file"));
@@ -1001,7 +1002,7 @@ fn repair_binance_history(env:&dyn Fn(&str)->Option<String>)->i32 {
     } else {
         repair::validate(c,&cipher,&key,&m,options["--approve"],&fetched).unwrap_or_else(|e|fail(&e.0));
         let mut inserted=0;
-        let mut session=repair::ApplySession::new(&m,options["--approve"],&fetched).unwrap_or_else(|e|fail(&e.0));
+        let mut session=repair::ApplySession::new(std::sync::Arc::new(m.clone()),options["--approve"],fetched.clone()).unwrap_or_else(|e|fail(&e.0));
         for n in 0..m.batches.len() {inserted+=session.apply_batch(c,&cipher,&key,n).unwrap_or_else(|e|fail(&e.0));}
         session.verify(c,&cipher,&key).unwrap_or_else(|e|fail(&e.0));
         println!("inserted {inserted} rows; committed batches verified");

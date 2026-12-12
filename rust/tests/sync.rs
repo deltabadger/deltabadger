@@ -3042,6 +3042,37 @@ async fn a_due_job_runs_while_a_binance_read_waits() {
     assert!(!ends.is_empty() && ends.iter().all(|end| *end <= clock.0.timestamp_millis()), "{ends:?}");
 }
 
+/// The history repair reads the same history. It waits for an import that is being read, so the import is stored first, and
+/// is woken once the import has ended, stored or failed.
+#[tokio::test(flavor = "current_thread")]
+async fn the_history_repair_waits_for_a_binance_read() {
+    use deltabadger::sync::binance_repair::{HistoryRepair, JOB, REPAIR_VERSION};
+    for fails in [false, true] {
+        let delay = std::time::Duration::from_secs(3);
+        let trades = if fails { wiremock::ResponseTemplate::new(400).set_body_json(json!({ "code": -1100, "msg": "no" })) } else { wiremock::ResponseTemplate::new(200).set_body_json(json!([])) };
+        let t = beside(&["BTCUSDT"], trades.set_delay(delay)).await;
+        let sched = t.scheduler(t.job(), vec![Box::new(HistoryRepair::new(LocalBinance(t.server.uri())))], None);
+        let wakers = sched.wakers();
+        let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let (key, version) = (t.s.api_key_id.to_string(), REPAIR_VERSION.to_string());
+        let repaired = || deltabadger::jobs::state::read(&t.db(), JOB, Some(&version)).unwrap().last_success_at.is_some();
+        let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+            wakers.wake(jobs::LEDGER_SYNC, Some(&key), None);
+            until(|| async { t.asked("/api/v3/myTrades").await > 0 }).await;
+            let asked = t.asked("/sapi/v1/capital/deposit/hisrec").await;
+            wakers.wake(JOB, Some(&version), None);
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            assert_eq!((t.asked("/sapi/v1/capital/deposit/hisrec").await, repaired(), t.stored()), (asked, false, 0), "nothing read by the repair beside the import");
+            until(|| async { repaired() }).await;
+            stop.send(true).unwrap();
+        });
+        ended.unwrap();
+        assert_eq!(t.stored(), 1, "failed import: {fails}");
+        assert_eq!(record(t.dir.path(), jobs::LEDGER_SYNC, t.s.api_key_id)[2] != "none", fails, "the import's own outcome");
+    }
+}
+
 /// Wakes while the read waits start no second read: an idle READ_DONE reads nothing more, and orders that arrived meanwhile
 /// run once after the store, as orders: one narrow read (it asks no pair: none was traded, no bot order is stored).
 #[tokio::test(flavor = "current_thread")]

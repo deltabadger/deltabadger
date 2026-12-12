@@ -48,6 +48,7 @@ use crate::venue::http::Transport;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{params, Connection};
 use serde_json::Value;
+use sha2::Digest;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -400,7 +401,39 @@ fn held(text: &str) -> Result<Vec<String>, Fail> {
 }
 
 /// `seen`: the newest row time 2.x's read of the same venue returns (AccountTransactionSync's `max_seen`).
-pub(crate) struct Fetched { entries: Vec<Entry>, identities: Vec<(usize, Input)>, pending: Option<DateTime<Utc>>, seen: Option<DateTime<Utc>> }
+pub(crate) struct Fetched { entries: Vec<Packed>, pending: Option<DateTime<Utc>>, seen: Option<DateTime<Utc>> }
+
+/// One row as a read holds it until the whole history is in hand: its venue object as one text, not as the two trees an
+/// `Entry` carries (a trade's 254 bytes took over 3 KB), so a long history fits a small install. `unpack` is the row again.
+/// `guard`: a row with a canonical identity (A12), which the guarded writer stores.
+pub(crate) struct Packed { entry: Entry, raw: Box<str>, guard: Option<Box<Event>> }
+impl Packed {
+    fn new(mut entry: Entry) -> Self {
+        let raw = std::mem::replace(&mut entry.raw, Raw::from_value(Value::Null)).into_verbatim().into();
+        Self { entry, raw, guard: None }
+    }
+    pub(super) fn guarded(Input { entry, event }: Input) -> Self { Self { guard: Some(Box::new(event.seed())), ..Self::new(entry) } }
+    fn unpack(&self) -> Result<Entry, SyncError> {
+        let raw = Raw::parse(&self.raw).and_then(Result::ok).ok_or_else(|| SyncError("a fetched Binance row no longer reads".into()))?;
+        Ok(Entry { raw, ..self.entry.clone() })
+    }
+    /// `unpack` of a guarded row, its identity read again from the row itself.
+    pub(super) fn input(&self) -> Result<Input, SyncError> {
+        let entry = self.unpack()?;
+        let (Some(seed), Some(at)) = (&self.guard, entry.transacted_at) else { return Err(SyncError("a fetched Binance row lost its identity".into())) };
+        let event = seed.legacy(&entry.raw.value, binance_writer::identity_ms(at)).map_err(|reason| SyncError(format!("Binance A12 unresolved: {reason}")))?;
+        Ok(Input { entry, event })
+    }
+    /// The row without its raw record.
+    pub(super) fn entry(&self) -> &Entry { &self.entry }
+    pub(super) fn entry_digest(&self) -> [u8; 32] { sha2::Sha256::digest(format!("{:?}{}", self.entry, self.raw)).into() }
+    pub(super) fn digest(&self) -> String { hex::encode(sha2::Sha256::digest(format!("{:?}{}{}", self.entry, self.raw, serde_json::to_string(&self.guard).expect("event")))) }
+}
+
+/// Refuses a read past MAX_ENTRIES, asked after every page.
+fn bounded(rows: usize) -> Result<(), Fail> {
+    if rows > MAX_ENTRIES { Err((format!("more than {MAX_ENTRIES} ledger entries in one run"), true)) } else { Ok(()) }
+}
 
 /// Every read of the run; no database handle in reach.
 /// `narrow`: an order-woken incremental run, which reads only the traded pairs (`narrow_symbols`).
@@ -414,6 +447,9 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
             .await.unwrap_or_else(|_| Err(("reading the venue's answer was interrupted".into(), true)))
     };
     let mut withdrawal_calls = 0;
+    let mut entries: Vec<Packed> = vec![];
+    // A transfer with no identity refuses the read, once the coins are known.
+    let (mut refused, mut refusals): (Option<Fail>, usize) = (None, 0);
     for (window_start, window_end) in windows(from, ms(now), WINDOW_DAYS) {
         for (path, what) in [(DEPOSITS_PATH, "deposit"), (WITHDRAWALS_PATH, "withdrawal")] {
             let mut offset = 0;
@@ -423,7 +459,11 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
                                  ("limit", PAGE.to_string()), ("recvWindow", READ_RECV_WINDOW.to_string())];
                 let rows = parse(venue.signed_get(path, query, clock.now(), MAX_PAGE_BYTES).await.map_err(|e| (e, false))?, what).await?;
                 for raw in &rows { if path == DEPOSITS_PATH { deposit(raw, &mut t)?; } else { withdrawal(raw, &mut t)?; } }
-                if t.entries.len() > MAX_ENTRIES { return Err((format!("more than {MAX_ENTRIES} ledger entries in one run"), true)); }
+                let source = if path == DEPOSITS_PATH { Source::Deposit } else { Source::Withdrawal };
+                for entry in t.entries.drain(..) {
+                    match identified(entry, source, Context::default()) { Ok(i) => entries.push(Packed::guarded(i)), Err(e) => { refusals += 1; refused.get_or_insert(e); } }
+                }
+                bounded(entries.len() + refusals)?;
                 if rows.len() < PAGE { break; }
                 offset += PAGE;
             }
@@ -446,14 +486,10 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
         let orders: HashSet<(&str, &str)> = start.orders.iter().map(|(b, q)| (b.as_str(), q.as_str())).collect();
         narrow_symbols(&list, &known, &orders, &stored)
     } else { candidate_symbols(&list, &held, &stored, full) };
-    let mut seen = t.entries.iter().filter_map(|e| e.transacted_at).max();
+    let mut seen = entries.iter().filter_map(|e| e.entry.transacted_at).max();
     // 2.x's trade read starts at the floored start (an incremental sync), or reads the latest page (a full one).
     let v2_from = (!full).then(|| from.max(ms(now - Duration::days(LEDGER_WINDOW_DAYS))));
-    let mut identities = t.entries.iter().cloned().enumerate().map(|(n, entry)| {
-        let source = if entry.entry_type == DEPOSIT { Source::Deposit } else { Source::Withdrawal };
-        identified(entry, source, Context::default()).map(|i| (n, i))
-    }).collect::<Result<Vec<_>, _>>()?;
-    let mut entries = t.entries;
+    if let Some(refused) = refused { return Err(refused); }
     let mut calls = 0;
     for name in &candidates {
         let s = &all[name];
@@ -471,21 +507,19 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
                 last = Some(id);
                 let rows = normalize_trade(raw, name, &s.base, &s.quote)?;
                 if let Some(at) = rows[0].transacted_at { read.push((id, at)); }
-                entries.extend(rows);
+                entries.extend(rows.into_iter().map(Packed::new));
             }
-            if entries.len() > MAX_ENTRIES { return Err((format!("more than {MAX_ENTRIES} ledger entries in one run"), true)); }
+            bounded(entries.len())?;
             match (trades.len() < PAGE, last) { (true, _) | (_, None) => break, (false, Some(l)) => from_id = l + 1 }
         }
         let v2_reads = if full { t.coins.contains(&s.base) || balances.contains(&s.base) } else { start.pairs.contains(name) };
         let newest = if v2_reads { v2_trades_seen(start.stored.get(name).map_or(&[][..], Vec::as_slice), &read, v2_from) } else { read.iter().map(|r| r.1).max() };
         seen = seen.max(newest);
     }
-    let (rest, other_identities) = others(venue, clock, pacing, (!full).then_some(from), us, now).await?;
-    seen = seen.max(rest.iter().filter_map(|e| e.transacted_at).max());
-    identities.extend(other_identities.into_iter().map(|(n, i)| (n + entries.len(), i)));
-    entries.extend(rest);
-    if entries.len() > MAX_ENTRIES { return Err((format!("more than {MAX_ENTRIES} ledger entries in one run"), true)); }
-    Ok(Fetched { entries, identities, pending: t.pending, seen })
+    let read = entries.len();
+    others(venue, clock, pacing, (!full).then_some(from), us, now, &mut entries).await?;
+    seen = seen.max(entries[read..].iter().filter_map(|e| e.entry.transacted_at).max());
+    Ok(Fetched { entries, pending: t.pending, seen })
 }
 
 /// One signed GET whose answer is an object.
@@ -523,11 +557,9 @@ fn total(page: &Raw) -> i64 {
 /// #import_convert_trades, #import_fiat_payments, #import_dust_conversions, #import_dividends, #import_earn_rewards and
 /// #import_earn_subscriptions, in 2.x's order, each walked from `since` (a full sync: from the source's opening) to now.
 /// `us`: Binance.US's list (Exchanges::BinanceUs makes every one but #import_dividends a no-op).
-async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, since: Option<i64>, us: bool, now: DateTime<Utc>) -> Result<(Vec<Entry>, Vec<(usize, Input)>), Fail> {
+async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, since: Option<i64>, us: bool, now: DateTime<Utc>, entries: &mut Vec<Packed>) -> Result<(), Fail> {
     let now = ms(now);
     let recv = || ("recvWindow", READ_RECV_WINDOW.to_string());
-    let mut entries = vec![];
-    let mut identities = vec![];
     // The windows of a source Binance.US does not have: none.
     let binance_only = |from: i64, days: i64| if us { vec![] } else { windows(from, now, days) };
     for (call, (start, end)) in binance_only(since.unwrap_or(CONVERT_FROM_MS), CONVERT_DAYS).into_iter().enumerate() {
@@ -545,8 +577,9 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
             (out.tx_id, out.group_id, out.description) = (Some(format!("{quote}-out")), group.clone(), Some("Convert".into()));
             let mut inn = entry(SWAP_IN, &coin(conv, "toAsset", "convert")?, amount(conv, "toAmount", "convert")?, conv, at);
             (inn.tx_id, inn.group_id, inn.description) = (Some(format!("{quote}-in")), group, Some("Convert".into()));
-            entries.extend([out, inn]);
+            entries.extend([out, inn].map(Packed::new));
         }
+        bounded(entries.len())?;
     }
     for (kind, entry_type, prefix, description) in [(0, BUY, "fiat-buy", "Fiat purchase"), (1, SELL, "fiat-sell", "Fiat sale")] {
         for (start, end) in binance_only(since.unwrap_or(HISTORY_FROM_MS), WINDOW_DAYS) {
@@ -565,8 +598,9 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
                     e.fee_amount = Some(amount(pay, "totalFee", "fiat payment")?);
                     (e.quote_currency, e.fee_currency) = (Some(fiat.as_str().into()), Some(fiat.into()));
                     (e.tx_id, e.description) = (Some(format!("{prefix}-{order}")), Some(description.into()));
-                    entries.push(e);
+                    entries.push(Packed::new(e));
                 }
+                bounded(entries.len())?;
                 if rows.is_empty() || (number * FIAT_ROWS) as i64 >= total(&page).max(rows.len() as i64) { break; }
                 number += 1;
             }
@@ -577,8 +611,9 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
         let dribblets = listed(&page, "userAssetDribblets", "dust conversion")?;
         if dribblets.len() >= DUST_LIMIT { return Err(("more dust conversions in one window than Binance answers at once: nothing was stored".into(), true)); }
         for dribblet in &dribblets {
-            for i in repair_map(DUST_PATH, None, dribblet)? { identities.push((entries.len(), i.clone())); entries.push(i.entry); }
+            entries.extend(repair_map(DUST_PATH, None, dribblet)?.into_iter().map(Packed::guarded));
         }
+        bounded(entries.len())?;
     }
 
     // A full answer may be cut short: its window is read again as two disjoint halves, down to a single millisecond.
@@ -599,8 +634,9 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
             let id = text(div.value.get("id")).ok_or_else(|| ("unreadable dividend id".to_string(), true))?;
             let mut e = entry(AIRDROP, &coin(div, "asset", "dividend")?, amount(div, "amount", "dividend")?, div, millis_at(div, &["divTime"], "dividend")?);
             (e.tx_id, e.description) = (Some(format!("dividend-{id}")), div.value.get("enInfo").and_then(Value::as_str).map(str::to_string));
-            entries.push(e);
+            entries.push(Packed::new(e));
         }
+        bounded(entries.len())?;
     }
     let mut calls = 0;
     for (path, _, _, _) in EARN {
@@ -616,14 +652,15 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
                 let rows = listed(&page, "rows", "earn record")?;
                 if rows.is_empty() { break; }
                 for row in &rows {
-                    for i in repair_map(path, *kind, row)? { identities.push((entries.len(), i.clone())); entries.push(i.entry); }
+                    entries.extend(repair_map(path, *kind, row)?.into_iter().map(Packed::guarded));
                 }
+                bounded(entries.len())?;
                 if (current * EARN_SIZE) as i64 >= total(&page) { break; }
                 current += 1;
             }
         } }
     }
-    Ok((entries, identities))
+    Ok(())
 }
 
 /// The maintenance reader shares the exact live mappings, without any live write phases.
@@ -773,28 +810,36 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
     };
     let (prior, raw_watermark) = (start.watermark, start.raw_watermark);
     let key = Arc::new(start.key);
-    let guarded: HashSet<usize> = fetched.identities.iter().map(|(n, _)| *n).collect();
-    let mut batches = match binance_writer::batches(fetched.identities) {
+    let entries = fetched.entries;
+    let guarded = entries.iter().enumerate().filter(|(_, e)| e.guard.is_some()).map(|(n, e)| (n, &e.entry));
+    let mut batches = match binance_writer::batches(guarded) {
         Ok(batches) => batches,
         Err(error) => return fail(error.0, true, false).await,
     };
     let mut identity_outcome = Outcome::default();
-    let entries = Arc::new(fetched.entries);
+    let mut retained = binance_writer::Retained::default();
+    // Stored a unit at a time, each unpacked as it is written (`Progress::over`): every row of this read outside the
+    // guarded writer names its id, so none is judged by another row of the read.
     let mut progress = {
-        let (key, batch) = (key.clone(), entries.clone());
-        phase(db, move |c| Ok(Progress::new(ledger::asset_rule(c, key.exchange_id, &key.exchange_type)?, ledger::stored_merged(c, &key)?, batch))).await?
+        let key = key.clone();
+        phase(db, move |c| Ok(Progress::new(ledger::asset_rule(c, key.exchange_id, &key.exchange_type)?, ledger::stored_merged(c, &key)?, Arc::default()))).await?
     };
     let mut from_entry = 0;
     while from_entry < entries.len() {
         if let Some(batch) = batches.remove(&from_entry) {
             // Stamped when stored, not when the read began: a read across midnight invalidates from the store's day, and
             // keeps the snapshots the runner published for the new day meanwhile.
+            let batch = batch.into_iter().map(|n| entries[n].input()).collect::<Result<Vec<_>, _>>()?;
             let (key, stored_at) = (key.clone(), clock.now());
+            // (A failed write ends the import, and the retained history it was handed goes with it.)
             let out = match super::commit_bots_for_ciphered(db, version, move |c, cipher| {
+                retained.check(c)?;
                 super::cache::mark_ledger_partial(c, key_id, stored_at)?;
-                binance_writer::store(c, cipher, &key, &batch, stored_at).map(|out| (out, false))
+                let (out, added) = binance_writer::store_with(c, cipher, &key, &batch, &mut retained, stored_at)?;
+                retained.settle(c, added)?;
+                Ok(((out, retained), false))
             }).await {
-                Ok(out) => out,
+                Ok((out, kept)) => { retained = kept; out }
                 Err(error) if error.0.starts_with("Binance A12 unresolved:") => return fail(error.0, true, false).await,
                 Err(error) => return Err(error),
             };
@@ -802,11 +847,12 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
             identity_outcome.duplicates += out.duplicates;
             identity_outcome.skipped += out.skipped;
         }
-        if guarded.contains(&from_entry) { from_entry += 1; continue; }
+        if entries[from_entry].guard.is_some() { from_entry += 1; continue; }
         let (key, mut to) = (key.clone(), from_entry + 1);
-        while to < entries.len().min(from_entry + BATCH) && !guarded.contains(&to) { to += 1; }
-        let at = from_entry;
-        progress = super::commit_for(db, version, move |c| { super::cache::mark_ledger_partial(c, key_id, now)?; ledger::store(c, &key, at..to, None, progress, now) }).await?;
+        while to < entries.len().min(from_entry + BATCH) && entries[to].guard.is_none() { to += 1; }
+        let unit = entries[from_entry..to].iter().map(Packed::unpack).collect::<Result<Vec<_>, _>>()?;
+        let (rows, unit) = (unit.len(), progress.over(Arc::new(unit)));
+        progress = super::commit_for(db, version, move |c| { super::cache::mark_ledger_partial(c, key_id, now)?; ledger::store(c, &key, 0..rows, None, unit, now) }).await?;
         from_entry = to;
     }
     ledger::resolve_recent(db, version, &key, progress.assets.clone(), now).await?;
