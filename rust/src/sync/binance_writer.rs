@@ -56,17 +56,20 @@ pub(super) fn namespace(key: &Key) -> String {
 }
 /// SQL: the key's account's rows of `account_transactions` (#710).
 fn mine(key: &Key) -> String { key.scope.rows("account_transactions") }
+/// `mine`, asked of each row another index found: `mine` itself lists the whole of an account 2+.
+fn mine_of_row(key: &Key) -> String { format!("{} IS {}",key.scope.member_sql("account_transactions"),key.scope.member.map_or("NULL".into(),|n|n.to_string())) }
 pub(super) fn bucket_id(e: &Entry) -> Result<String,SyncError> {
     let id=e.tx_id.as_deref().filter(|s|!s.trim().is_empty()).ok_or_else(||refused("missing legacy bucket"))?;
     Ok(if id.starts_with("dust-") { id.strip_suffix("-in").or_else(||id.strip_suffix("-out")).unwrap_or(id) }else{id}.into())
 }
 /// Preserve complete legacy collision buckets across bounded write transactions.
-pub(crate) fn batches(input: Vec<(usize, Input)>) -> Result<BTreeMap<usize, Vec<Input>>, SyncError> {
-    let mut groups: BTreeMap<String, (usize, usize, Vec<Input>)> = BTreeMap::new();
-    for (n, i) in input {let group=groups.entry(bucket_id(&i.entry)?).or_insert_with(|| (n,n,vec![]));group.1=n;group.2.push(i);}
+/// `input`: the guarded entries with their places in the read; each batch is named by those places.
+pub(crate) fn batches<'a>(input: impl Iterator<Item = (usize, &'a Entry)>) -> Result<BTreeMap<usize, Vec<usize>>, SyncError> {
+    let mut groups: BTreeMap<String, (usize, usize, Vec<usize>)> = BTreeMap::new();
+    for (n, e) in input {let group=groups.entry(bucket_id(e)?).or_insert_with(|| (n,n,vec![]));group.1=n;group.2.push(n);}
     if groups.values().any(|(_, _, g)| g.len() > LIMIT) { return Err(refused("collision bucket exceeds bound")); }
     let mut groups:Vec<_>=groups.into_values().collect();groups.sort_by_key(|(first,_,_)|*first);
-    let mut batches:BTreeMap<usize,Vec<Input>>=BTreeMap::new();let mut end=None;
+    let mut batches:BTreeMap<usize,Vec<usize>>=BTreeMap::new();let mut end=None;
     for (first,last,mut group) in groups {
         if batches.last_key_value().is_some_and(|(_,b)|end==Some(first) && b.len()+group.len()<=100) {
             batches.last_entry().unwrap().get_mut().append(&mut group);
@@ -141,23 +144,94 @@ fn for_each_bucket(c: &Connection, key: &Key, mut f: impl FnMut(Bucket)) -> Resu
     pending.map_or(Ok(()),Err)
 }
 
+/// What `store` reads of the account's whole retained history: the bucket each retained identity is in, the pair each file
+/// group is claimed by, and the ledger's id-less rows. A caller with many calls keeps it between them (read again for each
+/// bucket, a long history's cost was its square); it stands only while nothing but those calls wrote (`check`), and what a
+/// call adds joins it once written (`Added`).
+#[derive(Default)]
+pub struct Retained { wanted: Option<HashSet<String>>, read: bool, at: HashMap<[u8;32],[u8;32]>, claims: HashMap<String,String>, refusal: Option<&'static str>, idless: Vec<Idless>,
+    stamp: Option<(usize,u64,i64)> }
+/// What one `store` wrote that a kept `Retained` must know.
+#[derive(Default)]
+pub struct Added { at: Vec<([u8;32],[u8;32])>, claims: Vec<(String,Option<String>)> }
+/// An id-less ledger row as the twin checks read it. `at`: unreadable, its text. `raw_id`: its raw record's id, None for an
+/// unreadable record.
+struct Idless { id: i64, kind: i64, coin: String, at: Result<DateTime<Utc>,String>, raw_id: Option<Value>, accepted: bool }
+fn sha(text: &str) -> [u8;32] { Sha256::digest(text.as_bytes()).into() }
+/// An identity retained in two buckets: in another bucket than any input's.
+const SPLIT: [u8;32] = [0;32];
+/// The connection, its changes and the other connections' commits, read inside a transaction: equal, nothing wrote between.
+fn stamp(c: &Connection) -> rusqlite::Result<(usize,u64,i64)> {
+    Ok((c as *const Connection as usize,c.total_changes(),c.query_row("PRAGMA data_version",[],|r|r.get(0))?))
+}
+thread_local! {
+    /// Reads of a whole retained history on this thread (tests).
+    #[doc(hidden)]
+    pub static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+impl Retained {
+    /// For one call storing `input`: only the identities it names are kept (#1118).
+    fn of(input: &[Input]) -> Self { Self{wanted:Some(input.iter().filter_map(|i|i.event.key().map(|k|k.digest())).collect()),..Self::default()} }
+    /// Read again at the next call if anything else wrote since `settle`. Asked first in the call's transaction.
+    pub fn check(&mut self, c: &Connection) -> rusqlite::Result<()> { if self.stamp!=Some(stamp(c)?) {self.read=false;} Ok(()) }
+    /// The last word of the call's transaction. A transaction that then fails takes this history with it.
+    pub fn settle(&mut self, c: &Connection, added: Added) -> rusqlite::Result<()> { self.add(added);self.stamp=Some(stamp(c)?);Ok(()) }
+    /// What a committed call added.
+    pub fn add(&mut self, added: Added) {
+        for (digest,legacy) in added.at {self.place(digest,legacy);}
+        for (group,pair) in added.claims {self.claim(group,pair);}
+    }
+    fn place(&mut self, digest: [u8;32], legacy: [u8;32]) { self.at.entry(digest).and_modify(|l|if *l!=legacy {*l=SPLIT}).or_insert(legacy); }
+    /// D-BINANCE-DUST-CSV-TWIN: one group, one pair. Anything else refuses every call, in the order the claims were read.
+    fn claim(&mut self, group: String, pair: Option<String>) {
+        let wrong=match pair {None=>Some("unreadable identity metadata"),Some(pair)=>self.claims.insert(group,pair.clone()).is_some_and(|q|q!=pair).then_some("possible nil-ID/CSV twin")};
+        self.refusal=self.refusal.or(wrong);
+    }
+    fn read(&mut self, c: &Connection, key: &Key) -> Result<(),SyncError> {
+        if self.read {return Ok(())}
+        SCANS.set(SCANS.get()+1);
+        let mut new=Self{wanted:self.wanted.take(),stamp:self.stamp,..Self::default()};
+        let out=new.fill(c,key);
+        if out.is_err() {self.wanted=new.wanted;} else {new.read=true;*self=new;}
+        out
+    }
+    fn fill(&mut self, c: &Connection, key: &Key) -> Result<(),SyncError> {
+        for_each_bucket(c,key,|b| {
+            let legacy=sha(&b.legacy);
+            for k in b.bindings.iter().filter_map(|a|a.event.key()) {if self.wanted.as_ref().is_none_or(|w|w.contains(&k.digest())) {self.place(sha(k.tuple()),legacy);}}
+            for t in b.file_twins {self.claim(t.group,t.event.pair_key().map(|p|p.tuple().to_string()));}
+        })?;
+        let mut s=c.prepare(&format!("SELECT id,entry_type,base_currency,transacted_at,raw_data,{} FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND {} ORDER BY id",
+            accepted_sql(c)?,mine(key),key.scope.id_less("account_transactions")))?;
+        self.idless=s.query_map(params![key.user_id,key.exchange_id],|r| {
+            let (at,raw)=(r.get::<_,String>(3)?,r.get::<_,String>(4)?);
+            Ok(Idless{id:r.get(0)?,kind:r.get(1)?,coin:r.get(2)?,at:crate::codec::parse_time(&at).map_err(|_|at),
+                raw_id:serde_json::from_str::<Value>(&raw).ok().map(|raw|json!(super::binance_ledger::text(raw.get("id")))),accepted:r.get(5)?})
+        })?.collect::<Result<_,_>>()?;
+        Ok(())
+    }
+}
+/// #710 7a rule Q3: a row the user imported past the retained-id warning is a plain file row: never a twin.
+fn accepted_sql(c: &Connection) -> Result<String,SyncError> {
+    Ok(if crate::tracker::import::origins_ready(c)? {format!("EXISTS(SELECT 1 FROM import_row_origins o WHERE o.transaction_id=account_transactions.id AND o.import_kind='{}')",crate::tracker::import::BINANCE_ACCEPTED)}else{"0".into()})
+}
+
 /// All rows, aliases, journal after-images, the marker and invalidation share the caller's fence.
 /// Existing rows are only read. Suppressions are checked before legacy matching or insertion.
 pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Input], now: DateTime<Utc>) -> Result<Outcome,SyncError> {
+    Ok(store_with(c,cipher,key,input,&mut Retained::of(input),now)?.0)
+}
+/// `store` for a caller that keeps what it reads of the retained history between calls.
+pub fn store_with(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Input], retained: &mut Retained, now: DateTime<Utc>) -> Result<(Outcome,Added),SyncError> {
     ownership(c,cipher,key)?;
-    // #1118: of the retained bindings, only those an input's identity names (and where), and every file twin's claim.
-    let wanted:HashSet<_>=input.iter().filter_map(|i|i.event.key().map(|k|k.digest())).collect();
-    let (mut moved_from,mut twins)=(vec![],vec![]);
-    for_each_bucket(c,key,|b| {
-        for a in &b.bindings {if let Some(d)=a.event.key().map(|k|k.digest()).filter(|d|wanted.contains(d)) {moved_from.push((d,b.legacy.clone()));}}
-        twins.extend(b.file_twins.into_iter().map(|t|(t.group,t.event.pair_key().map(|p|p.tuple().to_string()))));
-    })?;
+    retained.read(c,key)?;
+    let mut added=Added::default();
     let mut groups:BTreeMap<String,(usize,Vec<&Input>)>=BTreeMap::new();
     for (n,i) in input.iter().enumerate() {if i.event.key().is_none() {return Err(refused("missing stable identity"))}
         let at=i.entry.transacted_at.ok_or_else(||refused("missing time"))?;
         if !i.event.legacy(&i.entry.raw.value,identity_ms(at)).is_ok_and(|e|e.equivalent(&i.event)) {return Err(refused("input context disagrees with raw identity"))}
         let legacy=bucket_id(&i.entry)?;
-        if moved_from.iter().any(|(d,l)|l!=&legacy && *d==i.event.key().unwrap().digest()) {
+        if retained.at.get(&sha(i.event.key().unwrap().tuple())).is_some_and(|l|*l!=sha(&legacy)) {
             return Err(refused("canonical identity moved to another legacy bucket"));
         }
         groups.entry(legacy).or_insert_with(||(n,vec![])).1.push(i);}
@@ -165,11 +239,8 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
     // ponytail: a claim is checked against what is retained and this call, not the whole fetched history: two
     // conversions of one coin's same amount a second apart cannot both happen (the first empties the balance), and the
     // second's bucket is still refused, so nothing wrong is published.
-    let mut claims:std::collections::HashMap<String,String>=std::collections::HashMap::new();
-    for (group,pair) in twins {
-        let pair=pair.ok_or_else(||refused("unreadable identity metadata"))?;
-        if claims.insert(group,pair.clone()).is_some_and(|q|q!=pair) {return Err(refused("possible nil-ID/CSV twin"))}
-    }
+    let mut claims:HashMap<String,String>=HashMap::new();
+    if let Some(why)=retained.refusal {return Err(refused(why))}
     let mut out=Outcome::default();
     let mut groups:Vec<_>=groups.into_iter().collect();groups.sort_by_key(|(_, (n,_))|*n);
     for (legacy,(_,mut items)) in groups {
@@ -179,6 +250,7 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
             order(a).cmp(&order(b))
         });
         let name=format!("{}{}",namespace(key),hash(&legacy));let mut b=load(c,&name,&legacy)?;
+        let (bound,twinned)=(b.bindings.len(),b.file_twins.len());
         let before=serde_json::to_string(&b).expect("bucket");
         let mut live=vec![];
         for i in items {if let Some(a)=b.bindings.iter().find(|a|a.event.key()==i.event.key() && a.suppressed) {
@@ -199,19 +271,34 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
         // 2.x stored an Earn row it read without its purchase/redeem id under its time: the same event, found there too.
         let timed:Vec<String>=live.iter().filter_map(|i|i.event.legacy_time_id(&i.entry.raw.value)).collect();
         let capital_ids:Vec<_>=live.iter().filter(|i|i.event.capital()).map(|i|json!([i.entry.entry_type,super::binance_ledger::text(i.entry.raw.value.get("id"))])).collect();
-        let rid=key.scope.row_id("account_transactions");
-        // #710 7a rule Q3: a row the user imported past the retained-id warning is a plain file row: never a twin.
-        let accepted=if crate::tracker::import::origins_ready(c)? {format!("EXISTS(SELECT 1 FROM import_row_origins o WHERE o.transaction_id=account_transactions.id AND o.import_kind='{}')",crate::tracker::import::BINANCE_ACCEPTED)}else{"0".into()};
-        let mut stmt=c.prepare(&format!("SELECT id,{rid},entry_type,base_currency,transacted_at,raw_data,{accepted} FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND ({rid}=?3 OR {rid}=?4 OR {rid}=?5 OR {rid} IS NULL OR {rid} IN (SELECT value FROM json_each(?7)) OR (json_valid(raw_data) AND json_array(entry_type,CAST(json_extract(raw_data,'$.id') AS TEXT)) IN (SELECT value FROM json_each(?6)))) ORDER BY id",mine(key)))?;
-        let rows=stmt.query_map(params![key.user_id,key.exchange_id,legacy,format!("{legacy}-in"),format!("{legacy}-out"),json!(capital_ids).to_string(),json!(timed).to_string()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,bool>(6)?)))?.collect::<Result<Vec<_>,_>>()?;
+        // The rows one of these ids names, each found by the venue-id index; for capital records, the rows whose raw record
+        // holds one's id; and the id-less rows. All judged in row order.
+        // ponytail: a capital bucket reads every deposit and withdrawal of the account; few beside its trades and rewards.
+        let mut named:BTreeMap<i64,(Option<String>,i64,String,String)>=BTreeMap::new();
+        let row=|r:&rusqlite::Row<'_>|Ok((r.get::<_,i64>(0)?,(r.get::<_,Option<String>>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)));
+        let select=format!("SELECT id,{},entry_type,transacted_at,raw_data FROM account_transactions WHERE user_id=?1 AND exchange_id=?2",key.scope.row_id("account_transactions"));
+        {
+            // (`+`: an account 2+'s ids are its memberships', not the user's index's.)
+            let by_id=if key.scope.member.is_some() {select.replace("user_id=?1 AND exchange_id=?2","+user_id=?1 AND +exchange_id=?2")} else {select.clone()};
+            let mut by_id=c.prepare_cached(&format!("{by_id} AND {} AND {}",key.scope.id_is("account_transactions","?3"),mine_of_row(key)))?;
+            for name in [legacy.clone(),format!("{legacy}-in"),format!("{legacy}-out")].iter().chain(&timed) {
+                for r in by_id.query_map(params![key.user_id,key.exchange_id,name],row)? {let (id,r)=r?;named.insert(id,r);}
+            }
+        }
+        if !capital_ids.is_empty() {
+            let mut by_record=c.prepare_cached(&format!("{select} AND {} AND entry_type IN (4,5) AND json_valid(raw_data) AND json_array(entry_type,CAST(json_extract(raw_data,'$.id') AS TEXT)) IN (SELECT value FROM json_each(?3))",mine(key)))?;
+            for r in by_record.query_map(params![key.user_id,key.exchange_id,json!(capital_ids).to_string()],row)? {let (id,r)=r?;if r.0.is_some() {named.insert(id,r);}}
+        }
+        let mut rows:Vec<_>=named.into_iter().map(|(id,r)|(id,Some(r),None)).chain(retained.idless.iter().map(|r|(r.id,None,Some(r)))).collect();
+        rows.sort_by_key(|r|r.0);
         let mut file_twins=vec![];
-        for (id,txid,kind,coin,at,raw,accepted) in rows {
-            if candidates.iter().any(|a|a.row_id==id) || (accepted && txid.is_none()) {continue}
-            let at=crate::codec::parse_time(&at)?;
-            let decoded=serde_json::from_str::<Value>(&raw).ok();
-            if txid.is_none() {
-                if decoded.as_ref().is_some_and(|raw|capital_ids.contains(&json!([kind,super::binance_ledger::text(raw.get("id"))]))) {return Err(refused("nil-ID row retains this capital identity"))}
-                if live.iter().any(|i|i.entry.entry_type==kind && i.entry.base_currency.as_deref()==Some(&coin) &&
+        for (id,named,idless) in rows {
+            if candidates.iter().any(|a|a.row_id==id) {continue}
+            if let Some(r)=idless {
+                if r.accepted {continue}
+                let (kind,at)=(r.kind,match &r.at {Ok(at)=>*at,Err(text)=>crate::codec::parse_time(text)?});
+                if r.raw_id.as_ref().is_some_and(|id|capital_ids.contains(&json!([kind,id]))) {return Err(refused("nil-ID row retains this capital identity"))}
+                if live.iter().any(|i|i.entry.entry_type==kind && i.entry.base_currency.as_deref()==Some(&r.coin) &&
                     (i.entry.transacted_at.is_some_and(|t|(t-at).num_seconds().abs()<=600) || (kind==5 && i.entry.raw.value["completeTime"].as_str()
                         .and_then(|t|chrono::NaiveDateTime::parse_from_str(t,"%Y-%m-%d %H:%M:%S").ok()).is_none_or(|t|(t.and_utc()-at).num_seconds().abs()<=1)))) {
                     // D-BINANCE-DUST-CSV-TWIN: a dust leg is settled below, exactly or refused.
@@ -219,6 +306,8 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
                     return Err(refused("possible nil-ID/CSV twin"))
                 } continue;
             }
+            let Some((txid,kind,at,raw))=named else {continue};
+            let (at,decoded)=(crate::codec::parse_time(&at)?,serde_json::from_str::<Value>(&raw).ok());
             let raw=decoded.ok_or_else(||refused("unreadable legacy raw data"))?;
             if !ids.contains(txid.as_deref().unwrap()) && !timed.iter().any(|t|Some(t.as_str())==txid.as_deref()) && !capital_ids.contains(&json!([kind,super::binance_ledger::text(raw.get("id"))])) {continue}
             let mut matches:Vec<Event>=live.iter().filter(|i|i.entry.entry_type==kind).filter_map(|i|i.event.legacy(&raw,identity_ms(at)).ok())
@@ -231,7 +320,7 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
             let present=file_dust_twins(c,key,&file_twins,&live,&candidates)?;
             for (pair,group) in &present {
                 // One file pair is one conversion: a group another pair claimed, in any bucket, is the refusal.
-                if claims.insert(group.clone(),pair.clone()).is_some_and(|q|&q!=pair) {return Err(refused("possible nil-ID/CSV twin"))}
+                if retained.claims.get(group).is_some_and(|q|q!=pair) || claims.insert(group.clone(),pair.clone()).is_some_and(|q|&q!=pair) {return Err(refused("possible nil-ID/CSV twin"))}
                 for i in live.iter().filter(|i|i.event.pair_key().is_some_and(|p|p.tuple()==pair.as_str())) {
                     match b.file_twins.iter().find(|t|t.event.key()==i.event.key()) {
                         Some(t) if &t.group!=group || !t.event.equivalent(&i.event) => return Err(refused("possible nil-ID/CSV twin")),
@@ -255,7 +344,8 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
                 Decision::Missing=>{
                     if occupied.contains(e.tx_id.as_deref().unwrap()) {e.tx_id=i.event.sibling_id();}
                     if let Some(group)=i.event.group_id(){
-                        let existing:usize=c.query_row(&format!("SELECT count(*) FROM account_transactions WHERE user_id=?1 AND exchange_id=?2 AND {} AND group_id=?3",mine(key)),params![key.user_id,key.exchange_id,group],|r|r.get(0))?;
+                        // (`+`: by the group's index; the planner's own choice reads the user's whole ledger.)
+                        let existing:usize=c.query_row(&format!("SELECT count(*) FROM account_transactions WHERE +user_id=?1 AND +exchange_id=?2 AND {} AND group_id=?3",mine_of_row(key)),params![key.user_id,key.exchange_id,group],|r|r.get(0))?;
                         let own=b.bindings.iter().filter(|a|a.event.pair_key()==i.event.pair_key() && !a.suppressed).count();
                         if existing!=own {return Err(refused("canonical group already belongs to other rows"))} e.group_id=Some(group.into());
                     }
@@ -269,10 +359,12 @@ pub fn store(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: &[Inp
                 group:after["group_id"].as_str().map(str::to_string),inserted,suppressed:false,suppression_reason:None,after});
         }
         if b.bindings.len()+b.file_twins.len()>LIMIT {return Err(refused("retained bucket exceeds bound"))}
+        added.at.extend(b.bindings[bound..].iter().filter_map(|a|a.event.key().map(|k|(sha(k.tuple()),sha(&b.legacy)))));
+        added.claims.extend(b.file_twins[twinned..].iter().map(|t|(t.group.clone(),t.event.pair_key().map(|p|p.tuple().to_string()))));
         let after=serde_json::to_string(&b).expect("bucket");if after!=before {mark(c,now)?;app_config::set_plain(c,&name,&after,now).map_err(SyncError)?;}
     }
     // Live rows land beside the published walk (its fingerprint moves): the page shows it as updating until the next walk.
-    if out.imported>0 {crate::tracker::invalidate_derived(c,key.user_id,now.date_naive())?;} Ok(out)
+    if out.imported>0 {crate::tracker::invalidate_derived(c,key.user_id,now.date_naive())?;} Ok((out,added))
 }
 
 /// D-BINANCE-DUST-CSV-TWIN: 2.x kept one detail of a dribblet whose details share a transId, and a Binance file stored the

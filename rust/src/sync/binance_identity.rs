@@ -74,6 +74,8 @@ impl Event {
             .map_err(|_|Unread { source: self.source, what: "unreadable retained pair tuple", field: None })?.unwrap_or(Value::Null);
         Self::read(self.source,raw,Context {parent:pair[2][0].as_str(),requested_type:raw["type"].as_str(),occurred_ms:Some(at)})
     }
+    /// What `legacy` rebuilds this event from beside the row it was read from: its source, and a dust leg's pair.
+    pub(crate) fn seed(self) -> Self { Self { source: self.source, key: None, pair: self.pair, evidence: vec![], payload: None } }
     pub(crate) fn equivalent(&self, other: &Self) -> bool { self.same(other) }
     pub(crate) fn capital(&self) -> bool { matches!(self.source,Source::Deposit|Source::Withdrawal) }
     /// Original raw_data is borrowed, never rewritten. Missing stable IDs cannot mint a fallback key.

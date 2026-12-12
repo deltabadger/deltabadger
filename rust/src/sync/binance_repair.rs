@@ -1,14 +1,14 @@
 //! A12 history repair, shared by the versioned background job and operator CLI.
 //! No normal watermark changes or transfer matching.
 //! Preview uses SQLite's consistent backup and the production writer on a private database.
-use super::{binance_writer::{self as writer, Input}, Key, SyncError};
+use super::{binance_ledger::Packed, binance_writer::{self as writer, Input, Retained}, Key, SyncError};
 use crate::{app_config, crypto::Cipher, engine::model::{self, CredentialVersion}, lease};
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// `account_id`: the account (#710; None for a number 1 that has no row yet).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -33,8 +33,12 @@ pub struct Window {
     pub source:String, pub kind:Option<String>, pub start:i64, pub end:i64,
     pub pages:Vec<String>, pub unresolved:Option<String>,
 }
-#[derive(Clone)]
-pub struct Evidence { pub inputs:Vec<Input>, pub coverage:Vec<Window> }
+/// `rows`: every event read, each held small (`Packed`) until its bucket's turn.
+pub struct Evidence { rows:Vec<Packed>, pub coverage:Vec<Window> }
+impl Evidence {
+    pub fn new(inputs:Vec<Input>,coverage:Vec<Window>)->Self { Self{rows:inputs.into_iter().map(Packed::guarded).collect(),coverage} }
+    pub fn inputs(&self)->Result<Vec<Input>,SyncError> { self.rows.iter().map(Packed::input).collect() }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Batch {
     pub bucket:String, pub before:Option<String>, pub after:String, pub inserted:Vec<Value>,
@@ -60,18 +64,21 @@ impl Manifest { pub fn digest(&self)->String { hash(&serde_json::to_string(self)
 fn hash(text:&str)->String { hex::encode(Sha256::digest(text.as_bytes())) }
 fn refuse(reason:&str)->SyncError { SyncError(format!("Binance repair refused: {reason}")) }
 /// The manifest version this build writes and applies (#710: 2 names the account; its images carry it).
-pub const MANIFEST_VERSION:u8=2;
+/// 3: the evidence digest is one of each row's digests.
+pub const MANIFEST_VERSION:u8=3;
 /// Why a manifest of another version is refused, with nothing written.
-pub const OLD_MANIFEST:&str="This repair preview was made before per-account history. Run a fresh preview.";
+pub const OLD_MANIFEST:&str="This repair preview was made by another version. Run a fresh preview.";
 fn current(m:&Manifest)->Result<(),SyncError> { if m.version==MANIFEST_VERSION {Ok(())} else {Err(SyncError(OLD_MANIFEST.into()))} }
 fn bucket_name(key:&Key,bucket:&str)->String { format!("{}{}",writer::namespace(key),hash(bucket)) }
 fn journal(digest:&str,n:usize)->String { format!("rust_binance_a12_v1:repair:{digest}:{n}") }
-fn groups(e:&Evidence)->Result<BTreeMap<String,Vec<Input>>,SyncError> {
-    let mut out=BTreeMap::<String,Vec<Input>>::new();
-    for i in &e.inputs {out.entry(writer::bucket_id(&i.entry)?).or_default().push(i.clone());} Ok(out)
+/// The rows of each collision bucket, by their place in the evidence.
+fn groups(e:&Evidence)->Result<BTreeMap<String,Vec<usize>>,SyncError> {
+    let mut out=BTreeMap::<String,Vec<usize>>::new();
+    for (n,row) in e.rows.iter().enumerate() {out.entry(writer::bucket_id(row.entry())?).or_default().push(n);} Ok(out)
 }
+fn bucket(e:&Evidence,rows:&[usize])->Result<Vec<Input>,SyncError> { rows.iter().map(|n|e.rows[*n].input()).collect() }
 fn evidence_digest(e:&Evidence)->String {
-    let mut rows:Vec<_>=e.inputs.iter().map(|i|format!("{:?}:{}",i.entry,serde_json::to_string(&i.event).expect("event"))).collect();
+    let mut rows:Vec<_>=e.rows.iter().map(Packed::digest).collect();
     rows.sort();hash(&json!([e.coverage,rows]).to_string())
 }
 fn metadata(c:&Connection,key:&Key)->Result<BTreeMap<String,String>,SyncError> {
@@ -94,18 +101,46 @@ fn require_scope(c:&Connection,key:&Key)->Result<(),SyncError> {
 fn integrity(c:&Connection)->Result<(),SyncError> {
     if c.query_row("PRAGMA quick_check",[],|r|r.get::<_,String>(0))?!="ok" || c.prepare("PRAGMA foreign_key_check")?.exists([])? {return Err(refuse("database integrity check failed"))} Ok(())
 }
-fn covers(w:&Window,i:&Input)->bool {
+/// What every slice and session reads of one evidence, worked out once.
+struct Prepared { evidence:Arc<Evidence>, digest:String, groups:BTreeMap<String,Vec<usize>>,
+    /// The identities read in two buckets: they settle neither.
+    split:std::collections::HashSet<[u8;32]> }
+fn identity(i:&Input)->Option<[u8;32]> { i.event.key().map(|k|Sha256::digest(k.tuple().as_bytes()).into()) }
+impl Prepared {
+    fn of(evidence:Arc<Evidence>)->Result<Self,SyncError> {
+        let groups=groups(&evidence)?;
+        let mut first=std::collections::HashMap::<[u8;32],&str>::new();let mut split=std::collections::HashSet::new();
+        for (name,rows) in &groups {for k in bucket(&evidence,rows)?.iter().filter_map(identity) {if *first.entry(k).or_insert(name)!=name.as_str() {split.insert(k);}}}
+        drop(first);
+        Ok(Self{digest:evidence_digest(&evidence),groups,split,evidence})
+    }
+}
+/// Where the slice before ended: its last bucket, its windows as it left them, and the ledger and buckets it verified.
+struct After { bucket:String, coverage:Vec<Window>, rows:BTreeMap<i64,String>, retained:BTreeMap<String,String> }
+/// Dropped with the run that started a preview: the preview ends at its next bucket.
+struct Cancel(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for Cancel { fn drop(&mut self) {self.0.store(true,std::sync::atomic::Ordering::Relaxed);} }
+/// Where an event is read: its endpoint, its record's type and its time.
+struct Place { path:&'static str, kind:Option<String>, at:i64 }
+fn place(i:&Input)->Option<Place> {
     use super::binance_ledger as b;
-    let Some(k)=i.event.key() else{return false};let tuple:Value=serde_json::from_str(k.tuple()).expect("canonical tuple");
+    let tuple:Value=serde_json::from_str(i.event.key()?.tuple()).expect("canonical tuple");
     let path=match tuple[1].as_str().unwrap_or("") {"deposit"=>b::DEPOSITS_PATH,"withdrawal"=>b::WITHDRAWALS_PATH,"dust-in"|"dust-out"=>b::DUST_PATH,
         prefix=>b::EARN.iter().find(|e|e.2==prefix).map_or("",|e|e.0)};
-    w.source==path && w.kind.as_deref().is_none_or(|kind|i.entry.raw.value["type"].as_str()==Some(kind)) && i.entry.transacted_at.is_some_and(|t|{let at=writer::identity_ms(t);at>=w.start && at<=w.end})
+    Some(Place{path,kind:i.entry.raw.value["type"].as_str().map(str::to_string),at:writer::identity_ms(i.entry.transacted_at?)})
 }
-fn unresolved_windows(m:&mut Manifest,input:&[Input],reason:&str) {
-    for w in &mut m.coverage {if w.unresolved.is_none() && input.iter().any(|i|covers(w,i)) {w.unresolved=Some(reason.into());}}
+fn covers(w:&Window,places:&[Place])->bool {
+    places.iter().any(|p|w.source==p.path && w.kind.as_deref().is_none_or(|kind|p.kind.as_deref()==Some(kind)) && p.at>=w.start && p.at<=w.end)
+}
+fn unresolved_windows(m:&mut Manifest,places:&[Place],reason:&str) {
+    for w in &mut m.coverage {if w.unresolved.is_none() && covers(w,places) {w.unresolved=Some(reason.into());}}
 }
 /// No source writes, including a marker, checkpoint, timestamp or cache change.
-pub fn dry_run(c:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,cutoff:DateTime<Utc>,e:&Evidence)->Result<Manifest,SyncError> {
+pub fn dry_run(c:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,cutoff:DateTime<Utc>,e:&Arc<Evidence>)->Result<Manifest,SyncError> {
+    Ok(preview(&private_copy(c)?,cipher,key,version,cutoff,&Prepared::of(e.clone())?,None,usize::MAX,&Default::default())?.0)
+}
+/// The whole install as it is now, in memory: what a preview writes to.
+fn private_copy(c:&Connection)->Result<Connection,SyncError> {
     let mut copy=Connection::open_in_memory()?;
     // One step: the copy holds one read snapshot, so concurrent engine and web writes (WAL) never restart it.
     match rusqlite::backup::Backup::new(c,&mut copy)?.step(-1)? {
@@ -113,43 +148,66 @@ pub fn dry_run(c:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,
         _=>return Err(refuse("ledger busy; retry")),
     }
     // Foreign keys and the membership triggers checked on the copy as on the install.
-    crate::store::configure(&copy)?;
-    require_ownership(&copy,cipher)?;integrity(&copy)?;
-    if !model::credential_is_current(&copy,version)? {return Err(refuse("credentials changed"))}
-    require_scope(&copy,key)?;
+    crate::store::configure(&copy)?;Ok(copy)
+}
+/// Changed buckets one preview of the job holds: each keeps its after-images until written, some 10 KB.
+const SLICE:usize=2000;
+/// How long one unit of buckets may hold the jobs' database.
+const UNIT:std::time::Duration=std::time::Duration::from_millis(50);
+/// `after`: the slice before; what it verified must still stand, or the run starts over. Ends once `most` buckets change:
+/// the manifest covers the buckets it reached, and the last of them is returned when others are left.
+#[allow(clippy::too_many_arguments)]
+fn preview(copy:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,cutoff:DateTime<Utc>,p:&Prepared,after:Option<&After>,most:usize,cancel:&std::sync::atomic::AtomicBool)->Result<(Manifest,Option<String>),SyncError> {
+    let e=p.evidence.as_ref();
+    require_ownership(copy,cipher)?;integrity(copy)?;
+    if !model::credential_is_current(copy,version)? {return Err(refuse("credentials changed"))}
+    require_scope(copy,key)?;
     let mut m=Manifest{version:MANIFEST_VERSION,user_id:key.user_id,exchange_id:key.exchange_id,account_id:key.scope.member,key_id:key.id,cutoff:cutoff.to_rfc3339(),credential:version.cache_stamp(),
-        evidence:evidence_digest(e),original:rows(&copy)?,retained:metadata(&copy,key)?,coverage:e.coverage.clone(),unresolved:vec![],tally:Tally::default(),batches:vec![]};
+        evidence:p.digest.clone(),original:rows(copy)?,retained:metadata(copy,key)?,coverage:after.map_or_else(||e.coverage.clone(),|a|a.coverage.clone()),unresolved:vec![],tally:Tally::default(),batches:vec![]};
     let mut old=m.original.clone();
     let original_checksum=hash(&json!(m.original).to_string());
-    let grouped=groups(e)?;let mut locations=BTreeMap::<String,std::collections::HashSet<String>>::new();
-    for (bucket,input) in &grouped {for i in input {if let Some(k)=i.event.key(){locations.entry(k.tuple().into()).or_default().insert(bucket.clone());}}}
-    for (bucket,input) in grouped {
-        let name=bucket_name(key,&bucket);let before=app_config::get_plain(&copy,&name).map_err(SyncError)?;
-        let incomplete=e.coverage.iter().any(|w|w.unresolved.is_some() && input.iter().any(|i|covers(w,i)));
-        if incomplete || input.iter().any(|i|i.event.key().is_some_and(|k|locations[k.tuple()].len()>1)) {
-            m.unresolved.push(format!("{}: {}",hash(&bucket),if incomplete {"source coverage is incomplete"}else{"canonical identity appears in multiple buckets"}));tally(&mut m.tally,&input,&old,None)?;unresolved_windows(&mut m,&input,"unresolved collision bucket");continue;
+    // Rows and buckets written since the slice before are this slice's to judge; what that slice verified may not have moved.
+    if after.is_some_and(|a|a.rows.iter().any(|(id,h)|m.original.get(id)!=Some(h)) || a.retained.iter().any(|(k,h)|m.retained.get(k)!=Some(h))) {return Err(refuse("ledger rows or links changed; repeat dry run"))}
+    // Nothing else writes the private copy: its retained history is read once.
+    let mut retained=Retained::default();
+    let mut last:Option<String>=None;
+    for (bucket_id,rows) in &p.groups {
+        if after.is_some_and(|a|*bucket_id<=a.bucket) {continue}
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {return Err(refuse("run ended"))}
+        if m.batches.len()>=most {settled(&m)?;return Ok((m,last))}
+        last=Some(bucket_id.clone());
+        let input=bucket(e,rows)?;let places:Vec<_>=input.iter().filter_map(place).collect();
+        let name=bucket_name(key,bucket_id);let before=app_config::get_plain(copy,&name).map_err(SyncError)?;
+        let incomplete=e.coverage.iter().any(|w|w.unresolved.is_some() && covers(w,&places));
+        if incomplete || input.iter().filter_map(identity).any(|k|p.split.contains(&k)) {
+            m.unresolved.push(format!("{}: {}",hash(bucket_id),if incomplete {"source coverage is incomplete"}else{"canonical identity appears in multiple buckets"}));tally(&mut m.tally,&input,&old,None)?;unresolved_windows(&mut m,&places,"unresolved collision bucket");continue;
         }
-        let tx=model::immediate(&copy)?;
+        let tx=model::immediate(copy)?;
         let fenced=model::fence_versions(&tx,std::slice::from_ref(version))?;
-        let _guard=AppendOnly::new(&copy);
-        let out=match writer::store(&fenced,cipher,key,&input,cutoff) {
+        let _guard=AppendOnly::new(copy);
+        let (out,added)=match writer::store_with(&fenced,cipher,key,&input,&mut retained,cutoff) {
             Ok(out)=>out,
             Err(error) if error.0.starts_with("Binance A12 unresolved:")=> {
-                m.unresolved.push(format!("{}: {}",hash(&bucket),error.0));tally(&mut m.tally,&input,&old,None)?;unresolved_windows(&mut m,&input,"unresolved collision bucket");continue;
+                m.unresolved.push(format!("{}: {}",hash(bucket_id),error.0));tally(&mut m.tally,&input,&old,None)?;unresolved_windows(&mut m,&places,"unresolved collision bucket");continue;
             }, Err(error)=>return Err(error),
         };
         let after=app_config::get_plain(&fenced,&name).map_err(SyncError)?;
         tally(&mut m.tally,&input,&old,after.as_deref())?;
-        if out.skipped>0 {unresolved_windows(&mut m,&input,"intentionally suppressed; unrecovered");}
+        if out.skipped>0 {unresolved_windows(&mut m,&places,"intentionally suppressed; unrecovered");}
         if after!=before {
             let inserted=new_rows(&fenced,old.last_key_value().map_or(0,|(id,_)|*id))?;
             for row in &inserted {old.insert(row["id"].as_i64().expect("row id"),hash(&row.to_string()));}
-            m.batches.push(Batch{bucket,before,after:after.ok_or_else(||refuse("missing writer journal"))?,inserted,
-                coverage:m.coverage.iter().filter(|w|input.iter().any(|i|covers(w,i))).cloned().collect(),
+            m.batches.push(Batch{bucket:bucket_id.clone(),before,after:after.ok_or_else(||refuse("missing writer journal"))?,inserted,
+                // The pages' hashes stay with the manifest's own windows: a copy for every bucket was most of a journal.
+                coverage:m.coverage.iter().filter(|w|covers(w,&places)).map(|w|Window{pages:vec![],..w.clone()}).collect(),
                 original_checksum:original_checksum.clone()});
         }
-        tx.commit()?;
+        tx.commit()?;retained.add(added);
     }
+    settled(&m)?;Ok((m,None))
+}
+/// Every event fetched is counted once, in number and in amount.
+fn settled(m:&Manifest)->Result<(),SyncError> {
     if m.tally.fetched!=m.tally.missing+m.tally.present+m.tally.suppressed+m.tally.unresolved {return Err(refuse("coverage equality failed"))}
     for sums in m.tally.amounts.values() {
         let value=|category:&str|crate::v2::BigDec::parse(sums.get(category).map_or("0",String::as_str)).map_err(|_|refuse("invalid sum"));
@@ -157,7 +215,7 @@ pub fn dry_run(c:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,
         for category in ["missing","present","suppressed","unresolved"] {parts=&parts+&value(category)?;}
         if parts!=value("fetched")? {return Err(refuse("decimal coverage equality failed"))}
     }
-    Ok(m)
+    Ok(())
 }
 // Count canonical identities, not repeated page observations, and partition exact source amounts.
 fn tally(t:&mut Tally,input:&[Input],old:&BTreeMap<i64,String>,after:Option<&str>)->Result<(),SyncError> {
@@ -220,15 +278,20 @@ impl Drop for AppendOnly<'_> {
 /// other-connection writes; the address binds the cache to the connection that was actually checked.
 /// Never persisted: after a crash the first batch validates the durable checkpoints again.
 pub struct ApplySession {
-    approved:String, manifest:std::sync::Arc<Manifest>, grouped:BTreeMap<String,Vec<Input>>,
+    approved:String, manifest:Arc<Manifest>, prepared:Arc<Prepared>, history:Retained,
     stamp:Option<(usize,u64,i64)>, expected:BTreeMap<i64,String>, retained:BTreeMap<String,String>,
     committed:std::collections::BTreeSet<usize>, checks:usize,
 }
 impl ApplySession {
-    pub fn new(m:&Manifest,approved:&str,e:&Evidence)->Result<Self,SyncError> {
+    pub fn new(manifest:Arc<Manifest>,approved:&str,evidence:Arc<Evidence>)->Result<Self,SyncError> {
+        current(&manifest)?;
+        Self::with(manifest,approved,Arc::new(Prepared::of(evidence)?))
+    }
+    fn with(manifest:Arc<Manifest>,approved:&str,prepared:Arc<Prepared>)->Result<Self,SyncError> {
+        let m=manifest.as_ref();
         current(m)?;
-        if m.digest()!=approved || evidence_digest(e)!=m.evidence {return Err(refuse("approval or fetched evidence changed"))}
-        Ok(Self{approved:approved.into(),manifest:std::sync::Arc::new(m.clone()),grouped:groups(e)?,stamp:None,
+        if m.digest()!=approved || prepared.digest!=m.evidence {return Err(refuse("approval or fetched evidence changed"))}
+        Ok(Self{approved:approved.into(),history:Retained::default(),manifest,prepared,stamp:None,
             expected:BTreeMap::new(),retained:BTreeMap::new(),committed:Default::default(),checks:0})
     }
     #[doc(hidden)]
@@ -264,22 +327,23 @@ impl ApplySession {
         let tx=model::immediate(c)?;let fenced=model::fence_versions(&tx,&[version])?;require_ownership(&fenced,cipher)?;
         require_scope(&fenced,key)?;
         let stamp=Self::stamp(c)?;
-        if self.stamp!=Some(stamp) {self.check(&fenced,key,m)?;}
-        if (0..n).any(|i|!self.committed.contains(&i)) {return Err(refuse("resume batches in manifest order"))}
+        if self.stamp!=Some(stamp) {self.check(&fenced,key,m)?;self.history=Retained::default();}
+        if self.committed.range(..n).count()!=n {return Err(refuse("resume batches in manifest order"))}
         if self.committed.contains(&n) {self.stamp=Some(stamp);return Ok(0)}
         // A failed unit must not leave a reusable validation cache.
         self.stamp=None;
         let name=bucket_name(key,&batch.bucket);
         if app_config::get_plain(&fenced,&name).map_err(SyncError)?!=batch.before {return Err(refuse("bucket or suppression changed; repeat dry run"))}
-        let input=self.grouped.get(&batch.bucket).ok_or_else(||refuse("missing bucket evidence"))?;
+        let input=bucket(&self.prepared.evidence,self.prepared.groups.get(&batch.bucket).ok_or_else(||refuse("missing bucket evidence"))?)?;
         let _guard=AppendOnly::new(c);
-        let out=writer::store(&fenced,cipher,key,input,cutoff)?;
+        let (out,added)=writer::store_with(&fenced,cipher,key,&input,&mut self.history,cutoff)?;
         if app_config::get_plain(&fenced,&name).map_err(SyncError)?.as_deref()!=Some(&batch.after) {return Err(refuse("writer decision changed; repeat dry run"))}
         let inserted=new_rows(&fenced,self.expected.last_key_value().map_or(0,|(id,_)|*id))?;
         if inserted!=batch.inserted || out.imported!=batch.inserted.len() {return Err(refuse("inserted after-image or count changed"))}
         writer::mark(&fenced,cutoff)?;
         app_config::set_plain(&fenced,&journal(&self.approved,n),&serde_json::to_string(batch).expect("batch"),cutoff).map_err(SyncError)?;
         tx.commit()?;
+        self.history.add(added);
         for row in &inserted {self.expected.insert(row["id"].as_i64().expect("row id"),hash(&row.to_string()));}
         self.retained.insert(name,hash(&batch.after));self.committed.insert(n);
         // Keep the data_version read under the transaction, never one read after another writer could commit.
@@ -304,8 +368,8 @@ impl ApplySession {
 
 /// Standalone CLI-compatible unit; callers applying several batches reuse ApplySession.
 #[allow(clippy::too_many_arguments)]
-pub fn apply_batch(c:&Connection,cipher:&Cipher,key:&Key,m:&Manifest,approved:&str,e:&Evidence,n:usize)->Result<usize,SyncError> {
-    ApplySession::new(m,approved,e)?.apply_batch(c,cipher,key,n)
+pub fn apply_batch(c:&Connection,cipher:&Cipher,key:&Key,m:&Manifest,approved:&str,e:&Arc<Evidence>,n:usize)->Result<usize,SyncError> {
+    ApplySession::new(Arc::new(m.clone()),approved,e.clone())?.apply_batch(c,cipher,key,n)
 }
 
 /// Re-fetch every reachable affected source, independent of normal sync watermarks.
@@ -313,9 +377,9 @@ pub fn apply_batch(c:&Connection,cipher:&Cipher,key:&Key,m:&Manifest,approved:&s
 /// never venue response bodies (which can echo credentials).
 pub async fn fetch<T:crate::venue::http::Transport>(venue:&crate::venue::binance::BinanceVenue<T>,clock:&dyn crate::engine::Clock,cutoff:DateTime<Utc>,us:bool,pacing:super::binance_ledger::Pacing)->Evidence {
     use super::binance_ledger as b;
-    // Every entry fetched so far, kept as windows arrive rather than rebuilt for each one.
-    let mut prior=std::collections::HashSet::new();
-    let mut e=Evidence{inputs:vec![],coverage:vec![Window{source:"margin/futures".into(),kind:None,start:b::HISTORY_FROM_MS,end:cutoff.timestamp_millis(),pages:vec![],unresolved:Some("excluded under Q2/Q11; losses unresolved".into())}]};
+    // Every entry fetched so far (its digest), kept as windows arrive rather than rebuilt for each one.
+    let mut prior=std::collections::HashSet::<[u8;32]>::new();
+    let mut e=Evidence{rows:vec![],coverage:vec![Window{source:"margin/futures".into(),kind:None,start:b::HISTORY_FROM_MS,end:cutoff.timestamp_millis(),pages:vec![],unresolved:Some("excluded under Q2/Q11; losses unresolved".into())}]};
     let mut sources=vec![(b::DEPOSITS_PATH,None,b::HISTORY_FROM_MS,89),(b::WITHDRAWALS_PATH,None,b::HISTORY_FROM_MS,89)];
     if !us {
         sources.push((b::DUST_PATH,None,b::DUST_FROM_MS,89));
@@ -360,11 +424,11 @@ pub async fn fetch<T:crate::venue::http::Transport>(venue:&crate::venue::binance
                 for raw in &rows {
                     if dust && !raw.value["userAssetDribbletDetails"].is_array() {w.unresolved=Some("missing dust details".into());break}
                     match b::repair_map(path,kind,raw) {
-                    Ok(inputs) if inputs.iter().all(|i|i.entry.transacted_at.is_some_and(|t|{let at=writer::identity_ms(t);at>=start && at<=end}))=>window_inputs.extend(inputs),
+                    Ok(inputs) if inputs.iter().all(|i|i.entry.transacted_at.is_some_and(|t|{let at=writer::identity_ms(t);at>=start && at<=end}))=>window_inputs.extend(inputs.into_iter().map(Packed::guarded)),
                     _=>{w.unresolved=Some("unresolved identity, pending transfer or out-of-window record".into());break}
                 }}
                 if w.unresolved.is_some(){break}
-                if window_inputs.len()+e.inputs.len()>b::MAX_ENTRIES {w.unresolved=Some("history exceeds run bound".into());break}
+                if window_inputs.len()+e.rows.len()>b::MAX_ENTRIES {w.unresolved=Some("history exceeds run bound".into());break}
                 if !capital && !dust && rows.len()<size && (page*size+rows.len())!=expected_total.unwrap_or(0) {w.unresolved=Some("incomplete page total".into());break}
                 if dust || rows.len()<size || expected_total.is_some_and(|n|(page+1)*size>=n) {break}
                 if page==b::MAX_ENTRIES/size {w.unresolved=Some("page budget exhausted".into());}
@@ -372,9 +436,9 @@ pub async fn fetch<T:crate::venue::http::Transport>(venue:&crate::venue::binance
             if w.unresolved.is_none() {
                 // Inclusive abutting windows can repeat their boundary record. Preserve multiplicity
                 // within an answer: two indistinguishable rewards must still be unresolved.
-                let fresh:Vec<_>=window_inputs.into_iter().filter(|i|!prior.contains(&format!("{:?}",i.entry))).collect();
-                prior.extend(fresh.iter().map(|i|format!("{:?}",i.entry)));
-                e.inputs.extend(fresh);
+                let fresh:Vec<_>=window_inputs.into_iter().map(|row|(row.entry_digest(),row)).filter(|(d,_)|!prior.contains(d)).collect();
+                prior.extend(fresh.iter().map(|(d,_)|*d));
+                e.rows.extend(fresh.into_iter().map(|(_,row)|row));
             }
             e.coverage.push(w);
         }
@@ -442,6 +506,9 @@ impl<R:HistoryReader> HistoryRepair<R> {
             Ok(Some((cutoff,keys)))
         }).await?;
         let Some((cutoff,keys))=start else{return Ok(Outcome::NothingNew)};
+        // A wide import being read beside the runner is stored first (it reads the same history, so little is left to
+        // write here), and wakes this job when it ends.
+        if cx.wakers.repair_waits() {return Ok(Outcome::NothingNew)}
         let mut completed=vec![];let mut inserted=0;let mut unresolved=0;
         for id in keys {
             let captured=cx.db.run(move |c,cipher| {
@@ -459,26 +526,50 @@ impl<R:HistoryReader> HistoryRepair<R> {
             completed.push((key.clone(),version.clone()));
             if done {unresolved+=gaps;continue}
             let (_,proxy)=super::jobs::venue_of(&cx.db,id).await.map_err(|e|e.0)?;
-            let evidence=self.reader.read(&key,&credentials,proxy.as_deref(),cx.clock,cutoff).await;
+            let evidence=Arc::new(self.reader.read(&key,&credentials,proxy.as_deref(),cx.clock,cutoff).await);
             if evidence.coverage.iter().any(|w|w.unresolved.as_deref()==Some("retryable venue read")) {
                 return Err("retryable venue read".into())
             }
-            let key_copy=key.clone();let version_copy=version.clone();
-            let (manifest,mut session)=cx.db.run(move |c,cipher| {
-                let m=dry_run(c,cipher,&key_copy,&version_copy,cutoff,&evidence).map_err(|e|e.0)?;
-                let session=ApplySession::new(&m,&m.digest(),&evidence).map_err(|e|e.0)?;
-                Ok((std::sync::Arc::new(m),session))
-            }).await?;
-            for n in 0..manifest.batches.len() {
-                let key=key.clone();
-                let (next,count)=cx.db.run(move |c,cipher| {
-                    let count=session.apply_batch(c,cipher,&key,n).map_err(|e|e.0)?;Ok((session,count))
-                }).await?;
-                session=next;inserted+=count;
-                // Normal sync's write gap gives other engine and web writers a turn between atomic buckets.
-                tokio::time::sleep(super::WRITE_GAP).await;
-            }
-            let gaps=manifest.unresolved.len()+manifest.coverage.iter().filter(|w|w.unresolved.is_some()).count();
+            // A slice at a time: previewed on a private copy, written, and only then the next.
+            let prepared=Arc::new(tokio::task::spawn_blocking(move ||Prepared::of(evidence)).await.map_err(|e|e.to_string())?.map_err(|e|e.0)?);
+            let mut after:Option<After>=None;let mut open=0;
+            let (session,gaps)=loop {
+                // Only taking the copy holds the jobs' database; the preview works off it.
+                let (copy,cipher)=cx.db.run(|c,cipher|Ok((private_copy(c).map_err(|e|e.0)?,cipher.clone()))).await?;
+                let (key_copy,version_copy,prepared)=(key.clone(),version.clone(),prepared.clone());
+                let cancel=Cancel(Default::default());let ended=cancel.0.clone();
+                let (manifest,mut session,left)=tokio::task::spawn_blocking(move || -> Result<_,String> {
+                    let (m,left)=preview(&copy,&cipher,&key_copy,&version_copy,cutoff,&prepared,after.as_ref(),SLICE,&ended).map_err(|e|e.0)?;
+                    let m=Arc::new(m);
+                    let session=ApplySession::with(m.clone(),&m.digest(),prepared).map_err(|e|e.0)?;
+                    Ok((m,session,left))
+                }).await.map_err(|e|e.to_string())??;
+                drop(cancel);
+                if !manifest.batches.is_empty() {
+                    // The pages the journals' windows were read from, kept once for the slice.
+                    let (name,pages)=(format!("rust_binance_a12_v1:repair:{}:windows",manifest.digest()),serde_json::to_string(&manifest.coverage).expect("windows"));
+                    cx.db.run(move |c,_|app_config::set_plain(c,&name,&pages,now)).await?;
+                }
+                let mut n=0;
+                while n<manifest.batches.len() {
+                    let (key,batches)=(key.clone(),manifest.batches.len());
+                    // Whole buckets, each its own transaction, for one write unit's time.
+                    let (next,to,count)=cx.db.run(move |c,cipher| {
+                        let (began,mut to,mut count)=(std::time::Instant::now(),n,0);
+                        while to<batches && (to==n || began.elapsed()<UNIT) {count+=session.apply_batch(c,cipher,&key,to).map_err(|e|e.0)?;to+=1;}
+                        Ok((session,to,count))
+                    }).await?;
+                    (session,n)=(next,to);inserted+=count;
+                    // Normal sync's write gap gives other engine and web writers a turn between units.
+                    tokio::time::sleep(super::WRITE_GAP).await;
+                }
+                open+=manifest.unresolved.len();
+                let Some(bucket)=left else {break (session,open+manifest.coverage.iter().filter(|w|w.unresolved.is_some()).count())};
+                let key_copy=key.clone();
+                let (rows,retained)=cx.db.run(move |c,cipher| {session.verify(c,cipher,&key_copy).map_err(|e|e.0)?;Ok((session.expected,session.retained))}).await?;
+                after=Some(After{bucket,coverage:manifest.coverage.clone(),rows,retained});
+            };
+            let mut session=session;
             unresolved+=gaps;
             let owner=key.user_id;
             cx.db.run(move |c,cipher| {
