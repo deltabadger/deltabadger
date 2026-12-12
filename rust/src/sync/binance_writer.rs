@@ -164,9 +164,11 @@ const SPLIT: [u8;32] = [0;32];
 fn stamp(c: &Connection) -> rusqlite::Result<(usize,u64,i64)> {
     Ok((c as *const Connection as usize,c.total_changes(),c.query_row("PRAGMA data_version",[],|r|r.get(0))?))
 }
-/// Reads of a whole retained history (tests).
-#[doc(hidden)]
-pub static SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Reads of a whole retained history on this thread (tests).
+    #[doc(hidden)]
+    pub static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 impl Retained {
     /// For one call storing `input`: only the identities it names are kept (#1118).
     fn of(input: &[Input]) -> Self { Self{wanted:Some(input.iter().filter_map(|i|i.event.key().map(|k|k.digest())).collect()),..Self::default()} }
@@ -187,7 +189,7 @@ impl Retained {
     }
     fn read(&mut self, c: &Connection, key: &Key) -> Result<(),SyncError> {
         if self.read {return Ok(())}
-        SCANS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        SCANS.set(SCANS.get()+1);
         let mut new=Self{wanted:self.wanted.take(),stamp:self.stamp,..Self::default()};
         let out=new.fill(c,key);
         if out.is_err() {self.wanted=new.wanted;} else {new.read=true;*self=new;}

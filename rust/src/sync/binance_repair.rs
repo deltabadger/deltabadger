@@ -101,6 +101,25 @@ fn require_scope(c:&Connection,key:&Key)->Result<(),SyncError> {
 fn integrity(c:&Connection)->Result<(),SyncError> {
     if c.query_row("PRAGMA quick_check",[],|r|r.get::<_,String>(0))?!="ok" || c.prepare("PRAGMA foreign_key_check")?.exists([])? {return Err(refuse("database integrity check failed"))} Ok(())
 }
+/// What every slice and session reads of one evidence, worked out once.
+struct Prepared { evidence:Arc<Evidence>, digest:String, groups:BTreeMap<String,Vec<usize>>,
+    /// The identities read in two buckets: they settle neither.
+    split:std::collections::HashSet<[u8;32]> }
+fn identity(i:&Input)->Option<[u8;32]> { i.event.key().map(|k|Sha256::digest(k.tuple().as_bytes()).into()) }
+impl Prepared {
+    fn of(evidence:Arc<Evidence>)->Result<Self,SyncError> {
+        let groups=groups(&evidence)?;
+        let mut first=std::collections::HashMap::<[u8;32],&str>::new();let mut split=std::collections::HashSet::new();
+        for (name,rows) in &groups {for k in bucket(&evidence,rows)?.iter().filter_map(identity) {if *first.entry(k).or_insert(name)!=name.as_str() {split.insert(k);}}}
+        drop(first);
+        Ok(Self{digest:evidence_digest(&evidence),groups,split,evidence})
+    }
+}
+/// Where the slice before ended: its last bucket, its windows as it left them, and the ledger and buckets it verified.
+struct After { bucket:String, coverage:Vec<Window>, rows:BTreeMap<i64,String>, retained:BTreeMap<String,String> }
+/// Dropped with the run that started a preview: the preview ends at its next bucket.
+struct Cancel(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for Cancel { fn drop(&mut self) {self.0.store(true,std::sync::atomic::Ordering::Relaxed);} }
 /// Where an event is read: its endpoint, its record's type and its time.
 struct Place { path:&'static str, kind:Option<String>, at:i64 }
 fn place(i:&Input)->Option<Place> {
@@ -117,8 +136,8 @@ fn unresolved_windows(m:&mut Manifest,places:&[Place],reason:&str) {
     for w in &mut m.coverage {if w.unresolved.is_none() && covers(w,places) {w.unresolved=Some(reason.into());}}
 }
 /// No source writes, including a marker, checkpoint, timestamp or cache change.
-pub fn dry_run(c:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,cutoff:DateTime<Utc>,e:&Evidence)->Result<Manifest,SyncError> {
-    Ok(preview(&private_copy(c)?,cipher,key,version,cutoff,e,None,usize::MAX)?.0)
+pub fn dry_run(c:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,cutoff:DateTime<Utc>,e:&Arc<Evidence>)->Result<Manifest,SyncError> {
+    Ok(preview(&private_copy(c)?,cipher,key,version,cutoff,&Prepared::of(e.clone())?,None,usize::MAX,&Default::default())?.0)
 }
 /// The whole install as it is now, in memory: what a preview writes to.
 fn private_copy(c:&Connection)->Result<Connection,SyncError> {
@@ -135,35 +154,33 @@ fn private_copy(c:&Connection)->Result<Connection,SyncError> {
 const SLICE:usize=2000;
 /// How long one unit of buckets may hold the jobs' database.
 const UNIT:std::time::Duration=std::time::Duration::from_millis(50);
-/// `after`: the last bucket of the slice before and its windows, as that slice left them. Ends once `most` buckets change:
+/// `after`: the slice before; what it verified must still stand, or the run starts over. Ends once `most` buckets change:
 /// the manifest covers the buckets it reached, and the last of them is returned when others are left.
 #[allow(clippy::too_many_arguments)]
-fn preview(copy:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,cutoff:DateTime<Utc>,e:&Evidence,after:Option<(String,Vec<Window>)>,most:usize)->Result<(Manifest,Option<String>),SyncError> {
+fn preview(copy:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,cutoff:DateTime<Utc>,p:&Prepared,after:Option<&After>,most:usize,cancel:&std::sync::atomic::AtomicBool)->Result<(Manifest,Option<String>),SyncError> {
+    let e=p.evidence.as_ref();
     require_ownership(copy,cipher)?;integrity(copy)?;
     if !model::credential_is_current(copy,version)? {return Err(refuse("credentials changed"))}
     require_scope(copy,key)?;
     let mut m=Manifest{version:MANIFEST_VERSION,user_id:key.user_id,exchange_id:key.exchange_id,account_id:key.scope.member,key_id:key.id,cutoff:cutoff.to_rfc3339(),credential:version.cache_stamp(),
-        evidence:evidence_digest(e),original:rows(copy)?,retained:metadata(copy,key)?,coverage:after.as_ref().map_or_else(||e.coverage.clone(),|(_,w)|w.clone()),unresolved:vec![],tally:Tally::default(),batches:vec![]};
+        evidence:p.digest.clone(),original:rows(copy)?,retained:metadata(copy,key)?,coverage:after.map_or_else(||e.coverage.clone(),|a|a.coverage.clone()),unresolved:vec![],tally:Tally::default(),batches:vec![]};
     let mut old=m.original.clone();
     let original_checksum=hash(&json!(m.original).to_string());
-    let grouped=groups(e)?;
-    // An identity read in two buckets settles neither.
-    let mut first=std::collections::HashMap::<[u8;32],&str>::new();let mut split=std::collections::HashSet::<[u8;32]>::new();
-    let identity=|i:&Input|i.event.key().map(|k|<[u8;32]>::from(Sha256::digest(k.tuple().as_bytes())));
-    for (name,rows) in &grouped {for k in bucket(e,rows)?.iter().filter_map(identity) {if *first.entry(k).or_insert(name)!=name.as_str() {split.insert(k);}}}
-    drop(first);
+    // Rows and buckets written since the slice before are this slice's to judge; what that slice verified may not have moved.
+    if after.is_some_and(|a|a.rows.iter().any(|(id,h)|m.original.get(id)!=Some(h)) || a.retained.iter().any(|(k,h)|m.retained.get(k)!=Some(h))) {return Err(refuse("ledger rows or links changed; repeat dry run"))}
     // Nothing else writes the private copy: its retained history is read once.
     let mut retained=Retained::default();
     let mut last:Option<String>=None;
-    for (bucket_id,rows) in grouped {
-        if after.as_ref().is_some_and(|(done,_)|bucket_id<=*done) {continue}
+    for (bucket_id,rows) in &p.groups {
+        if after.is_some_and(|a|*bucket_id<=a.bucket) {continue}
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {return Err(refuse("run ended"))}
         if m.batches.len()>=most {settled(&m)?;return Ok((m,last))}
         last=Some(bucket_id.clone());
-        let input=bucket(e,&rows)?;let places:Vec<_>=input.iter().filter_map(place).collect();
-        let name=bucket_name(key,&bucket_id);let before=app_config::get_plain(copy,&name).map_err(SyncError)?;
+        let input=bucket(e,rows)?;let places:Vec<_>=input.iter().filter_map(place).collect();
+        let name=bucket_name(key,bucket_id);let before=app_config::get_plain(copy,&name).map_err(SyncError)?;
         let incomplete=e.coverage.iter().any(|w|w.unresolved.is_some() && covers(w,&places));
-        if incomplete || input.iter().filter_map(identity).any(|k|split.contains(&k)) {
-            m.unresolved.push(format!("{}: {}",hash(&bucket_id),if incomplete {"source coverage is incomplete"}else{"canonical identity appears in multiple buckets"}));tally(&mut m.tally,&input,&old,None)?;unresolved_windows(&mut m,&places,"unresolved collision bucket");continue;
+        if incomplete || input.iter().filter_map(identity).any(|k|p.split.contains(&k)) {
+            m.unresolved.push(format!("{}: {}",hash(bucket_id),if incomplete {"source coverage is incomplete"}else{"canonical identity appears in multiple buckets"}));tally(&mut m.tally,&input,&old,None)?;unresolved_windows(&mut m,&places,"unresolved collision bucket");continue;
         }
         let tx=model::immediate(copy)?;
         let fenced=model::fence_versions(&tx,std::slice::from_ref(version))?;
@@ -171,7 +188,7 @@ fn preview(copy:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,c
         let (out,added)=match writer::store_with(&fenced,cipher,key,&input,&mut retained,cutoff) {
             Ok(out)=>out,
             Err(error) if error.0.starts_with("Binance A12 unresolved:")=> {
-                m.unresolved.push(format!("{}: {}",hash(&bucket_id),error.0));tally(&mut m.tally,&input,&old,None)?;unresolved_windows(&mut m,&places,"unresolved collision bucket");continue;
+                m.unresolved.push(format!("{}: {}",hash(bucket_id),error.0));tally(&mut m.tally,&input,&old,None)?;unresolved_windows(&mut m,&places,"unresolved collision bucket");continue;
             }, Err(error)=>return Err(error),
         };
         let after=app_config::get_plain(&fenced,&name).map_err(SyncError)?;
@@ -180,7 +197,7 @@ fn preview(copy:&Connection,cipher:&Cipher,key:&Key,version:&CredentialVersion,c
         if after!=before {
             let inserted=new_rows(&fenced,old.last_key_value().map_or(0,|(id,_)|*id))?;
             for row in &inserted {old.insert(row["id"].as_i64().expect("row id"),hash(&row.to_string()));}
-            m.batches.push(Batch{bucket:bucket_id,before,after:after.ok_or_else(||refuse("missing writer journal"))?,inserted,
+            m.batches.push(Batch{bucket:bucket_id.clone(),before,after:after.ok_or_else(||refuse("missing writer journal"))?,inserted,
                 // The pages' hashes stay with the manifest's own windows: a copy for every bucket was most of a journal.
                 coverage:m.coverage.iter().filter(|w|covers(w,&places)).map(|w|Window{pages:vec![],..w.clone()}).collect(),
                 original_checksum:original_checksum.clone()});
@@ -261,16 +278,20 @@ impl Drop for AppendOnly<'_> {
 /// other-connection writes; the address binds the cache to the connection that was actually checked.
 /// Never persisted: after a crash the first batch validates the durable checkpoints again.
 pub struct ApplySession {
-    approved:String, manifest:Arc<Manifest>, evidence:Arc<Evidence>, grouped:BTreeMap<String,Vec<usize>>, history:Retained,
+    approved:String, manifest:Arc<Manifest>, prepared:Arc<Prepared>, history:Retained,
     stamp:Option<(usize,u64,i64)>, expected:BTreeMap<i64,String>, retained:BTreeMap<String,String>,
     committed:std::collections::BTreeSet<usize>, checks:usize,
 }
 impl ApplySession {
     pub fn new(manifest:Arc<Manifest>,approved:&str,evidence:Arc<Evidence>)->Result<Self,SyncError> {
-        let (m,e)=(manifest.as_ref(),evidence.as_ref());
+        current(&manifest)?;
+        Self::with(manifest,approved,Arc::new(Prepared::of(evidence)?))
+    }
+    fn with(manifest:Arc<Manifest>,approved:&str,prepared:Arc<Prepared>)->Result<Self,SyncError> {
+        let m=manifest.as_ref();
         current(m)?;
-        if m.digest()!=approved || evidence_digest(e)!=m.evidence {return Err(refuse("approval or fetched evidence changed"))}
-        Ok(Self{approved:approved.into(),grouped:groups(e)?,history:Retained::default(),manifest,evidence,stamp:None,
+        if m.digest()!=approved || prepared.digest!=m.evidence {return Err(refuse("approval or fetched evidence changed"))}
+        Ok(Self{approved:approved.into(),history:Retained::default(),manifest,prepared,stamp:None,
             expected:BTreeMap::new(),retained:BTreeMap::new(),committed:Default::default(),checks:0})
     }
     #[doc(hidden)]
@@ -313,7 +334,7 @@ impl ApplySession {
         self.stamp=None;
         let name=bucket_name(key,&batch.bucket);
         if app_config::get_plain(&fenced,&name).map_err(SyncError)?!=batch.before {return Err(refuse("bucket or suppression changed; repeat dry run"))}
-        let input=bucket(&self.evidence,self.grouped.get(&batch.bucket).ok_or_else(||refuse("missing bucket evidence"))?)?;
+        let input=bucket(&self.prepared.evidence,self.prepared.groups.get(&batch.bucket).ok_or_else(||refuse("missing bucket evidence"))?)?;
         let _guard=AppendOnly::new(c);
         let (out,added)=writer::store_with(&fenced,cipher,key,&input,&mut self.history,cutoff)?;
         if app_config::get_plain(&fenced,&name).map_err(SyncError)?.as_deref()!=Some(&batch.after) {return Err(refuse("writer decision changed; repeat dry run"))}
@@ -510,17 +531,25 @@ impl<R:HistoryReader> HistoryRepair<R> {
                 return Err("retryable venue read".into())
             }
             // A slice at a time: previewed on a private copy, written, and only then the next.
-            let mut after=None;let mut open=0;
+            let prepared=Arc::new(tokio::task::spawn_blocking(move ||Prepared::of(evidence)).await.map_err(|e|e.to_string())?.map_err(|e|e.0)?);
+            let mut after:Option<After>=None;let mut open=0;
             let (session,gaps)=loop {
                 // Only taking the copy holds the jobs' database; the preview works off it.
                 let (copy,cipher)=cx.db.run(|c,cipher|Ok((private_copy(c).map_err(|e|e.0)?,cipher.clone()))).await?;
-                let (key_copy,version_copy,evidence)=(key.clone(),version.clone(),evidence.clone());
+                let (key_copy,version_copy,prepared)=(key.clone(),version.clone(),prepared.clone());
+                let cancel=Cancel(Default::default());let ended=cancel.0.clone();
                 let (manifest,mut session,left)=tokio::task::spawn_blocking(move || -> Result<_,String> {
-                    let (m,left)=preview(&copy,&cipher,&key_copy,&version_copy,cutoff,&evidence,after,SLICE).map_err(|e|e.0)?;
+                    let (m,left)=preview(&copy,&cipher,&key_copy,&version_copy,cutoff,&prepared,after.as_ref(),SLICE,&ended).map_err(|e|e.0)?;
                     let m=Arc::new(m);
-                    let session=ApplySession::new(m.clone(),&m.digest(),evidence).map_err(|e|e.0)?;
+                    let session=ApplySession::with(m.clone(),&m.digest(),prepared).map_err(|e|e.0)?;
                     Ok((m,session,left))
                 }).await.map_err(|e|e.to_string())??;
+                drop(cancel);
+                if !manifest.batches.is_empty() {
+                    // The pages the journals' windows were read from, kept once for the slice.
+                    let (name,pages)=(format!("rust_binance_a12_v1:repair:{}:windows",manifest.digest()),serde_json::to_string(&manifest.coverage).expect("windows"));
+                    cx.db.run(move |c,_|app_config::set_plain(c,&name,&pages,now)).await?;
+                }
                 let mut n=0;
                 while n<manifest.batches.len() {
                     let (key,batches)=(key.clone(),manifest.batches.len());
@@ -537,8 +566,8 @@ impl<R:HistoryReader> HistoryRepair<R> {
                 open+=manifest.unresolved.len();
                 let Some(bucket)=left else {break (session,open+manifest.coverage.iter().filter(|w|w.unresolved.is_some()).count())};
                 let key_copy=key.clone();
-                cx.db.run(move |c,cipher|session.verify(c,cipher,&key_copy).map_err(|e|e.0)).await?;
-                after=Some((bucket,manifest.coverage.clone()));
+                let (rows,retained)=cx.db.run(move |c,cipher| {session.verify(c,cipher,&key_copy).map_err(|e|e.0)?;Ok((session.expected,session.retained))}).await?;
+                after=Some(After{bucket,coverage:manifest.coverage.clone(),rows,retained});
             };
             let mut session=session;
             unresolved+=gaps;

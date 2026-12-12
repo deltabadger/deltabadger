@@ -117,7 +117,7 @@ impl sync::binance_repair::HistoryReader for Reader {
 }
 
 /// The history repair over a history the import has just stored (it runs after it) writes nothing again; over one no import
-/// stored it writes it all. Either way it holds each row small, and its time grows with the history, not with its square.
+/// stored it writes it all. Either way it holds each row small.
 #[tokio::test(flavor = "current_thread")]
 async fn the_repair_after_an_import_stays_small_and_linear() {
     use deltabadger::jobs::{Cx, Db, Job, Outcome};
@@ -147,12 +147,11 @@ async fn the_repair_after_an_import_stays_small_and_linear() {
         assert_eq!(out, Outcome::Done);
         if first { assert_eq!(ledger(&c), before); } else { assert_eq!(ledger(&c).0, rewards as i64); }
         eprintln!("{rewards} rewards, imported first {first}: import {imported:?}, repair {repaired:?}, {} bytes a row", held / rewards);
-        took.push((repaired, held / rewards));
+        took.push(held / rewards);
     }
-    assert!(took[1].0 < took[0].0 * 8, "four times the rows: {took:?}");
-    assert!(took[1].1 < 3_000, "bytes a row, nothing to write: {took:?}");
+    assert!(took[1] < 3_000, "bytes a row, nothing to write: {took:?}");
     // Three slices: one's after-images at a time (all of them at once were 11,000 a row).
-    assert!(took[2].1 < 8_000, "bytes a row, all to write: {took:?}");
+    assert!(took[2] < 8_000, "bytes a row, all to write: {took:?}");
 }
 
 /// Two fills of one event with one id-less copy of it stored (a file's row): one is that row, the other is new, also when

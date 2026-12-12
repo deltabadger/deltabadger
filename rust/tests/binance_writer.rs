@@ -715,7 +715,7 @@ async fn production_import_route_keeps_unexpected_database_errors_as_errors() {
 // PR 3: maintenance uses the live guarded writer, without normal-sync mutation paths.
 use deltabadger::sync::binance_repair as repair;
 fn evidence(rows: Vec<writer::Input>) -> std::sync::Arc<repair::Evidence> { std::sync::Arc::new(repair::Evidence::new(rows, vec![])) }
-fn plan(c: &Connection, key: &sync::Key, fetched: &repair::Evidence) -> repair::Manifest {
+fn plan(c: &Connection, key: &sync::Key, fetched: &std::sync::Arc<repair::Evidence>) -> repair::Manifest {
     let version=model::credential_version_by_id(c,key.id).unwrap().unwrap();
     repair::dry_run(c,&common::seed::cipher(),key,&version,now(),fetched).unwrap()
 }
@@ -944,7 +944,7 @@ async fn repair_then_restart_refuses_the_handback_command() {
     let venue=deltabadger::venue::binance::BinanceVenue::new(RepairVenue{state:None,mode:"ok",calls:Default::default()},deltabadger::venue::binance::URL,"test-secret");
     let empty=repair::fetch(&venue,&FixedClock(now()),cutoff,false,sync::binance_ledger::Pacing::NONE).await;
     let version=model::credential_version_by_id(c,key.id).unwrap().unwrap();
-    let m=repair::dry_run(c,&common::seed::cipher(),&key,&version,cutoff,&empty).unwrap();let path=dir.path().join("approved.json");std::fs::write(&path,serde_json::to_vec(&m).unwrap()).unwrap();
+    let m=repair::dry_run(c,&common::seed::cipher(),&key,&version,cutoff,&std::sync::Arc::new(empty)).unwrap();let path=dir.path().join("approved.json");std::fs::write(&path,serde_json::to_vec(&m).unwrap()).unwrap();
     let out=std::process::Command::new(env!("CARGO_BIN_EXE_deltabadger")).args(["repair-binance-history","--apply","--manifest",path.to_str().unwrap(),"--approve",&m.digest()])
         .env("STORAGE_DIR",dir.path()).env("SECRET_KEY_BASE","engine-test-secret").env_remove("DATABASE_URL").env_remove("ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY").env_remove("ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT").output().unwrap();
     assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));assert_eq!(state(c),before);
@@ -1735,14 +1735,11 @@ fn write_kept(c: &Connection, key: &sync::Key, rows: &[writer::Input], kept: &mu
     kept.check(c)?;let (out,added)=writer::store_with(&fenced,&common::seed::cipher(),key,rows,kept,now())?;kept.settle(c,added)?;
     tx.commit()?;Ok(out)
 }
-/// The scan counter is the process's.
-static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-fn scans() -> usize { writer::SCANS.load(std::sync::atomic::Ordering::Relaxed) }
+fn scans() -> usize { writer::SCANS.get() }
 
 /// The retained history was read once for every bucket: a long history's repair took hours, holding the jobs' database.
 #[test]
 fn a_repair_reads_the_retained_history_once_whatever_its_buckets() {
-    let _alone=ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for n in [5,40] {
         let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
         let fetched=evidence(deposits(0,n));let before=scans();
@@ -1756,7 +1753,6 @@ fn a_repair_reads_the_retained_history_once_whatever_its_buckets() {
 /// A kept history stands only while nothing else wrote: an identity another connection retained meanwhile is seen.
 #[test]
 fn a_kept_history_is_read_again_once_another_connection_writes() {
-    let _alone=ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for other in [false,true] {
         let (dir,o,s)=common::install();let c=&o.primary;let key=key(c,&s);let _lock=claim(c,dir.path());
         let mut kept=writer::Retained::default();
@@ -1802,4 +1798,35 @@ fn a_buckets_store_does_not_grow_with_the_ledger() {
         println!("second account {second}: {short} steps at 100 rows, {long} at 3,000");
         assert!(long<short*2,"second account {second}: {short} then {long} steps");
     }
+}
+
+/// A slice that wrote 2,000 buckets is verified, then the next is previewed: a row of the first changed in between ends the
+/// run, and the account is not repaired until a run finds it whole.
+#[tokio::test(flavor="current_thread")]
+async fn a_repaired_row_changed_between_two_slices_ends_the_run() {
+    use deltabadger::jobs::{state,Outcome};
+    struct Many;
+    impl repair::HistoryReader for Many {
+        async fn read(&self,_:&sync::Key,_:&deltabadger::crypto::Credentials,_:Option<&str>,_:&dyn deltabadger::engine::Clock,_:DateTime<Utc>)->repair::Evidence {
+            repair::Evidence::new(deposits(0,2005),vec![])
+        }
+    }
+    let (dir,o,s)=common::install();key(&o.primary,&s);let _lock=claim(&o.primary,dir.path());
+    let path=dir.path().join("production.sqlite3");
+    let web=Connection::open(&path).unwrap();web.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let editing=async {
+        loop {
+            if count(&web)==2000 {break}
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        web.execute("UPDATE account_transactions SET manual_values='{\"edited\":1}' WHERE id=(SELECT min(id) FROM account_transactions)",[]).unwrap();
+    };
+    let job=repair::HistoryRepair::new(Many);
+    let (out,())=tokio::join!(run_repair(&job,o.primary),editing);
+    assert!(matches!(out,Outcome::Transient(_)),"{out:?}");
+    let repaired=||state::read(&web,repair::JOB,Some(&repair::REPAIR_VERSION.to_string())).unwrap().last_success_at.is_some();
+    assert!(!repaired());
+    assert!(web.query_row("SELECT EXISTS(SELECT 1 FROM app_configs WHERE key LIKE 'rust_binance_a12_v1:repair:%:windows')",[],|r|r.get::<_,bool>(0)).unwrap(),"the pages behind the journals");
+    assert_eq!(run_repair(&job,Connection::open(&path).unwrap()).await,Outcome::Done);
+    assert_eq!((count(&web),repaired()),(2005,true));
 }

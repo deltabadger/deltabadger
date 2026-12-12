@@ -431,8 +431,8 @@ impl Packed {
 }
 
 /// Refuses a read past MAX_ENTRIES, asked after every page.
-fn bounded(entries: &[Packed]) -> Result<(), Fail> {
-    if entries.len() > MAX_ENTRIES { Err((format!("more than {MAX_ENTRIES} ledger entries in one run"), true)) } else { Ok(()) }
+fn bounded(rows: usize) -> Result<(), Fail> {
+    if rows > MAX_ENTRIES { Err((format!("more than {MAX_ENTRIES} ledger entries in one run"), true)) } else { Ok(()) }
 }
 
 /// Every read of the run; no database handle in reach.
@@ -449,7 +449,7 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
     let mut withdrawal_calls = 0;
     let mut entries: Vec<Packed> = vec![];
     // A transfer with no identity refuses the read, once the coins are known.
-    let mut refused: Option<Fail> = None;
+    let (mut refused, mut refusals): (Option<Fail>, usize) = (None, 0);
     for (window_start, window_end) in windows(from, ms(now), WINDOW_DAYS) {
         for (path, what) in [(DEPOSITS_PATH, "deposit"), (WITHDRAWALS_PATH, "withdrawal")] {
             let mut offset = 0;
@@ -461,9 +461,9 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
                 for raw in &rows { if path == DEPOSITS_PATH { deposit(raw, &mut t)?; } else { withdrawal(raw, &mut t)?; } }
                 let source = if path == DEPOSITS_PATH { Source::Deposit } else { Source::Withdrawal };
                 for entry in t.entries.drain(..) {
-                    match identified(entry, source, Context::default()) { Ok(i) => entries.push(Packed::guarded(i)), Err(e) => { refused.get_or_insert(e); } }
+                    match identified(entry, source, Context::default()) { Ok(i) => entries.push(Packed::guarded(i)), Err(e) => { refusals += 1; refused.get_or_insert(e); } }
                 }
-                bounded(&entries)?;
+                bounded(entries.len() + refusals)?;
                 if rows.len() < PAGE { break; }
                 offset += PAGE;
             }
@@ -509,7 +509,7 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
                 if let Some(at) = rows[0].transacted_at { read.push((id, at)); }
                 entries.extend(rows.into_iter().map(Packed::new));
             }
-            bounded(&entries)?;
+            bounded(entries.len())?;
             match (trades.len() < PAGE, last) { (true, _) | (_, None) => break, (false, Some(l)) => from_id = l + 1 }
         }
         let v2_reads = if full { t.coins.contains(&s.base) || balances.contains(&s.base) } else { start.pairs.contains(name) };
@@ -579,7 +579,7 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
             (inn.tx_id, inn.group_id, inn.description) = (Some(format!("{quote}-in")), group, Some("Convert".into()));
             entries.extend([out, inn].map(Packed::new));
         }
-        bounded(entries)?;
+        bounded(entries.len())?;
     }
     for (kind, entry_type, prefix, description) in [(0, BUY, "fiat-buy", "Fiat purchase"), (1, SELL, "fiat-sell", "Fiat sale")] {
         for (start, end) in binance_only(since.unwrap_or(HISTORY_FROM_MS), WINDOW_DAYS) {
@@ -600,7 +600,7 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
                     (e.tx_id, e.description) = (Some(format!("{prefix}-{order}")), Some(description.into()));
                     entries.push(Packed::new(e));
                 }
-                bounded(entries)?;
+                bounded(entries.len())?;
                 if rows.is_empty() || (number * FIAT_ROWS) as i64 >= total(&page).max(rows.len() as i64) { break; }
                 number += 1;
             }
@@ -613,7 +613,7 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
         for dribblet in &dribblets {
             entries.extend(repair_map(DUST_PATH, None, dribblet)?.into_iter().map(Packed::guarded));
         }
-        bounded(entries)?;
+        bounded(entries.len())?;
     }
 
     // A full answer may be cut short: its window is read again as two disjoint halves, down to a single millisecond.
@@ -636,7 +636,7 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
             (e.tx_id, e.description) = (Some(format!("dividend-{id}")), div.value.get("enInfo").and_then(Value::as_str).map(str::to_string));
             entries.push(Packed::new(e));
         }
-        bounded(entries)?;
+        bounded(entries.len())?;
     }
     let mut calls = 0;
     for (path, _, _, _) in EARN {
@@ -654,7 +654,7 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
                 for row in &rows {
                     entries.extend(repair_map(path, *kind, row)?.into_iter().map(Packed::guarded));
                 }
-                bounded(entries)?;
+                bounded(entries.len())?;
                 if (current * EARN_SIZE) as i64 >= total(&page) { break; }
                 current += 1;
             }
