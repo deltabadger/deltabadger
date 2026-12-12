@@ -32,6 +32,11 @@ static A: Counting = Counting;
 /// Starts a new high-water mark at what is live now.
 fn mark() -> usize { let now = LIVE.load(Relaxed); PEAK.store(now, Relaxed); now }
 
+/// Trades and rewards answered since the last `read` began.
+static SERVED: AtomicUsize = AtomicUsize::new(0);
+/// One test at a time: the bytes counted are the whole process's.
+static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Binance with `trades` trades of one pair and `rewards` flexible rewards, all in one window. `stop`: the last source
 /// refuses, so the run ends with the whole history in hand and stores nothing.
 #[derive(Clone)]
@@ -51,11 +56,12 @@ impl Transport for Binance {
         match req.path.as_str() {
             "/api/v3/exchangeInfo" => ok(json!({ "symbols": [{ "symbol": "BTCUSDT", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "USDT" }] })),
             "/api/v3/account" => ok(json!({ "balances": [{ "asset": "BTC", "free": "1", "locked": "0" }] })),
-            "/api/v3/myTrades" => { let from: usize = q("fromId").parse().unwrap(); ok((from..self.trades.min(from + 1000)).map(trade).collect()) }
+            "/api/v3/myTrades" => { let from: usize = q("fromId").parse().unwrap(); let rows: Vec<Value> = (from..self.trades.min(from + 1000)).map(trade).collect(); SERVED.fetch_add(rows.len(), Relaxed); ok(rows.into()) }
             "/sapi/v1/simple-earn/locked/history/redemptionRecord" if self.stop => Ok(HttpResponse { status: 400, body: r#"{"code":-1100,"msg":"stop"}"#.into() }),
             "/sapi/v1/simple-earn/flexible/history/rewardsRecord" if q("type") == "REALTIME" && (1_780_000_000_000..1_782_592_000_000).contains(&q("startTime").parse::<i64>().unwrap()) => {
                 let (page, start): (usize, i64) = (q("current").parse().unwrap(), q("startTime").parse().unwrap());
                 let rows: Vec<Value> = ((page - 1) * 100..(page * 100).min(self.rewards)).map(|i| json!({ "asset": "BTC", "rewards": "0.00000123", "projectId": "BTC001", "type": "REALTIME", "time": start + 60_000 * i as i64 })).collect();
+                SERVED.fetch_add(rows.len(), Relaxed);
                 ok(json!({ "rows": rows, "total": self.rewards }))
             }
             path if path.starts_with("/sapi/v1/capital/") => ok(json!([])),
@@ -76,23 +82,25 @@ async fn read(venue: Binance, seeded: impl FnOnce(&rusqlite::Connection, &Two)) 
     let db = deltabadger::jobs::Db::new(store::open(&Paths::from_env(&|_| None, dir.path())).unwrap().primary, seed::cipher());
     let (credentials, _) = sync::credentials_with_version(&o.primary, &seed::cipher(), binance.keys[0]).unwrap();
     let clock = deltabadger::engine::FixedClock("2026-12-12T00:00:00Z".parse().unwrap());
+    SERVED.store(0, Relaxed);
     let base = mark();
     let out = binance_ledger::sync(&db, venue, binance.keys[0], &credentials, &clock, Pacing::NONE).await.unwrap();
     (PEAK.load(Relaxed).saturating_sub(base), out.map_err(|f| f.error), o.primary, dir)
 }
 
-/// What a waiting row may cost. Held as an `Entry`, a trade took 3,271 bytes, and a long history was killed at a hosted
-/// install's 1 GiB, over and over.
+/// What a waiting row may cost: a full history is hundreds of thousands of them. (Held as an `Entry`, a trade took 3,271, a reward 4,622.)
 const ROW_BYTES: usize = 1_000;
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_long_history_holds_each_row_small() {
     const ROWS: usize = 60_000;
+    let _alone = ALONE.lock().await;
     for (trades, rewards) in [(ROWS, 0), (0, ROWS)] {
         // The same run over no rows is what the read costs without them.
         let (empty, ..) = read(Binance { trades: 0, rewards: 0, stop: true }, |_, _| {}).await;
         let (held, out, c, _dir) = read(Binance { trades, rewards, stop: true }, |_, _| {}).await;
         assert!(out.is_err_and(|e| e.contains("stop")), "the read reached its last source");
+        assert_eq!(SERVED.load(Relaxed), ROWS, "every row was read");
         assert_eq!(c.query_row("SELECT count(*) FROM account_transactions", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         let row = held.saturating_sub(empty) / ROWS;
         eprintln!("{trades} trades, {rewards} rewards: {row} bytes a row");
@@ -104,6 +112,7 @@ async fn a_long_history_holds_each_row_small() {
 /// a stored unit ends between them.
 #[tokio::test(flavor = "current_thread")]
 async fn a_unit_ending_between_two_like_fills_counts_the_stored_copy_once() {
+    let _alone = ALONE.lock().await;
     let at = chrono::DateTime::from_timestamp_millis(1_780_000_000_000 + 99 * 60_000).unwrap().format("%Y-%m-%d %H:%M:%S").to_string();
     let (_, out, c, _dir) = read(Binance { trades: 150, rewards: 120, stop: false }, |c, b| { b.row(c, 0, 0, "BTC", "12", None, None, &at); }).await;
     let out = out.unwrap();
@@ -118,6 +127,7 @@ async fn a_unit_ending_between_two_like_fills_counts_the_stored_copy_once() {
 /// The text a waiting row is kept as reads back as the same object: exact numbers, escapes, order and repeated keys.
 #[test]
 fn a_row_kept_as_text_is_the_same_row() {
+    let _alone = ALONE.blocking_lock();
     for text in [r#"{"id":123456789012345678901234567890,"a":1.10,"e":1E-9,"n":-0,"z":null,"t":true}"#, r#"{"b":1,"a":"x","b":{"c":2,"c":3}}"#,
                  r#"{"s":"caf\u00e9 \ud83d\ude00 \"q\" \\ \/ \n","":[],"k\"":[1,{"d":"0.00000001"},[]]}"#, "{ \"spaced\" : [ 1 , 2 ] }", "{}"] {
         let raw = Raw::parse(text).unwrap().unwrap();

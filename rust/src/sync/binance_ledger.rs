@@ -443,6 +443,8 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
     };
     let mut withdrawal_calls = 0;
     let mut entries: Vec<Packed> = vec![];
+    // A transfer with no identity refuses the read, once the coins are known.
+    let mut refused: Option<Fail> = None;
     for (window_start, window_end) in windows(from, ms(now), WINDOW_DAYS) {
         for (path, what) in [(DEPOSITS_PATH, "deposit"), (WITHDRAWALS_PATH, "withdrawal")] {
             let mut offset = 0;
@@ -452,7 +454,10 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
                                  ("limit", PAGE.to_string()), ("recvWindow", READ_RECV_WINDOW.to_string())];
                 let rows = parse(venue.signed_get(path, query, clock.now(), MAX_PAGE_BYTES).await.map_err(|e| (e, false))?, what).await?;
                 for raw in &rows { if path == DEPOSITS_PATH { deposit(raw, &mut t)?; } else { withdrawal(raw, &mut t)?; } }
-                entries.extend(t.entries.drain(..).map(Packed::new));
+                let source = if path == DEPOSITS_PATH { Source::Deposit } else { Source::Withdrawal };
+                for entry in t.entries.drain(..) {
+                    match identified(entry, source, Context::default()) { Ok(i) => entries.push(Packed::guarded(i)), Err(e) => { refused.get_or_insert(e); } }
+                }
                 bounded(&entries)?;
                 if rows.len() < PAGE { break; }
                 offset += PAGE;
@@ -479,10 +484,7 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
     let mut seen = entries.iter().filter_map(|e| e.entry.transacted_at).max();
     // 2.x's trade read starts at the floored start (an incremental sync), or reads the latest page (a full one).
     let v2_from = (!full).then(|| from.max(ms(now - Duration::days(LEDGER_WINDOW_DAYS))));
-    for packed in &mut entries {
-        let source = if packed.entry.entry_type == DEPOSIT { Source::Deposit } else { Source::Withdrawal };
-        *packed = Packed::guarded(identified(packed.unpack().map_err(|e| (e.0, true))?, source, Context::default())?);
-    }
+    if let Some(refused) = refused { return Err(refused); }
     let mut calls = 0;
     for name in &candidates {
         let s = &all[name];
