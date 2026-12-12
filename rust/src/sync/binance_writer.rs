@@ -61,12 +61,13 @@ pub(super) fn bucket_id(e: &Entry) -> Result<String,SyncError> {
     Ok(if id.starts_with("dust-") { id.strip_suffix("-in").or_else(||id.strip_suffix("-out")).unwrap_or(id) }else{id}.into())
 }
 /// Preserve complete legacy collision buckets across bounded write transactions.
-pub(crate) fn batches(input: Vec<(usize, Input)>) -> Result<BTreeMap<usize, Vec<Input>>, SyncError> {
-    let mut groups: BTreeMap<String, (usize, usize, Vec<Input>)> = BTreeMap::new();
-    for (n, i) in input {let group=groups.entry(bucket_id(&i.entry)?).or_insert_with(|| (n,n,vec![]));group.1=n;group.2.push(i);}
+/// `input`: the guarded entries with their places in the read; each batch is named by those places.
+pub(crate) fn batches<'a>(input: impl Iterator<Item = (usize, &'a Entry)>) -> Result<BTreeMap<usize, Vec<usize>>, SyncError> {
+    let mut groups: BTreeMap<String, (usize, usize, Vec<usize>)> = BTreeMap::new();
+    for (n, e) in input {let group=groups.entry(bucket_id(e)?).or_insert_with(|| (n,n,vec![]));group.1=n;group.2.push(n);}
     if groups.values().any(|(_, _, g)| g.len() > LIMIT) { return Err(refused("collision bucket exceeds bound")); }
     let mut groups:Vec<_>=groups.into_values().collect();groups.sort_by_key(|(first,_,_)|*first);
-    let mut batches:BTreeMap<usize,Vec<Input>>=BTreeMap::new();let mut end=None;
+    let mut batches:BTreeMap<usize,Vec<usize>>=BTreeMap::new();let mut end=None;
     for (first,last,mut group) in groups {
         if batches.last_key_value().is_some_and(|(_,b)|end==Some(first) && b.len()+group.len()<=100) {
             batches.last_entry().unwrap().get_mut().append(&mut group);
