@@ -375,7 +375,7 @@ pub fn apply_batch(c:&Connection,cipher:&Cipher,key:&Key,m:&Manifest,approved:&s
 /// Re-fetch every reachable affected source, independent of normal sync watermarks.
 /// No margin/futures or negative-control endpoint is requested. Failures are fixed diagnostics,
 /// never venue response bodies (which can echo credentials).
-pub async fn fetch<T:crate::venue::http::Transport>(venue:&crate::venue::binance::BinanceVenue<T>,clock:&dyn crate::engine::Clock,cutoff:DateTime<Utc>,us:bool,pacing:super::binance_ledger::Pacing)->Evidence {
+pub async fn fetch<T:crate::venue::http::Transport,K:crate::engine::Clock+?Sized>(venue:&crate::venue::binance::BinanceVenue<T>,clock:&K,cutoff:DateTime<Utc>,us:bool,pacing:super::binance_ledger::Pacing)->Evidence {
     use super::binance_ledger as b;
     // Every entry fetched so far (its digest), kept as windows arrive rather than rebuilt for each one.
     let mut prior=std::collections::HashSet::<[u8;32]>::new();
@@ -457,26 +457,63 @@ const VENUES:[&str;2]=[crate::venue::binance::BINANCE,crate::venue::binance::BIN
 #[allow(async_fn_in_trait)]
 pub trait HistoryReader {
     async fn read(&self,key:&Key,credentials:&crate::crypto::Credentials,proxy:Option<&str>,clock:&dyn crate::engine::Clock,cutoff:DateTime<Utc>)->Evidence;
+    /// The same read owning all it needs, to run beside the runner, tried again as `retry` says while the venue fails
+    /// (None: it kept failing). By default there is none, and the job reads inline.
+    fn beside(&self,_:&Key,_:&crate::crypto::Credentials,_:Option<&str>,_:DateTime<Utc>,_:crate::jobs::Retry)->Option<Download> {None}
 }
+pub type Download=std::pin::Pin<Box<dyn std::future::Future<Output=Option<Evidence>>+Send>>;
+/// The venue failed in a way another read may not.
+fn retryable(e:&Evidence)->bool {e.coverage.iter().any(|w|w.unresolved.as_deref()==Some("retryable venue read"))}
 impl<C:super::jobs::Connect> HistoryReader for C {
     async fn read(&self,key:&Key,credentials:&crate::crypto::Credentials,proxy:Option<&str>,clock:&dyn crate::engine::Clock,cutoff:DateTime<Utc>)->Evidence {
         let venue=crate::venue::binance::BinanceVenue::new(self.binance_transport(credentials,proxy),
             &self.binance_base(&key.exchange_type).unwrap_or_default(),&credentials.secret).background();
         fetch(&venue,clock,cutoff,key.exchange_type==VENUES[1],self.binance_pacing()).await
     }
+    fn beside(&self,key:&Key,credentials:&crate::crypto::Credentials,proxy:Option<&str>,cutoff:DateTime<Utc>,retry:crate::jobs::Retry)->Option<Download> {
+        let (transport,base)=(self.binance_transport(credentials,proxy),self.binance_base(&key.exchange_type).unwrap_or_default());
+        let (secret,us,pacing)=(credentials.secret.clone(),key.exchange_type==VENUES[1],self.binance_pacing());
+        Some(Box::pin(async move {
+            for failed in 1.. {
+                let venue=crate::venue::binance::BinanceVenue::new(transport.clone(),&base,&secret).background();
+                let evidence=fetch(&venue,&crate::engine::SystemClock,cutoff,us,pacing).await;
+                if !retryable(&evidence) {return Some(evidence)}
+                tokio::time::sleep(retry.wait(failed)?).await;
+            }
+            None
+        }))
+    }
 }
 
-pub struct HistoryRepair<R> { pub reader:R, version:i64 }
+/// A download beside the runner, or what it brought, until it is stored: its key, in the account, under the credential and
+/// as the reader it began with.
+/// `done`: its result (None: the venue kept failing). Dropped (another credential, the scheduler stopped), it is aborted.
+struct Reading { key:i64, account:(i64,i64,Option<i64>), version:CredentialVersion, entry:Option<super::Reader>, task:tokio::task::JoinHandle<()>, done:Arc<std::sync::Mutex<Option<Option<Arc<Evidence>>>>> }
+impl Reading { fn result(&self)->Option<Option<Arc<Evidence>>> {self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()} }
+impl Drop for Reading { fn drop(&mut self) {self.task.abort();} }
+const RETRY:crate::jobs::Retry=crate::jobs::Retry::Polynomial{attempts:5};
+
+/// The download can take over an hour on an IP many installs share. In the scheduler's job (`beside`) it runs beside the
+/// runner, as a wide import's does: the run that begins it returns at once, and the run it wakes stores it.
+pub struct HistoryRepair<R> { pub reader:R, version:i64, beside:bool, retry:crate::jobs::Retry, reading:std::cell::RefCell<Option<Reading>> }
 impl<R> HistoryRepair<R> {
-    pub fn new(reader:R)->Self {Self{reader,version:REPAIR_VERSION}}
+    pub fn new(reader:R)->Self {Self{reader,version:REPAIR_VERSION,beside:false,retry:RETRY,reading:Default::default()}}
+    /// The scheduler's job: it downloads beside the runner.
+    pub fn beside(self)->Self {Self{beside:true,..self}}
+    /// How a download beside the runner is tried again (tests).
+    #[doc(hidden)]
+    pub fn retrying(self,retry:crate::jobs::Retry)->Self {Self{retry,..self}}
+    /// Whether a download has ended and is still in hand (tests).
+    #[doc(hidden)]
+    pub fn downloaded(&self)->bool {self.reading.borrow().as_ref().is_some_and(|r|r.result().is_some())}
     #[doc(hidden)]
     pub fn with_version(self,version:i64)->Self {Self{version,..self}}
 }
 impl<R:HistoryReader> crate::jobs::Job for HistoryRepair<R> {
     fn spec(&self)->crate::jobs::Spec {
-        use crate::jobs::{schedule::{Schedule,Jitter},Retry,Spec};
+        use crate::jobs::{schedule::{Schedule,Jitter},Spec};
         Spec{name:JOB,scope:Some(self.version.to_string()),schedule:Some(Schedule::Daily{hour:3,minute:0}),
-            jitter:Jitter::NONE,retry:Retry::Polynomial{attempts:5},deadline:super::jobs::LEDGER_DEADLINE}
+            jitter:Jitter::NONE,retry:RETRY,deadline:super::jobs::LEDGER_DEADLINE}
     }
     fn run<'a>(&'a self,cx:crate::jobs::Cx<'a>,_:Vec<crate::jobs::Wake>)->crate::jobs::JobFuture<'a> {
         Box::pin(async move {match self.run_history(&cx).await {
@@ -490,7 +527,49 @@ fn account_scope(version:i64,key:&Key)->String {
 }
 pub fn gap_key(owner:i64)->String {format!("rust_binance_repair_gaps.{owner}")}
 
+/// What a run has of one key's history.
+enum Read { Ready(Arc<Evidence>), Begun, Failed }
 impl<R:HistoryReader> HistoryRepair<R> {
+    /// The key's history: read here, or beside the runner, where one download is begun, waited for and then kept until
+    /// `run_history` has stored it (a run that fails or is cut off leaves it to the next).
+    async fn evidence(&self,cx:&crate::jobs::Cx<'_>,key:&Key,credentials:&crate::crypto::Credentials,version:&CredentialVersion,cutoff:DateTime<Utc>)->Result<Read,String> {
+        let (id,account)=(key.id,(key.user_id,key.exchange_id,key.scope.member));
+        let held=self.reading.borrow_mut().take();
+        if let Some(r)=held.filter(|r|r.key==id && r.account==account && r.version.cache_stamp()==version.cache_stamp()) {
+            let (version,entry)=(r.version.clone(),r.entry);
+            if cx.db.run(move |c,_|super::jobs::still_reads(c,id,&version,entry)).await? {
+                // (A download that ended with nothing, its key having moved for a moment, is begun again.)
+                let (ended,result)=(r.task.is_finished(),r.result());
+                let out=match result {Some(Some(e))=>Some(Read::Ready(e)),Some(None)=>return Ok(Read::Failed),None if !ended=>Some(Read::Begun),None=>None};
+                if let Some(out)=out {*self.reading.borrow_mut()=Some(r);return Ok(out)}
+            }
+        }
+        let (_,proxy)=super::jobs::venue_of(&cx.db,key.id).await.map_err(|e|e.0)?;
+        let download=if self.beside {self.reader.beside(key,credentials,proxy.as_deref(),cutoff,self.retry)} else {None};
+        let Some(download)=download else {
+            let evidence=self.reader.read(key,credentials,proxy.as_deref(),cx.clock,cutoff).await;
+            return if retryable(&evidence) {Err("retryable venue read".into())} else {Ok(Read::Ready(Arc::new(evidence)))}
+        };
+        let entry=cx.db.run(move |c,_|super::reader_entry(c,id).map_err(|e|e.0)).await?;
+        let done=Arc::new(std::sync::Mutex::new(None));
+        let (slot,wakers,db,scope,held)=(done.clone(),cx.wakers.clone(),cx.db.clone(),self.version.to_string(),version.clone());
+        let task=tokio::spawn(async move {
+            // A key deleted, rotated or handed off ends the download, with nothing in hand.
+            let moved=async {loop {
+                tokio::time::sleep(super::jobs::READ_WATCH).await;
+                let held=held.clone();
+                if let Ok(false)=db.run(move |c,_|super::jobs::still_reads(c,id,&held,entry)).await {break}
+            }};
+            let read=tokio::time::timeout(super::jobs::BINANCE_READ_CAP,download);
+            tokio::select! {
+                read=read=>*slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner)=Some(read.ok().flatten().map(Arc::new)),
+                ()=moved=>{}
+            }
+            wakers.wake(JOB,Some(&scope),None);
+        });
+        *self.reading.borrow_mut()=Some(Reading{key:id,account,version:version.clone(),entry,task,done});
+        Ok(Read::Begun)
+    }
     async fn run_history(&self,cx:&crate::jobs::Cx<'_>)->Result<crate::jobs::Outcome,String> {
         use crate::jobs::{state,Outcome};
         let (revision,now)=(self.version,cx.clock.now());
@@ -505,11 +584,13 @@ impl<R:HistoryReader> HistoryRepair<R> {
             state::write(c,JOB,Some(&scope),&state,now)?;
             Ok(Some((cutoff,keys)))
         }).await?;
-        let Some((cutoff,keys))=start else{return Ok(Outcome::NothingNew)};
+        let Some((cutoff,keys))=start else{self.reading.borrow_mut().take();return Ok(Outcome::NothingNew)};
+        // What was read for a key that is read no more is not kept.
+        self.reading.borrow_mut().take_if(|r|!keys.contains(&r.key));
         // A wide import being read beside the runner is stored first (it reads the same history, so little is left to
         // write here), and wakes this job when it ends.
         if cx.wakers.repair_waits() {return Ok(Outcome::NothingNew)}
-        let mut completed=vec![];let mut inserted=0;let mut unresolved=0;
+        let mut completed=vec![];let mut unresolved=0;
         for id in keys {
             let captured=cx.db.run(move |c,cipher| {
                 let tx=c.unchecked_transaction().map_err(|e|e.to_string())?;
@@ -525,14 +606,13 @@ impl<R:HistoryReader> HistoryRepair<R> {
             let (key,credentials,version,done,gaps)=captured;
             completed.push((key.clone(),version.clone()));
             if done {unresolved+=gaps;continue}
-            let (_,proxy)=super::jobs::venue_of(&cx.db,id).await.map_err(|e|e.0)?;
-            let evidence=Arc::new(self.reader.read(&key,&credentials,proxy.as_deref(),cx.clock,cutoff).await);
-            if evidence.coverage.iter().any(|w|w.unresolved.as_deref()==Some("retryable venue read")) {
-                return Err("retryable venue read".into())
-            }
+            let evidence=match self.evidence(cx,&key,&credentials,&version,cutoff).await? {
+                Read::Ready(evidence)=>evidence, Read::Begun=>return Ok(Outcome::NothingNew),
+                Read::Failed=>return Ok(Outcome::Failed("Binance history repair incomplete; the next scheduled run reads again".into())),
+            };
             // A slice at a time: previewed on a private copy, written, and only then the next.
             let prepared=Arc::new(tokio::task::spawn_blocking(move ||Prepared::of(evidence)).await.map_err(|e|e.to_string())?.map_err(|e|e.0)?);
-            let mut after:Option<After>=None;let mut open=0;
+            let mut after:Option<After>=None;let (mut open,mut inserted)=(0,0);
             let (session,gaps)=loop {
                 // Only taking the copy holds the jobs' database; the preview works off it.
                 let (copy,cipher)=cx.db.run(|c,cipher|Ok((private_copy(c).map_err(|e|e.0)?,cipher.clone()))).await?;
@@ -587,6 +667,8 @@ impl<R:HistoryReader> HistoryRepair<R> {
                     Ok(())
                 }).map_err(|e|e.0)
             }).await?;
+            self.reading.borrow_mut().take();
+            crate::engine::log(&format!("[binance-history-repair] version {revision}: an account is stored, {inserted} rows inserted"));
             // D-SYNC-DONE-TOAST: the walk woken here ends the import's toast (LedgerWalk).
             cx.wakers.wake(crate::tracker::jobs::TRACKER_LEDGER,Some(&owner.to_string()),None);
         }
@@ -606,7 +688,7 @@ impl<R:HistoryReader> HistoryRepair<R> {
             let _guard=AppendOnly::new(c);
             state::write(&fenced,JOB,Some(&scope),&state,now)?;tx.commit().map_err(|e|e.to_string())
         }).await?;
-        crate::engine::log(&format!("[binance-history-repair] version {revision}: inserted {inserted} rows, {unresolved} unresolved buckets/windows"));
+        crate::engine::log(&format!("[binance-history-repair] version {revision}: complete, {unresolved} unresolved buckets/windows"));
         Ok(Outcome::Done)
     }
 }
