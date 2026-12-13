@@ -29,7 +29,7 @@ fn registered(c: &Connection) -> Vec<Box<dyn jobs::Job>> {
     all.extend(deltabadger::sync::jobs::register(c, &LiveFactory::new(), api.clone()).unwrap());
     all.extend(deltabadger::tracker::jobs::register(c, &LiveFactory::new(), feed.clone(), deltabadger::tracker::jobs::system_wall()).unwrap());
     all.push(deltabadger::tax::job::job(feed, LiveFactory::new(), deltabadger::tax::job::tmp_dir(&env)));
-    all.push(Box::new(deltabadger::sync::binance_repair::HistoryRepair::new(LiveFactory::new())));
+    all.push(Box::new(deltabadger::sync::binance_repair::HistoryRepair::new(LiveFactory::new()).beside()));
     all.push(Box::new(deltabadger::identity::Discovery { venues: LiveFactory::new() }));
     all.extend(jobs::reference::catalogue_jobs(&env, PathBuf::from(jobs::reference::BUNDLE), jobs::reference::LiveFetch::default()));
     all.push(Box::new(deltabadger::sync::jobs::IbkrActivation { venues: LiveFactory::new() }));

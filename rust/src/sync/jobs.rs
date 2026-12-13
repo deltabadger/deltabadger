@@ -384,11 +384,11 @@ impl<C: Connect> LedgerSync<C> {
 }
 
 /// How often a read beside the runner checks that its key still holds what it began with.
-const READ_WATCH: Duration = Duration::from_secs(5);
+pub(super) const READ_WATCH: Duration = Duration::from_secs(5);
 
 /// Whether key `key` still holds the credential version and reader a read began with (#710 N7; `entry` None: it read
 /// unbound, and still does).
-fn still_reads(c: &rusqlite::Connection, key: i64, version: &crate::engine::model::CredentialVersion, entry: Option<crate::sync::Reader>) -> Result<bool, String> {
+pub(super) fn still_reads(c: &rusqlite::Connection, key: i64, version: &crate::engine::model::CredentialVersion, entry: Option<crate::sync::Reader>) -> Result<bool, String> {
     Ok(crate::engine::model::key_is_current(c, version).map_err(|e| format!("{e:?}"))?
         && match entry { Some(r) => crate::sync::reader_holds(c, &r).map_err(|e| e.0)?, None => crate::sync::reader_entry(c, key).map_err(|e| e.0)?.is_none() })
 }

@@ -3198,6 +3198,110 @@ async fn the_history_repair_waits_for_a_binance_read() {
     }
 }
 
+/// The history repair downloads beside the runner: other jobs run meanwhile, wakes start no second download, a credential
+/// that changes ends it, and what was downloaded is stored by a later run without another download.
+#[tokio::test(flavor = "current_thread")]
+async fn the_history_repair_downloads_beside_the_runner() {
+    use deltabadger::sync::binance_repair::{HistoryRepair, JOB, REPAIR_VERSION};
+    const DUST: &str = "/sapi/v1/asset/dribblet";
+    for rotated in [false, true] {
+        let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([]))).await;
+        // Each dust window answers late: the download takes a while, after its deposits are read.
+        wiremock::Mock::given(wiremock::matchers::path(DUST)).respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({ "total": 0, "userAssetDribblets": [] }))
+            .set_delay(std::time::Duration::from_millis(300))).with_priority(1).mount(&t.server).await;
+        let sched = t.scheduler(t.job(), vec![Box::new(HistoryRepair::new(LocalBinance(t.server.uri())).beside())], None);
+        let wakers = sched.wakers();
+        let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let version = REPAIR_VERSION.to_string();
+        let state = || deltabadger::jobs::state::read(&t.db(), JOB, Some(&version)).unwrap();
+        let (ended, ()) = tokio::join!(sched.run(stopped, &clock), async {
+            wakers.wake(JOB, Some(&version), None);
+            until(|| async { t.asked(DUST).await > 0 }).await;
+            // The run that began the download has ended: the runner is free.
+            until(|| async { state().last_run_at.is_some() }).await;
+            assert!(state().last_success_at.is_none() && t.stored() == 0, "still downloading");
+            let deposits = t.asked("/sapi/v1/capital/deposit/hisrec").await;
+            wakers.wake(JOB, Some(&version), None);
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert_eq!(t.asked("/sapi/v1/capital/deposit/hisrec").await, deposits, "a wake meanwhile starts no second download");
+            if rotated {
+                t.db().execute("UPDATE api_keys SET key = ?1, secret = ?2 WHERE id = ?3", rusqlite::params![seed::cipher().encrypt("new-key"), seed::cipher().encrypt("new-secret"), t.s.api_key_id]).unwrap();
+            }
+            until(|| async { state().last_success_at.is_some() }).await;
+            assert_eq!(t.asked("/sapi/v1/capital/deposit/hisrec").await, deposits * (1 + usize::from(rotated)), "rotated: {rotated}");
+            stop.send(true).unwrap();
+        });
+        ended.unwrap();
+        assert_eq!(t.stored(), 1);
+    }
+}
+
+/// A download Binance keeps refusing is tried again beside the runner, then left to the next scheduled run; one that was
+/// read but could not be stored stays in hand, and is stored by the next run without another download.
+#[tokio::test(flavor = "current_thread")]
+async fn a_repair_download_is_kept_until_it_is_stored() {
+    use deltabadger::sync::binance_repair::{HistoryRepair, REPAIR_VERSION};
+    let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([]))).await;
+    let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+    let db = Db::new(t.db(), seed::cipher());
+    let job = HistoryRepair::new(LocalBinance(t.server.uri())).beside();
+    assert_eq!(job.run(cx(&db, &clock), vec![]).await, Outcome::NothingNew, "the download began");
+    until(|| async { job.downloaded() }).await;
+    let asked = t.server.received_requests().await.unwrap().len();
+    t.db().execute_batch("CREATE TRIGGER no_rows BEFORE INSERT ON account_transactions BEGIN SELECT RAISE(ABORT, 'no'); END").unwrap();
+    assert!(matches!(job.run(cx(&db, &clock), vec![]).await, Outcome::Transient(_)));
+    t.db().execute_batch("DROP TRIGGER no_rows").unwrap();
+    assert_eq!(job.run(cx(&db, &clock), vec![]).await, Outcome::Done);
+    assert_eq!((t.stored(), t.server.received_requests().await.unwrap().len()), (1, asked), "stored without another download");
+    assert!(!job.downloaded(), "nothing is kept once stored");
+
+    // Every read refused: five tries in one download, then a plain failure (no quick retry that would begin another).
+    let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([]))).await;
+    wiremock::Mock::given(wiremock::matchers::path("/sapi/v1/capital/deposit/hisrec")).respond_with(wiremock::ResponseTemplate::new(503)).with_priority(1).mount(&t.server).await;
+    let db = Db::new(t.db(), seed::cipher());
+    let job = HistoryRepair::new(LocalBinance(t.server.uri())).beside().retrying(deltabadger::jobs::Retry::Fixed { wait_secs: 0, attempts: 5 });
+    assert_eq!(job.run(cx(&db, &clock), vec![]).await, Outcome::NothingNew);
+    until(|| async { job.downloaded() }).await;
+    let tries = t.asked("/sapi/v1/capital/deposit/hisrec").await;
+    assert!(matches!(job.run(cx(&db, &clock), vec![]).await, Outcome::Failed(_)), "version {REPAIR_VERSION}");
+    assert!(tries >= 5 && t.stored() == 0, "{tries} tries");
+    assert!(!job.downloaded());
+}
+
+/// A download is its key's only while the key stays in the account it was read for: moved to another, it is dropped and
+/// read again; a key no longer read leaves nothing in hand.
+#[tokio::test(flavor = "current_thread")]
+async fn a_repair_download_is_dropped_when_its_key_moves_or_goes() {
+    use deltabadger::sync::binance_repair::HistoryRepair;
+    for moved in [true, false] {
+        let t = beside(&["BTCUSDT"], wiremock::ResponseTemplate::new(200).set_body_json(json!([]))).await;
+        let clock = FixedClock("2026-09-20T03:00:00Z".parse().unwrap());
+        let db = Db::new(t.db(), seed::cipher());
+        let job = HistoryRepair::new(LocalBinance(t.server.uri())).beside();
+        assert_eq!(job.run(cx(&db, &clock), vec![]).await, Outcome::NothingNew);
+        until(|| async { job.downloaded() }).await;
+        let (c, key) = (t.db(), t.s.api_key_id);
+        if moved {
+            let first = deltabadger::identity::Account::first(&c, t.s.user_id, t.s.exchange_id).unwrap().ensure(&c, chrono::Utc::now()).unwrap();
+            c.execute("INSERT INTO exchange_accounts (user_id, exchange_id, number, created_at, updated_at) VALUES (?1, ?2, 2, 'now', 'now')", [first.user_id, first.exchange_id]).unwrap();
+            let second = deltabadger::identity::Account::by_id(&c, c.last_insert_rowid()).unwrap().unwrap();
+            c.execute("DELETE FROM exchange_account_keys WHERE api_key_id = ?1", [key]).unwrap();
+            second.add_key(&c, key).unwrap();
+            common::two_accounts::confirm(&c, first.id.unwrap(), Some("one"));
+            common::two_accounts::confirm(&c, second.id.unwrap(), Some("two"));
+        } else {
+            c.execute("DELETE FROM api_keys WHERE id = ?1", [key]).unwrap();
+        }
+        assert_eq!(job.run(cx(&db, &clock), vec![]).await, Outcome::NothingNew, "moved: {moved}");
+        assert!(!job.downloaded() && t.stored() == 0, "moved: {moved}: what was read for the old account is gone");
+        if moved {
+            until(|| async { job.downloaded() }).await;
+            assert_eq!(job.run(cx(&db, &clock), vec![]).await, Outcome::Done, "read again for its new account");
+        }
+    }
+}
+
 /// Wakes while the read waits start no second read: an idle READ_DONE reads nothing more, and orders that arrived meanwhile
 /// run once after the store, as orders: one narrow read (it asks no pair: none was traded, no bot order is stored).
 #[tokio::test(flavor = "current_thread")]
@@ -3338,7 +3442,8 @@ async fn a_stopped_scheduler_ends_the_binance_read() {
             assert_eq!((t.asked("/api/v3/myTrades").await, t.stored()), (1, 0), "the read ended with the scheduler");
         }
     }
-    assert_eq!(t.asked("/api/v3/myTrades").await, 3, "the next start read both pairs");
+    // (A wake that arrives once the import has begun runs after it and reads the pairs again: at least, not exactly, two.)
+    assert!(t.asked("/api/v3/myTrades").await >= 3, "the next start read both pairs");
 }
 
 /// The read beside the runner meets Binance's rate limit: it reads again after the Retry-After (a fresh read, whatever the
