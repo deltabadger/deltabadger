@@ -2331,18 +2331,143 @@ async fn split_grouping_group_id_and_interleaved_events_survive_separate_syncs()
         vec![leg("d","60","two"),leg("b","20","one"),leg("a","-10","one")]],"60",2).await;
 }
 
+/// A split row as 2.x stored it: the first leg's raw with the ids it merged, and no legs.
+fn legacy_split(mut raw: Value, ids: &[&str], ratio: Option<&str>) -> Value {
+    raw["corporate_action"] = json!("split");
+    if !ids.is_empty() { raw["merged_activity_ids"] = json!(ids); }
+    if let Some(r) = ratio { raw["split_ratio"] = json!(r); }
+    raw
+}
+async fn store_split(db: &Db, s: Ids, tx_id: Option<&'static str>, amount: &'static str, raw: Value) {
+    db.run(move |c, _| c.execute("INSERT INTO account_transactions (user_id, api_key_id, exchange_id, entry_type, base_currency, base_amount, tx_id, description, transacted_at, raw_data, created_at, updated_at) \
+                                  VALUES (?1, ?2, ?3, 15, 'AAPL', ?4, ?5, 'Split (AAPL)', '2026-09-15 00:00:00', ?6, '2026-09-16 00:00:00', '2026-09-16 00:00:00')",
+                                 rusqlite::params![s.user_id, s.api_key_id, s.exchange_id, amount, tx_id, raw.to_string()]).map(|_| ()).map_err(|e| e.to_string())).await.unwrap();
+}
+const SPLIT_ROWS: &str = "SELECT json_group_array(json_array(id, base_amount, tx_id, description, transacted_at, raw_data, updated_at)) FROM account_transactions WHERE entry_type = 15";
+/// id, venue id, amount, ratio, raw id, merged ids, and the ids of the retained legs.
+const SPLIT_SHAPE: &str = "SELECT group_concat(id || ' ' || tx_id || ' ' || base_amount || ' ' || json_extract(raw_data, '$.split_ratio') || ' ' || json_extract(raw_data, '$.id') || ' ' || json_extract(raw_data, '$.merged_activity_ids') \
+                           || ' ' || (SELECT group_concat(json_extract(value, '$.id')) FROM json_each(raw_data, '$.rust_split_legs')), '|') FROM account_transactions WHERE entry_type = 15";
+
+/// The first sync after a takeover reads the whole history: a split row 2.x stored is rebuilt in place from its legs,
+/// whatever order the venue returns them in.
 #[tokio::test(flavor="current_thread")]
-async fn split_grouping_does_not_repair_legacy_aggregates() {
-    let (_dir, db, s) = install();
-    let (_,v)=venue(json!({ACTIVITIES:[ok(json!([split("a","-10"),split("b","20")]))]}));
-    ledger::sync(&db,&v,s.api_key_id,&paper(),&clock()).await.unwrap().unwrap();
-    db.run(|c,_|c.execute("UPDATE account_transactions SET raw_data=json_remove(raw_data,'$.rust_split_legs') WHERE entry_type=15",[]).map(|_|()).map_err(|e|e.to_string())).await.unwrap();
-    let before=one::<String>(&db,"SELECT raw_data FROM account_transactions WHERE entry_type=15").await;
-    let (_,v)=venue(json!({ACTIVITIES:[ok(json!([event_split("c","10","another-event")]))]}));
-    let failure=ledger::sync(&db,&v,s.api_key_id,&paper(),&clock()).await.unwrap_err();
-    assert!(failure.0.contains("historical repair"),"{failure:?}");
-    assert_eq!(before,one::<String>(&db,"SELECT raw_data FROM account_transactions WHERE entry_type=15").await);
-    assert_eq!(one::<i64>(&db,"SELECT count(*) FROM account_transactions WHERE entry_type=15").await,1);
+async fn a_full_read_rebuilds_a_legacy_split_row_in_place() {
+    let fee = json!({ "id": "fee", "activity_type": "FEE", "net_amount": "-0.02", "date": "2026-09-15" });
+    let (add, remove) = (split("s-add", "21"), split("s-remove", "-7"));
+    let orders = [json!([add, fee, remove]), json!([remove, fee, add])];
+    for read in &orders {
+        let (_dir, db, s) = install();
+        store_split(&db, s, Some("s-add"), "14", legacy_split(add.clone(), &["s-add", "s-remove"], Some("3:1"))).await;
+        db.run(move |c, _| {
+            let bot = bot_that_traded_aapl(c, s);
+            c.execute("INSERT INTO bot_activity_logs (bot_id, event, level, details, created_at) VALUES (?1, 'asset_split', 0, '{\"base\":\"AAPL\",\"ratio\":\"3:1\"}', '2026-09-15 00:00:00')", [bot]).unwrap();
+            c.execute("DELETE FROM app_configs WHERE key LIKE '%ledger_origin%'", []).map(|_| ()).map_err(|e| e.to_string())
+        }).await.unwrap();
+        let id = one::<i64>(&db, "SELECT id FROM account_transactions WHERE entry_type = 15").await;
+        let (t, v) = venue(json!({ ACTIVITIES: [ok(read.clone())] }));
+        let out = ledger::sync(&db, &v, s.api_key_id, &paper(), &clock()).await.unwrap().unwrap();
+        assert!(t.requests()[0].query.iter().all(|(k, _)| *k != "after"), "the whole history is read");
+        assert_eq!((out.complete, out.imported, out.splits.len()), (true, 2, 1));
+        assert_eq!(one::<String>(&db, SPLIT_SHAPE).await, format!(r#"{id} s-add 14 3:1 s-add ["s-add","s-remove"] s-add,s-remove"#));
+        assert_eq!(one::<i64>(&db, "SELECT restatement_generation FROM bots").await, 1);
+        assert_eq!(one::<String>(&db, "SELECT group_concat(details, '|') FROM bot_activity_logs WHERE event = 'asset_split'").await, r#"{"base":"AAPL","ratio":"3:1"}"#);
+        assert_eq!(one::<String>(&db, "SELECT last_synced_at FROM api_keys").await, "2026-09-15 00:00:00");
+        assert_eq!(one::<i64>(&db, "SELECT count(*) FROM app_configs WHERE key LIKE '%ledger_origin%'").await, 1);
+        let before = one::<String>(&db, SPLIT_ROWS).await;
+        for replay in &orders {
+            let (_, v) = venue(json!({ ACTIVITIES: [ok(replay.clone())] }));
+            let out = ledger::sync(&db, &v, s.api_key_id, &paper(), &clock()).await.unwrap().unwrap();
+            assert_eq!((out.imported, out.splits.len()), (0, 0));
+            assert_eq!(one::<String>(&db, SPLIT_ROWS).await, before);
+            assert_eq!(one::<i64>(&db, "SELECT restatement_generation FROM bots").await, 1);
+        }
+    }
+}
+
+#[tokio::test(flavor="current_thread")]
+async fn a_legacy_split_row_with_a_wrong_amount_takes_the_venues_net_and_ratio() {
+    let (add, remove) = (split("s-add", "21"), split("s-remove", "-7"));
+    let pair = || ("14", legacy_split(add.clone(), &["s-add", "s-remove"], Some("3:1")));
+    let cases = [
+        ("a later third leg", pair(), json!([remove, add, split("s-add-2", "7")]), r#"21 4:1 s-add ["s-add","s-remove","s-add-2"] s-add,s-remove,s-add-2"#),
+        ("a corrected leg", pair(), json!([remove, split("s-add", "28")]), r#"21 4:1 s-add ["s-add","s-remove"] s-add,s-remove"#),
+        ("a lone leg", ("21", legacy_split(add.clone(), &[], None)), json!([remove, add]), r#"14 3:1 s-add ["s-add","s-remove"] s-add,s-remove"#),
+    ];
+    for (name, (amount, raw), read, expected) in cases {
+        let (_dir, db, s) = install();
+        store_split(&db, s, Some("s-add"), amount, raw).await;
+        let (_, v) = venue(json!({ ACTIVITIES: [ok(read)] }));
+        ledger::sync(&db, &v, s.api_key_id, &paper(), &clock()).await.unwrap().unwrap();
+        assert_eq!(one::<String>(&db, SPLIT_SHAPE).await, format!("1 s-add {expected}"), "{name}");
+    }
+}
+
+/// Anything else about a legacy row is refused, and nothing is written.
+#[tokio::test(flavor="current_thread")]
+async fn a_legacy_split_row_its_legs_do_not_prove_is_refused_unchanged() {
+    const SHAPE: &str = "stored Alpaca split requires historical repair";
+    const LEGS: &str = "stored Alpaca split has legs this read did not return together";
+    let (add, remove) = (split("s-add", "21"), split("s-remove", "-7"));
+    let with = |leg: &Value, key: &str, value: Value| { let mut leg = leg.clone(); leg[key] = value; leg };
+    let without = |leg: &Value, key: &str| { let mut leg = leg.clone(); leg.as_object_mut().unwrap().remove(key); leg };
+    let undated = |leg: &Value, time: &str| with(&without(leg, "date"), "transaction_time", json!(time));
+    let legacy = legacy_split(add.clone(), &["s-add", "s-remove"], Some("3:1"));
+    let lone = legacy_split(add.clone(), &[], None);
+    let row = |raw: &Value| vec![(Some("s-add"), raw.clone())];
+    let ids = |ids: Value| row(&with(&legacy, "merged_activity_ids", ids));
+    let both = json!([remove, add]);
+    let other = legacy_split(event_split("o-add", "5", "other"), &[], None);
+    let rust = with(&other, "rust_split_legs", json!([other.to_string()]));
+    let cases = vec![
+        ("a leg not returned", row(&legacy), json!([add]), LEGS),
+        ("another event of the day", row(&legacy), json!([event_split("o-remove", "-5", "other"), event_split("o-add", "10", "other")]), LEGS),
+        ("legs under two event ids", row(&legacy), json!([event_split("s-add", "21", "one"), event_split("s-remove", "-7", "two")]), LEGS),
+        ("a leg without a quantity", row(&legacy), json!([without(&remove, "qty"), add]), LEGS),
+        ("a leg with a null quantity", row(&legacy), json!([with(&remove, "qty", Value::Null), add]), LEGS),
+        ("a leg with a blank quantity", row(&legacy), json!([with(&remove, "qty", json!(" ")), add]), LEGS),
+        ("a leg at another instant", row(&legacy), json!([undated(&add, "2026-09-15T00:00:00Z"), undated(&remove, "2026-09-15T00:00:05Z")]), LEGS),
+        ("a second legacy row", vec![(Some("s-add"), legacy.clone()), (Some("o-add"), other.clone())], both.clone(), SHAPE),
+        ("a row with legs after it", vec![(Some("s-add"), legacy.clone()), (Some("o-add"), rust.clone())], both.clone(), SHAPE),
+        ("a row with legs before it", vec![(Some("o-add"), rust), (Some("s-add"), legacy.clone())], both.clone(), SHAPE),
+        ("legs that are no array", row(&with(&legacy, "rust_split_legs", json!("s-add"))), both.clone(), SHAPE),
+        ("ids that are no array", ids(json!("s-add")), both.clone(), SHAPE),
+        ("null ids", ids(Value::Null), both.clone(), SHAPE),
+        ("no ids", ids(json!([])), both.clone(), SHAPE),
+        ("a null id", ids(json!(["s-add", null])), both.clone(), SHAPE),
+        ("a blank id", ids(json!(["s-add", " "])), both.clone(), SHAPE),
+        ("a number id", ids(json!(["s-add", 7])), both.clone(), SHAPE),
+        ("another id first", ids(json!(["s-remove", "s-add"])), both.clone(), SHAPE),
+        ("a venue id that is not the first", vec![(Some("s-remove"), legacy.clone())], both.clone(), SHAPE),
+        ("no venue id", vec![(None, legacy.clone())], both.clone(), SHAPE),
+        ("a lone leg under another venue id", vec![(Some("s-remove"), lone.clone())], both.clone(), SHAPE),
+        ("a lone leg without a venue id", vec![(None, lone.clone())], both.clone(), SHAPE),
+        ("a lone leg without an id", row(&without(&lone, "id")), both, SHAPE),
+    ];
+    for (name, rows, read, why) in cases {
+        let (_dir, db, s) = install();
+        for (tx_id, raw) in rows { store_split(&db, s, tx_id, "14", raw).await; }
+        let before = one::<String>(&db, SPLIT_ROWS).await;
+        let (_, v) = venue(json!({ ACTIVITIES: [ok(read)] }));
+        assert_eq!(ledger::sync(&db, &v, s.api_key_id, &paper(), &clock()).await.unwrap_err().0, why, "{name}");
+        assert_eq!(one::<String>(&db, SPLIT_ROWS).await, before, "{name}");
+        assert_eq!(one::<Option<String>>(&db, "SELECT last_synced_at FROM api_keys").await, None, "{name}");
+    }
+}
+
+/// A leg another stored row already counts, at whatever instant, is never counted again by a rebuild.
+#[tokio::test(flavor="current_thread")]
+async fn a_legacy_split_row_whose_leg_another_row_holds_is_refused_unchanged() {
+    let (add, remove) = (split("s-add", "21"), split("s-remove", "-7"));
+    for (tx_id, raw) in [("s-remove", legacy_split(remove.clone(), &[], None)), ("o-add", legacy_split(split("o-add", "5"), &["o-add", "s-remove"], None))] {
+        let (_dir, db, s) = install();
+        store_split(&db, s, Some(tx_id), "-7", raw).await;
+        db.run(|c, _| c.execute("UPDATE account_transactions SET transacted_at = '2026-09-15 00:00:05' WHERE entry_type = 15", []).map(|_| ()).map_err(|e| e.to_string())).await.unwrap();
+        store_split(&db, s, Some("s-add"), "21", legacy_split(add.clone(), &[], None)).await;
+        let before = one::<String>(&db, SPLIT_ROWS).await;
+        let (_, v) = venue(json!({ ACTIVITIES: [ok(json!([remove, add]))] }));
+        assert_eq!(ledger::sync(&db, &v, s.api_key_id, &paper(), &clock()).await.unwrap_err().0, "stored Alpaca split requires historical repair", "{tx_id}");
+        assert_eq!(one::<String>(&db, SPLIT_ROWS).await, before, "{tx_id}");
+    }
 }
 
 // ---- PLAN-A17 A17-3: the balance sync's market source on CoinGecko, and 2.x's fallback (Rust-only halves; the 2.x

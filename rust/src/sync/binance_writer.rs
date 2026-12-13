@@ -333,7 +333,10 @@ pub fn store_with(c: &FencedTransaction<'_>, cipher: &Cipher, key: &Key, input: 
         // A retained file twin whose pair no longer settles it is never written over speculatively.
         if live.iter().any(|i|b.file_twins.iter().any(|t|t.event.key()==i.event.key())) {return Err(refused("possible nil-ID/CSV twin"))}
         let events:Vec<_>=live.iter().map(|i|i.event.clone()).collect();let decisions=classify(&events,&candidates);
-        if decisions.iter().any(|d|matches!(d,Decision::Conflict|Decision::Unresolved)){return Err(refused("conflicting or incomplete collision bucket"))}
+        if let Some(n)=decisions.iter().position(|d|matches!(d,Decision::Conflict|Decision::Unresolved)) {
+            return Err(refused(&format!("conflicting or incomplete collision bucket ({} {}: {} read, {} stored, {bound} retained)",
+                events[n].source_name(),if decisions[n]==Decision::Conflict {"conflict"}else{"unresolved"},events.len(),candidates.len())))
+        }
         let mut occupied:HashSet<String>=b.bindings.iter().map(|a|a.tx_id.clone()).collect();
         for a in &candidates {occupied.insert(image(c,a.row_id)?["tx_id"].as_str().ok_or_else(||refused("nil anchor"))?.into());}
         for (i,decision) in live.into_iter().zip(decisions) {

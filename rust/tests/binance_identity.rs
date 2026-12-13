@@ -451,3 +451,86 @@ fn a_flexible_reward_without_project_id_reads_its_product_id_and_a_keyless_one_l
     assert!(line.ends_with("flex-reward: no stable identity; type query BONUS; fields asset,rewards,time,type"), "{line}");
     for value in ["SECRETCOIN", "123.456", "1786960800000"] { assert!(!line.contains(value), "{line}"); }
 }
+
+/// 2023-03-02T00:00:00Z: a full import's second Simple Earn window ends and its third starts here.
+const EARN_EDGE: i64 = 1_677_715_200_000;
+fn realtime(at: i64) -> Value { json!({"asset":"BTC","rewards":"0.00000123","projectId":"BTC001","type":"REALTIME","time":at}) }
+/// One full import (no watermark) of `earn` by the key of `dir`'s install: its error, then what is stored.
+async fn full_import(dir: &std::path::Path, key: i64, earn: &Value) -> (Option<String>, Vec<String>) {
+    let c=rusqlite::Connection::open(dir.join("production.sqlite3")).unwrap();
+    c.execute("UPDATE exchanges SET type='Exchanges::Binance' WHERE id=(SELECT exchange_id FROM api_keys WHERE id=?1)",[key]).unwrap();
+    c.execute("UPDATE api_keys SET last_synced_at=NULL WHERE id=?1",[key]).unwrap();
+    let scenario=json!({"parity_scratch":true,"api_key_id":key,"credentials":{"key":"test-key","secret":"dGVzdC1zZWNyZXQ="},"steps":[{"kind":"ledger","at":"2023-04-10T00:00:00Z","binance_state":{"earn":earn}}]});
+    std::fs::write(dir.join("scenario.json"),scenario.to_string()).unwrap();
+    deltabadger::sync::parity::run(dir,std::sync::Arc::new(common::seed::cipher())).await.unwrap();
+    let (error,synced)=c.query_row("SELECT last_sync_error,last_synced_at FROM api_keys WHERE id=?1",[key],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<String>>(1)?))).unwrap();
+    assert_eq!(error.is_none(),synced.is_some(),"a refused import leaves no watermark");
+    let rows=c.prepare("SELECT tx_id FROM account_transactions ORDER BY tx_id").unwrap().query_map([],|r|r.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
+    (error,rows)
+}
+
+#[tokio::test(flavor="current_thread")]
+async fn a_reward_on_the_edge_of_two_windows_is_read_once() {
+    let day=86_400_000;
+    let earn=json!({"flexible_rewardsRecord":[realtime(EARN_EDGE+day),realtime(EARN_EDGE),realtime(EARN_EDGE-day)],
+        "locked_rewardsRecord":[{"positionId":"pos1","asset":"ETH","amount":"0.5","time":EARN_EDGE}],
+        "flexible_subscriptionRecord":[{"purchaseId":"buy1","productId":"BTC001","asset":"BTC","amount":"2","time":EARN_EDGE}]});
+    let (dir,o,s)=common::install();drop(o);
+    let expected=["flex-reward-1677628800000-BTC","flex-reward-1677715200000-BTC","flex-reward-1677801600000-BTC","flex-sub-buy1","lock-reward-1677715200000-ETH"];
+    for run in ["first","again"] {
+        let (error,rows)=full_import(dir.path(),s.api_key_id,&earn).await;
+        assert_eq!(error,None,"{run}");assert_eq!(rows,expected,"{run}");
+    }
+}
+
+#[tokio::test(flavor="current_thread")]
+async fn two_like_rewards_in_one_answer_are_still_refused() {
+    for at in [EARN_EDGE-1,EARN_EDGE] {
+        let (dir,o,s)=common::install();drop(o);
+        let (error,rows)=full_import(dir.path(),s.api_key_id,&json!({"flexible_rewardsRecord":[realtime(at),realtime(at)]})).await;
+        assert!(rows.is_empty(),"{at}");
+        let error=error.unwrap();
+        assert!(error.ends_with("conflicting or incomplete collision bucket (flex-reward unresolved: 2 read, 0 stored, 0 retained)"),"{at}: {error}");
+    }
+}
+
+/// Answers one reward on `EARN_EDGE` once in the window ending there, and once on each of two pages of the next.
+#[derive(Clone,Default)]
+struct EdgePages(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl deltabadger::venue::http::Transport for EdgePages {
+    async fn send(&self, req: &deltabadger::venue::http::HttpRequest) -> Result<deltabadger::venue::http::HttpResponse, deltabadger::venue::http::TransportError> {
+        let q=|k:&str|req.query.iter().find(|(n,_)|*n==k).map(|(_,v)|v.as_str()).unwrap_or_default();
+        let body=match req.path.as_str() {
+            "/api/v3/exchangeInfo"=>json!({"symbols":[]}),
+            "/api/v3/account"=>json!({"balances":[]}),
+            "/sapi/v1/simple-earn/flexible/history/rewardsRecord" if q("type")=="REALTIME" && q("endTime")==EARN_EDGE.to_string()=>json!({"rows":[realtime(EARN_EDGE)],"total":1}),
+            "/sapi/v1/simple-earn/flexible/history/rewardsRecord" if q("type")=="REALTIME" && q("startTime")==EARN_EDGE.to_string()=>{
+                if q("current")=="2" {self.0.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+                json!({"rows":[realtime(EARN_EDGE)],"total":101})
+            }
+            path if path.starts_with("/sapi/v1/capital/")=>json!([]),
+            _=>json!({"rows":[],"list":[],"data":[],"userAssetDribblets":[],"total":0}),
+        };
+        Ok(deltabadger::venue::http::HttpResponse {status:200,body:body.to_string()})
+    }
+}
+
+#[tokio::test(flavor="current_thread")]
+async fn a_second_like_reward_on_an_edge_is_still_refused() {
+    use deltabadger::{jobs::Db, store::Paths, sync};
+    let (dir,o,s)=common::install();let c=o.primary;
+    c.execute("UPDATE exchanges SET type='Exchanges::Binance' WHERE id=?1",[s.exchange_id]).unwrap();
+    c.execute("UPDATE api_keys SET last_synced_at=NULL",[]).unwrap();
+    let lock=deltabadger::lease::lock(&Paths::from_env(&|_|None,dir.path()),chrono::Utc::now()).unwrap();
+    deltabadger::lease::claim(&lock,&c,&common::seed::cipher(),"earn-edge",chrono::Utc::now()).unwrap();
+    let db=Db::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(),common::seed::cipher());
+    let (credentials,_)=sync::credentials_with_version(&c,&common::seed::cipher(),s.api_key_id).unwrap();
+    let clock=deltabadger::engine::FixedClock("2023-04-10T00:00:00Z".parse().unwrap());
+    let venue=EdgePages::default();
+    let out=sync::binance_ledger::sync(&db,venue.clone(),s.api_key_id,&credentials,&clock,sync::binance_ledger::Pacing::NONE).await.unwrap();
+    assert_eq!(venue.0.load(std::sync::atomic::Ordering::Relaxed),1,"the second page was read");
+    let error=out.map_err(|f|f.error).expect_err("two like rewards in one window");
+    assert!(error.ends_with("(flex-reward unresolved: 2 read, 0 stored, 0 retained)"),"{error}");
+    assert_eq!(c.query_row("SELECT count(*) FROM account_transactions",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    assert_eq!(c.query_row("SELECT last_synced_at FROM api_keys WHERE id=?1",[s.api_key_id],|r|r.get::<_,Option<String>>(0)).unwrap(),None);
+}

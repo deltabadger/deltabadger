@@ -427,6 +427,7 @@ impl Packed {
     /// The row without its raw record.
     pub(super) fn entry(&self) -> &Entry { &self.entry }
     pub(super) fn entry_digest(&self) -> [u8; 32] { sha2::Sha256::digest(format!("{:?}{}", self.entry, self.raw)).into() }
+    fn at(&self, ms: i64) -> bool { self.entry.transacted_at.is_some_and(|t| binance_writer::identity_ms(t) == ms) }
     pub(super) fn digest(&self) -> String { hex::encode(sha2::Sha256::digest(format!("{:?}{}{}", self.entry, self.raw, serde_json::to_string(&self.guard).expect("event")))) }
 }
 
@@ -641,7 +642,10 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
     let mut calls = 0;
     for (path, _, _, _) in EARN {
         let kinds: &[Option<&str>] = if path == EARN[0].0 { &[Some(FLEXIBLE_REWARD_TYPES[0]), Some(FLEXIBLE_REWARD_TYPES[1]), Some(FLEXIBLE_REWARD_TYPES[2])] } else { &[None] };
-        for (start, end) in binance_only(since.unwrap_or(EARN_FROM_MS), EARN_DAYS) { for kind in kinds {
+        // Two windows share their edge millisecond and Binance answers both with a record there. Each one read at a window's
+        // end cancels one copy at the next one's start, so two like rewards stay two.
+        let mut edge: Vec<[u8; 32]> = vec![];
+        for (start, end) in binance_only(since.unwrap_or(EARN_FROM_MS), EARN_DAYS) { let read = entries.len(); for kind in kinds {
             let mut current = 1;
             loop {
                 if calls > 0 { tokio::time::sleep(pacing.earn).await; }
@@ -652,13 +656,17 @@ async fn others<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock:
                 let rows = listed(&page, "rows", "earn record")?;
                 if rows.is_empty() { break; }
                 for row in &rows {
-                    entries.extend(repair_map(path, *kind, row)?.into_iter().map(Packed::guarded));
+                    for row in repair_map(path, *kind, row)?.into_iter().map(Packed::guarded) {
+                        let copy = if row.at(start) { let digest = row.entry_digest(); edge.iter().position(|d| *d == digest) } else { None };
+                        match copy { Some(n) => { edge.swap_remove(n); } None => entries.push(row) }
+                    }
                 }
                 bounded(entries.len())?;
                 if (current * EARN_SIZE) as i64 >= total(&page) { break; }
                 current += 1;
             }
-        } }
+        }
+        edge = entries[read..].iter().filter(|e| e.at(end)).map(Packed::entry_digest).collect(); }
     }
     Ok(())
 }
