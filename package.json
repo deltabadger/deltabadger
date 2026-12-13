@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",
-    "sass": "1.108.2"
+    "sass": "1.109.0"
   },
   "scripts": {
     "build": "bun build rust/web/javascript/application.js --bundle --sourcemap=linked --format=esm --outdir=rust/web/builds --public-path=/assets/",
