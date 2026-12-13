@@ -2429,6 +2429,7 @@ async fn a_legacy_split_row_its_legs_do_not_prove_is_refused_unchanged() {
         ("a second legacy row", vec![(Some("s-add"), legacy.clone()), (Some("o-add"), other.clone())], both.clone(), SHAPE),
         ("a row with legs after it", vec![(Some("s-add"), legacy.clone()), (Some("o-add"), rust.clone())], both.clone(), SHAPE),
         ("a row with legs before it", vec![(Some("o-add"), rust), (Some("s-add"), legacy.clone())], both.clone(), SHAPE),
+        ("legs that are no array", row(&with(&legacy, "rust_split_legs", json!("s-add"))), both.clone(), SHAPE),
         ("ids that are no array", ids(json!("s-add")), both.clone(), SHAPE),
         ("null ids", ids(Value::Null), both.clone(), SHAPE),
         ("no ids", ids(json!([])), both.clone(), SHAPE),
@@ -2450,6 +2451,22 @@ async fn a_legacy_split_row_its_legs_do_not_prove_is_refused_unchanged() {
         assert_eq!(ledger::sync(&db, &v, s.api_key_id, &paper(), &clock()).await.unwrap_err().0, why, "{name}");
         assert_eq!(one::<String>(&db, SPLIT_ROWS).await, before, "{name}");
         assert_eq!(one::<Option<String>>(&db, "SELECT last_synced_at FROM api_keys").await, None, "{name}");
+    }
+}
+
+/// A leg another stored row already counts, at whatever instant, is never counted again by a rebuild.
+#[tokio::test(flavor="current_thread")]
+async fn a_legacy_split_row_whose_leg_another_row_holds_is_refused_unchanged() {
+    let (add, remove) = (split("s-add", "21"), split("s-remove", "-7"));
+    for (tx_id, raw) in [("s-remove", legacy_split(remove.clone(), &[], None)), ("o-add", legacy_split(split("o-add", "5"), &["o-add", "s-remove"], None))] {
+        let (_dir, db, s) = install();
+        store_split(&db, s, Some(tx_id), "-7", raw).await;
+        db.run(|c, _| c.execute("UPDATE account_transactions SET transacted_at = '2026-09-15 00:00:05' WHERE entry_type = 15", []).map(|_| ()).map_err(|e| e.to_string())).await.unwrap();
+        store_split(&db, s, Some("s-add"), "21", legacy_split(add.clone(), &[], None)).await;
+        let before = one::<String>(&db, SPLIT_ROWS).await;
+        let (_, v) = venue(json!({ ACTIVITIES: [ok(json!([remove, add]))] }));
+        assert_eq!(ledger::sync(&db, &v, s.api_key_id, &paper(), &clock()).await.unwrap_err().0, "stored Alpaca split requires historical repair", "{tx_id}");
+        assert_eq!(one::<String>(&db, SPLIT_ROWS).await, before, "{tx_id}");
     }
 }
 

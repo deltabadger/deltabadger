@@ -687,14 +687,15 @@ fn split(e: &Entry) -> bool { e.entry_type == ADJUSTMENT && e.raw.value["corpora
 /// D-ALPACA-SPLIT-GROUPING. Only rows created with complete leg provenance may be
 /// updated by forward sync. Legacy aggregates (2.x rows) discarded their legs: one is rebuilt in
 /// place from the incoming legs, its own ids first, when it is the only stored split of this symbol
-/// and instant, its ids are well formed, and this read returned every one of them in one event, each
+/// and instant, its ids are well formed, no other row holds one of the legs, and this read returned every one of them in one event, each
 /// leg with a quantity and at the row's instant. Any other legacy aggregate, and any split 2.x spread
 /// over several rows, is refused unchanged. Reconciliation happens inside the guarded write transaction.
 fn reconcile_split(c: &Connection, key: &Key, incoming: &Entry) -> Result<(Entry, Option<i64>, bool), SyncError> {
     let rows = stored_rows(c, &key.scope, &format!("WHERE user_id=?1 AND exchange_id=?2 AND {} AND entry_type=15 AND base_currency IS ?3 AND transacted_at=?4 ORDER BY id", key.scope.rows("account_transactions")),
                            params![key.user_id, key.exchange_id, incoming.base_currency, incoming.transacted_at.map(sql_time)])?;
     let rows: Vec<_> = rows.into_iter().filter(|row| row.raw["corporate_action"] == "split" || row.raw["activity_type"].as_str().is_some_and(|t| activities::SPLIT_TYPES.contains(&t))).collect();
-    // A legacy row can already contain another event's legs on the same day.
+    let needs_repair = || SyncError("stored Alpaca split requires historical repair".into());
+    // A legacy row can already contain another event's legs on the same day. Legs that are no array are damage, not a legacy row.
     let legacy_ids = if rows.iter().any(|row| row.raw["rust_split_legs"].as_array().is_none()) {
         let row = &rows[0];
         let first = row.raw["id"].as_str().filter(|id| !blank(id) && row.tx_id.as_deref() == Some(*id));
@@ -702,8 +703,8 @@ fn reconcile_split(c: &Connection, key: &Key, incoming: &Entry) -> Result<(Entry
             None => first.map(|id| vec![id.to_string()]),
             Some(ids) => ids.as_array().and_then(|ids| ids.iter().map(|id| id.as_str().filter(|id| !blank(id)).map(str::to_string)).collect()),
         };
-        Some(ids.filter(|ids| rows.len() == 1 && first.is_some() && ids.first().map(String::as_str) == first)
-            .ok_or_else(|| SyncError("stored Alpaca split requires historical repair".into()))?)
+        Some(ids.filter(|ids| rows.len() == 1 && row.raw.get("rust_split_legs").is_none() && first.is_some() && ids.first().map(String::as_str) == first)
+            .ok_or_else(needs_repair)?)
     } else { None };
     let mut found = None;
     for row in rows {
@@ -725,6 +726,10 @@ fn reconcile_split(c: &Connection, key: &Key, incoming: &Entry) -> Result<(Entry
     }
     if let Some(ids) = &legacy_ids {
         if !ids.iter().all(|id| entries.iter().any(|e| e.tx_id.as_ref() == Some(id))) { return Err(not_returned()); }
+        let held = |id: &str| entries.iter().any(|e| e.tx_id.as_deref() == Some(id));
+        let others = stored_rows_where(c, &key.scope, &format!("WHERE user_id=?1 AND exchange_id=?2 AND {} AND entry_type=15 AND id<>?3", key.scope.rows("account_transactions")),
+                                       params![key.user_id, key.exchange_id, stored.id], |row| row.tx_id.as_deref().is_some_and(held) || merged_ids(&row.raw).iter().any(|id| held(id)))?;
+        if !others.is_empty() { return Err(needs_repair()); }
         entries.sort_by_key(|e| ids.iter().position(|id| e.tx_id.as_ref() == Some(id)).unwrap_or(ids.len()));
     }
     let mut merged = activities::merge_splits_with_legs(entries, true).map_err(SyncError)?;
