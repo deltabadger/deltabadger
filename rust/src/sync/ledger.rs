@@ -685,31 +685,47 @@ fn prepare(c: &Connection, key: &Key, activities: &[Raw]) -> Result<Prepared, Sy
 fn split(e: &Entry) -> bool { e.entry_type == ADJUSTMENT && e.raw.value["corporate_action"] == "split" }
 
 /// D-ALPACA-SPLIT-GROUPING. Only rows created with complete leg provenance may be
-/// updated by forward sync. Legacy aggregates discarded their legs and require a separate,
-/// reviewed historical repair. Reconciliation happens inside the guarded write transaction.
+/// updated by forward sync. Legacy aggregates (2.x rows) discarded their legs: one is rebuilt in
+/// place from the incoming legs, its own ids first, when it is the only stored split of this symbol
+/// and instant, its ids are well formed, and this read returned every one of them in one event, each
+/// leg with a quantity and at the row's instant. Any other legacy aggregate, and any split 2.x spread
+/// over several rows, is refused unchanged. Reconciliation happens inside the guarded write transaction.
 fn reconcile_split(c: &Connection, key: &Key, incoming: &Entry) -> Result<(Entry, Option<i64>, bool), SyncError> {
     let rows = stored_rows(c, &key.scope, &format!("WHERE user_id=?1 AND exchange_id=?2 AND {} AND entry_type=15 AND base_currency IS ?3 AND transacted_at=?4 ORDER BY id", key.scope.rows("account_transactions")),
                            params![key.user_id, key.exchange_id, incoming.base_currency, incoming.transacted_at.map(sql_time)])?;
+    let rows: Vec<_> = rows.into_iter().filter(|row| row.raw["corporate_action"] == "split" || row.raw["activity_type"].as_str().is_some_and(|t| activities::SPLIT_TYPES.contains(&t))).collect();
+    // A legacy row can already contain another event's legs on the same day.
+    let legacy_ids = if rows.iter().any(|row| row.raw["rust_split_legs"].as_array().is_none()) {
+        let row = &rows[0];
+        let first = row.raw["id"].as_str().filter(|id| !blank(id) && row.tx_id.as_deref() == Some(*id));
+        let ids: Option<Vec<String>> = match row.raw.get("merged_activity_ids") {
+            None => first.map(|id| vec![id.to_string()]),
+            Some(ids) => ids.as_array().and_then(|ids| ids.iter().map(|id| id.as_str().filter(|id| !blank(id)).map(str::to_string)).collect()),
+        };
+        Some(ids.filter(|ids| rows.len() == 1 && first.is_some() && ids.first().map(String::as_str) == first)
+            .ok_or_else(|| SyncError("stored Alpaca split requires historical repair".into()))?)
+    } else { None };
     let mut found = None;
     for row in rows {
-        let is_split = row.raw["corporate_action"] == "split" || row.raw["activity_type"].as_str().is_some_and(|t| activities::SPLIT_TYPES.contains(&t));
-        if !is_split { continue; }
-        // A legacy row can already contain another event's legs on the same day.
-        if row.raw["rust_split_legs"].as_array().is_none() {
-            return Err(SyncError("stored Alpaca split requires historical repair".into()));
-        }
-        if !activities::same_split(&row.raw, &incoming.raw.value) { continue; }
+        if legacy_ids.is_none() && !activities::same_split(&row.raw, &incoming.raw.value) { continue; }
         if found.is_some() { return Err(SyncError("multiple stored Alpaca split aggregates require historical repair".into())); }
         found = Some(row);
     }
     let Some(stored) = found else { return Ok((incoming.clone(), None, false)) };
+    let not_returned = || SyncError("stored Alpaca split has legs this read did not return together".into());
     let mut entries = vec![];
-    for raw in [&stored.raw, &incoming.raw.value] {
+    for raw in if legacy_ids.is_some() { vec![&incoming.raw.value] } else { vec![&stored.raw, &incoming.raw.value] } {
         for text in raw["rust_split_legs"].as_array().ok_or_else(|| SyncError("split leg provenance absent".into()))? {
             let leg = text.as_str().and_then(Raw::parse).ok_or_else(|| SyncError("split leg provenance unreadable".into()))?.map_err(SyncError)?;
             let entry = activities::normalize(&leg, &Default::default()).map_err(SyncError)?.ok_or_else(|| SyncError("split leg provenance canceled".into()))?;
+            let qty = &leg.value["qty"];
+            if legacy_ids.is_some() && (qty.is_null() || qty.as_str().is_some_and(blank) || entry.transacted_at != incoming.transacted_at) { return Err(not_returned()); }
             entries.push(entry);
         }
+    }
+    if let Some(ids) = &legacy_ids {
+        if !ids.iter().all(|id| entries.iter().any(|e| e.tx_id.as_ref() == Some(id))) { return Err(not_returned()); }
+        entries.sort_by_key(|e| ids.iter().position(|id| e.tx_id.as_ref() == Some(id)).unwrap_or(ids.len()));
     }
     let mut merged = activities::merge_splits_with_legs(entries, true).map_err(SyncError)?;
     if merged.len() != 1 { return Err(SyncError("split leg provenance has conflicting events".into())); }

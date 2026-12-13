@@ -431,6 +431,36 @@ async fn a_failed_ledger_refresh_places_nothing_names_the_refusal_and_keeps_the_
     assert!(orders_of(&o, b).is_empty());
 }
 
+/// A weekly bot held by a failing ledger past its second checkpoint buys both contributions in one order once the ledger
+/// completes, and nothing more before the next checkpoint.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_held_by_a_failed_ledger_past_a_checkpoint_buys_both_contributions_once() {
+    let (dir, o, _, s, _) = setup(weekly());
+    let lock = deltabadger::lease::lock(&store::Paths::from_env(&|_| None, dir.path()), at("2026-09-01T00:00:00Z")).unwrap();
+    let t = script(json!({ "GET /v2/orders/OTX-1": ok(json!({ "id": "OTX-1", "symbol": "AAPL", "status": "filled", "type": "market", "side": "buy",
+        "notional": "120", "qty": null, "filled_qty": "0.64", "filled_avg_price": "187.5" })) }));
+    let mut e = Engine::new(o.primary, Scripted(t.clone()), seed::cipher(), lock);
+    let key = s.api_key_id.to_string();
+    for held in [at(T0), at("2026-09-08T14:00:00.5Z")] {
+        seed::fresh_stock_jobs(&e.primary, held);
+        deltabadger::jobs::state::mark_incomplete(&e.primary, "ledger_sync", Some(&key), held).unwrap();
+        deltabadger::jobs::state::record_error(&e.primary, "ledger_sync", Some(&key), held, "refused").unwrap();
+        run::step(&mut e, &FixedClock(held)).await.unwrap();
+        assert!(t.posted_orders().is_empty(), "held at {held}");
+    }
+    let released = at("2026-09-09T15:00:00Z");
+    seed::fresh_stock_jobs(&e.primary, released);
+    let wake = run::step(&mut e, &FixedClock(released)).await.unwrap();
+    let wake = DateTime::from_timestamp_micros(wake).unwrap();
+    assert!(wake < at("2026-09-15T14:00:00Z"), "{wake}");
+    for later in [wake, at("2026-09-14T15:00:00Z")] {
+        seed::fresh_stock_jobs(&e.primary, later);
+        run::step(&mut e, &FixedClock(later)).await.unwrap();
+        let notionals: Vec<_> = t.posted_orders().iter().map(|o| o["notional"].clone()).collect();
+        assert_eq!(notionals, vec![json!("120.00")], "two contributions in one order, at {later}");
+    }
+}
+
 struct RacingFactory(SyncStartsAt);
 impl deltabadger::venue::VenueFactory for RacingFactory {
     type V = AlpacaVenue<SyncStartsAt>;
