@@ -400,7 +400,9 @@ jobs:
           mkdir -p "$d"
           curl -fsSL -o "$d/client.nupkg" "https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/$v/microsoft.artifactsigning.client.$v.nupkg"
           echo "$sha  $d/client.nupkg" | sha256sum -c -
-          unzip -q "$d/client.nupkg" 'bin/x64/*' -d "$d"
+          # 7z: the Windows runner image of 2026-12-07 has no unzip.
+          7z x -y -o"$d" "$d/client.nupkg" 'bin/x64/*' > /dev/null
+          [ -f "$d/bin/x64/Azure.CodeSigning.Dlib.dll" ] || { echo "::error::no signing dlib in the package"; exit 1; }
           # Azure CLI credential only: the others probe (managed identity, VS) and slow every signature down.
           jq -n '{Endpoint: "https://neu.codesigning.azure.net/", CodeSigningAccountName: "deltabadger",
             CertificateProfileName: "deltabadger",
