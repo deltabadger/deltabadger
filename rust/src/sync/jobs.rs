@@ -18,8 +18,8 @@ use std::time::Duration;
 
 pub const API_KEY_VALIDATOR: &str = "api_key_validator";
 pub const LEDGER_SYNC: &str = "ledger_sync";
-/// The state row of a key's last wide ledger sync (every run but an order-woken Binance one, which reads only the account's
-/// traded pairs): scope = key, only `last_success_at` is written. Merge's freshness and 2.x order recovery read it.
+/// The state row of a key's last wide ledger sync (every run, but on Binance only one that read every pair a trade may be
+/// on: `binance_pairs::Scope::whole`): scope = key, only `last_success_at` is written. Merge's freshness and 2.x order recovery read it.
 pub const LEDGER_SYNC_WIDE: &str = "ledger_sync_wide";
 pub const BALANCE_SYNC: &str = "balance_sync";
 /// A ledger sync's own deadline (2f R1 lets it declare one): a first sync reads an account's whole history, a page
@@ -573,7 +573,7 @@ impl<C: Connect> Job for LedgerSync<C> {
                     Some(LedgerSync::Alpaca) | None => ledger::sync_captured(&cx.db, &self.venues.connect(&credentials), self.key_id, &credentials, cx.clock, self.limits, &version).await,
                 },
             };
-            let narrowed = matches!(&done, Ok(Ok(out)) if out.narrowed);
+            let wide_settled = matches!(&done, Ok(Ok(out)) if out.wide_settled);
             let outcome = outcome(done, |out| out.complete);
             // #710: a complete import may enter or end its exchange's duplicate standing (identity::reconsider).
             if outcome == Outcome::Done {
@@ -581,8 +581,9 @@ impl<C: Connect> Job for LedgerSync<C> {
                 if let Err(e) = cx.db.run(move |c, _| crate::identity::reconsider_for_key(c, key, at).map_err(|e| e.to_string())).await {
                     crate::engine::log(&format!("[sync] standing of key {key} not reconsidered: {e}"));
                 }
-                // Item 3: a wide completion, recorded apart under the captured version, for Merge and 2.x order recovery.
-                if !narrowed {
+                // Item 3: a wide completion, recorded apart under the captured version, for Merge and 2.x order recovery
+                // (Binance's own completion has recorded its, `binance_pairs::complete`).
+                if !wide_settled {
                     let (scope, at) = (key.to_string(), covered.unwrap_or(at));
                     // Not recorded (the key handed its account off since the ledger's commit), the run is no success either:
                     // the scheduler would record one, and end the import, for a key that no longer reads.

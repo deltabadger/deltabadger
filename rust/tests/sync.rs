@@ -2133,6 +2133,194 @@ async fn an_order_after_a_failed_or_unfinished_sync_reads_wide() {
     assert_eq!(t.run(vec![order()]).await, (Outcome::Done, pairs(&WIDE)), "an import left incomplete");
 }
 
+// ---- between two wide reads a Binance key asks only the pairs that can have a new trade (PLAN-binance-fewer-pairs) ----
+
+/// `Traded` with a Binance of its own: pairs (name, base, quote, trading), spot balances, trades per pair (id, time) and a
+/// withdrawal, all changed between runs. Each trade buys 1 of the base for 1 of the quote.
+#[derive(Default)]
+struct Venue { pairs: Vec<(&'static str, &'static str, &'static str, bool)>, spot: Vec<(&'static str, &'static str)>, trades: Vec<(&'static str, i64, &'static str)>, withdrawn: Vec<(&'static str, &'static str)>, refuse: bool }
+struct Fewer { t: Traded, venue: Arc<std::sync::Mutex<Venue>> }
+const NIGHTS: [&str; 8] = ["2026-09-20T02:00:00Z", "2026-09-21T02:00:00Z", "2026-09-22T02:00:00Z", "2026-09-23T02:00:00Z", "2026-09-24T02:00:00Z", "2026-09-25T02:00:00Z", "2026-09-26T02:00:00Z", "2026-09-27T02:00:00Z"];
+
+async fn fewer() -> Fewer {
+    use wiremock::{matchers::{method, path}, Mock, ResponseTemplate};
+    let t = traded(true).await;
+    let venue = Arc::new(std::sync::Mutex::new(Venue {
+        pairs: vec![("AUSDT", "A", "USDT", true), ("CUSDT", "C", "USDT", true), ("XUSDT", "X", "USDT", true), ("YUSDT", "Y", "USDT", true), ("XY", "X", "Y", true), ("HUSDT", "H", "USDT", false), ("YZ", "Y", "Z", true)],
+        spot: vec![("X", "1"), ("USDT", "100")], ..Default::default() }));
+    let on = |p: &str| Mock::given(method("GET")).and(path(p.to_string()));
+    let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+    let ms = |t: &str| t.parse::<chrono::DateTime<chrono::Utc>>().unwrap().timestamp_millis();
+    let v = venue.clone();
+    on("/api/v3/exchangeInfo").respond_with(move |_: &wiremock::Request| ok(json!({ "symbols": v.lock().unwrap().pairs.iter().map(|(n, b, q, on)| json!({ "symbol": n, "status": if *on { "TRADING" } else { "BREAK" }, "baseAsset": b, "quoteAsset": q })).collect::<Vec<_>>() }))).with_priority(1).mount(&t.server).await;
+    let v = venue.clone();
+    on("/api/v3/account").respond_with(move |_: &wiremock::Request| ok(json!({ "balances": v.lock().unwrap().spot.iter().map(|(a, n)| json!({ "asset": a, "free": n, "locked": "0" })).collect::<Vec<_>>() }))).with_priority(1).mount(&t.server).await;
+    let v = venue.clone();
+    on("/sapi/v1/capital/withdraw/history").respond_with(move |r: &wiremock::Request| {
+        let q = |k: &str| r.url.query_pairs().find(|(n, _)| n == k).unwrap().1.parse::<i64>().unwrap();
+        ok(json!(v.lock().unwrap().withdrawn.iter().filter(|(_, at)| (q("startTime")..=q("endTime")).contains(&ms(at))).map(|(coin, at)| json!({ "id": format!("w{coin}"), "amount": "1", "transactionFee": "0", "coin": coin, "status": 6,
+            "address": "a", "txId": format!("0x{coin}"), "applyTime": at.replace('T', " ").replace('Z', ""), "network": "N", "transferType": 0 })).collect::<Vec<_>>()))
+    }).with_priority(1).mount(&t.server).await;
+    let v = venue.clone();
+    on("/api/v3/myTrades").respond_with(move |r: &wiremock::Request| {
+        let q = |k: &str| r.url.query_pairs().find(|(n, _)| n == k).unwrap().1.to_string();
+        let (v, symbol, from) = (v.lock().unwrap(), q("symbol"), q("fromId").parse::<i64>().unwrap());
+        if v.refuse { return ResponseTemplate::new(400).set_body_json(json!({ "code": -1100, "msg": "no" })); }
+        ok(json!(v.trades.iter().filter(|(s, id, _)| *s == symbol && *id >= from).map(|(s, id, at)| json!({ "symbol": s, "id": id, "orderId": id, "price": "1", "qty": "1", "quoteQty": "1", "commission": "0", "commissionAsset": "BNB",
+            "time": ms(at), "isBuyer": true, "isMaker": false, "isBestMatch": true })).collect::<Vec<_>>()))
+    }).with_priority(1).mount(&t.server).await;
+    Fewer { t, venue }
+}
+
+impl Fewer {
+    fn db(&self) -> Connection { Connection::open(self.t.dir.path().join("production.sqlite3")).unwrap() }
+    fn set(&self, change: impl FnOnce(&mut Venue)) { change(&mut self.venue.lock().unwrap()) }
+    /// One run at `at`, recorded as the runner records it: the pairs it asked.
+    async fn at(&self, at: &str, wakes: Vec<Wake>) -> Vec<String> {
+        let (db, clock) = (Db::new(self.db(), seed::cipher()), FixedClock(at.parse().unwrap()));
+        let outcome = jobs::run_within_deadline(&LedgerSync::new(LocalBinance(self.t.server.uri()), self.t.key), cx(&db, &clock), wakes).await;
+        let key = self.t.key.to_string();
+        match &outcome {
+            Outcome::Done => deltabadger::jobs::state::record_success(&self.db(), jobs::LEDGER_SYNC, Some(&key), clock.0).unwrap(),
+            Outcome::Failed(e) => deltabadger::jobs::state::record_error(&self.db(), jobs::LEDGER_SYNC, Some(&key), clock.0, e).unwrap(),
+            other => panic!("{other:?}"),
+        }
+        let requests = self.t.server.received_requests().await.unwrap();
+        let mut asked: Vec<String> = requests[self.t.seen.replace(requests.len())..].iter().filter(|r| r.url.path() == "/api/v3/myTrades")
+            .map(|r| r.url.query_pairs().find(|(n, _)| n == "symbol").unwrap().1.to_string()).collect();
+        asked.sort();
+        asked
+    }
+    async fn press(&self, at: &str) -> Vec<String> { self.at(at, vec![Wake::Manual(None)]).await }
+    fn wide(&self) -> Option<chrono::DateTime<chrono::Utc>> { self.t.state("ledger_sync_wide").last_success_at }
+    fn stored(&self, pair: &str) -> i64 { self.db().query_row("SELECT count(*) FROM account_transactions WHERE tx_id LIKE ?1", [format!("{pair}-%")], |r| r.get(0)).unwrap() }
+    /// The first wide read, then the runs up to the night before the next one: that night's index.
+    async fn until_wide(&self) -> usize {
+        assert!(self.press(NIGHTS[0]).await.contains(&"XUSDT".to_string()), "no snapshot: wide");
+        let first = self.wide();
+        (1..=5).find(|n| deltabadger::sync::binance_pairs::due(&self.version(), first, NIGHTS[*n].parse().unwrap())).expect("within five nights")
+    }
+    fn version(&self) -> deltabadger::engine::model::CredentialVersion { deltabadger::engine::model::credential_version_by_id(&self.db(), self.t.key).unwrap().unwrap() }
+}
+fn at_hour(night: usize, hour: u32) -> String { NIGHTS[night].replace("T02:", &format!("T{hour:02}:")) }
+
+/// The first read is wide and leaves a snapshot; the next asks only the traded and bot pairs, and is no wide completion.
+/// A pair whose two coins both moved is asked too, a halted one included; one with a single moved coin is not.
+#[tokio::test(flavor = "current_thread")]
+async fn a_binance_sync_asks_the_traded_pairs_and_those_whose_both_coins_moved() {
+    let f = fewer().await;
+    assert_eq!(f.press(NIGHTS[0]).await, ["AUSDT", "CUSDT", "XUSDT", "XY", "YUSDT"], "wide: every trading pair of USDT or X");
+    let wide = f.wide();
+    assert_eq!(wide, Some(NIGHTS[0].parse().unwrap()));
+    assert_eq!(f.press("2026-09-20T03:00:00Z").await, ["AUSDT", "CUSDT"], "nothing moved");
+    f.set(|v| { v.spot = vec![("X", "1"), ("USDT", "90"), ("Y", "10")]; v.trades = vec![("YUSDT", 7, "2026-09-20T03:30:00Z")]; });
+    assert_eq!(f.press("2026-09-20T04:00:00Z").await, ["AUSDT", "CUSDT", "YUSDT"], "Y and USDT moved; X did not");
+    assert_eq!(f.stored("YUSDT"), 1);
+    f.set(|v| v.spot = vec![("X", "1"), ("USDT", "80"), ("H", "10")]);
+    let asked = f.press("2026-09-20T05:00:00Z").await;
+    assert!(asked.contains(&"HUSDT".into()) && !asked.contains(&"XUSDT".into()), "a halted pair, and Y gone to nothing moved: {asked:?}");
+    assert_eq!(f.wide(), wide, "only a wide read is a wide completion");
+}
+
+/// A coin bought and withdrawn between two runs leaves no balance change: the withdrawal names it, also when an order-woken
+/// run imported it first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_coin_bought_and_withdrawn_between_two_syncs_is_asked() {
+    for order_first in [false, true] {
+        let f = fewer().await;
+        f.press(NIGHTS[0]).await;
+        f.set(|v| { v.spot = vec![("X", "1"), ("USDT", "90")]; v.trades = vec![("YUSDT", 7, "2026-09-20T03:30:00Z")]; v.withdrawn = vec![("Y", "2026-09-20T04:00:00Z")]; });
+        if order_first { assert_eq!(f.at("2026-09-20T04:30:00Z", vec![order()]).await, ["AUSDT", "CUSDT"]); }
+        assert!(f.press("2026-09-20T05:00:00Z").await.contains(&"YUSDT".into()), "order first: {order_first}");
+        assert_eq!(f.stored("YUSDT"), 1);
+    }
+}
+
+/// What a selective read cannot see, the wide read within five nights finds, whole and once: a round trip on a new pair, a
+/// pair halted since, one listed and halted since, one that reopened for a night, and a chain of coins never held.
+#[tokio::test(flavor = "current_thread")]
+async fn the_wide_night_finds_what_the_selective_ones_missed() {
+    let f = fewer().await;
+    let night = f.until_wide().await;
+    f.set(|v| {
+        v.trades = vec![("YUSDT", 7, "2026-09-20T02:30:00Z"), ("YUSDT", 8, "2026-09-20T02:31:00Z"), ("XY", 3, "2026-09-20T02:30:00Z"), ("LUSDT", 4, "2026-09-20T02:40:00Z"), ("HUSDT", 5, "2026-09-20T02:45:00Z"),
+                        ("YZ", 6, "2026-09-20T02:50:00Z")];
+        v.pairs.push(("LUSDT", "L", "USDT", false));
+        v.pairs.iter_mut().find(|p| p.0 == "XY").unwrap().3 = false; // traded, then halted
+        v.pairs.iter_mut().find(|p| p.0 == "HUSDT").unwrap().3 = true; // reopened for one run
+    });
+    assert_eq!(f.press(&at_hour(0, 3)).await, ["AUSDT", "CUSDT"]);
+    f.set(|v| v.pairs.iter_mut().find(|p| p.0 == "HUSDT").unwrap().3 = false);
+    let asked = f.at(NIGHTS[night], vec![Wake::Schedule]).await;
+    assert_eq!(asked, ["AUSDT", "CUSDT", "HUSDT", "LUSDT", "XUSDT", "XY", "YUSDT", "YZ"], "YZ follows from YUSDT's trades");
+    assert_eq!(["YUSDT", "XY", "LUSDT", "HUSDT", "YZ"].map(|p| f.stored(p)), [2, 2, 1, 1, 2], "a crypto pair's trade is two legs");
+    assert_eq!(f.wide(), Some(NIGHTS[night].parse().unwrap()));
+}
+
+/// A coin in spot for one run only, gone before the wide night with no row naming it: its pairs are asked that night.
+#[tokio::test(flavor = "current_thread")]
+async fn a_coin_seen_between_two_wide_reads_is_not_forgotten() {
+    let f = fewer().await;
+    let night = f.until_wide().await;
+    f.set(|v| { v.pairs.push(("QW", "Q", "W", true)); v.spot.push(("Q", "1")); });
+    assert_eq!(f.press(&at_hour(0, 3)).await, ["AUSDT", "CUSDT"], "only Q moved");
+    f.set(|v| v.spot.retain(|(c, _)| *c != "Q"));
+    assert!(f.at(NIGHTS[night], vec![Wake::Schedule]).await.contains(&"QW".into()));
+}
+
+/// A wide read is due once in every five nights, at a night the key's credential draws; one that fails stays due, a failed
+/// selective one is followed by a selective one that still sees the movement.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_binance_read_keeps_what_was_due_and_what_moved() {
+    let f = fewer().await;
+    let night = f.until_wide().await;
+    f.set(|v| { v.spot = vec![("X", "1"), ("USDT", "90"), ("Y", "10")]; v.refuse = true; });
+    f.press(&at_hour(0, 3)).await;
+    f.set(|v| v.refuse = false);
+    assert_eq!(f.press(&at_hour(0, 4)).await, ["AUSDT", "CUSDT", "YUSDT"], "selective after a failure, the movement still seen");
+    f.set(|v| v.refuse = true);
+    f.at(NIGHTS[night], vec![Wake::Schedule]).await;
+    f.set(|v| v.refuse = false);
+    assert!(f.at(NIGHTS[night + 1], vec![Wake::Schedule]).await.contains(&"XUSDT".into()), "the failed wide night is made up for");
+    let (version, wide) = (f.version(), f.wide());
+    let days: Vec<bool> = (1..=5).map(|d| deltabadger::sync::binance_pairs::due(&version, wide, NIGHTS[night + 1].parse::<chrono::DateTime<chrono::Utc>>().unwrap() + chrono::Duration::days(d))).collect();
+    assert!(days[4] && days.is_sorted(), "due within five nights, then until it is read: {days:?}");
+}
+
+/// A Merge asks for a wide read: the next one is, once, and records when it began. A request that arrives after a read
+/// began outlives it. Another credential's or an unreadable snapshot is none.
+#[tokio::test(flavor = "current_thread")]
+async fn a_wanted_wide_read_is_made_once() {
+    use deltabadger::sync::binance_pairs;
+    let f = fewer().await;
+    f.press(NIGHTS[0]).await;
+    binance_pairs::want_wide(&f.db(), f.t.key, at_hour(0, 3).parse().unwrap()).unwrap();
+    assert!(f.press(&at_hour(0, 4)).await.contains(&"XUSDT".into()));
+    assert_eq!(f.wide(), Some(at_hour(0, 4).parse().unwrap()));
+    assert_eq!(f.press(&at_hour(0, 5)).await, ["AUSDT", "CUSDT"], "asked for once");
+    // Asked for at 07:00, while a read that began at 06:00 is under way: that one does not answer it.
+    binance_pairs::want_wide(&f.db(), f.t.key, at_hour(0, 7).parse().unwrap()).unwrap();
+    f.press(&at_hour(0, 6)).await;
+    assert!(f.press(&at_hour(0, 8)).await.contains(&"XUSDT".into()), "still wanted");
+    assert_eq!(f.press(&at_hour(0, 9)).await, ["AUSDT", "CUSDT"]);
+    f.db().execute("UPDATE app_configs SET value = 'x' WHERE key = ?1", [format!("rust_sync.binance_pairs:{}", f.t.key)]).unwrap();
+    assert!(f.press(&at_hour(0, 10)).await.contains(&"XUSDT".into()), "an unreadable snapshot is none");
+}
+
+/// A store stopped between two write units never leaves one leg of a crypto trade: the cursor would pass its mate.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_store_never_splits_the_legs_of_a_trade() {
+    let f = fewer().await;
+    f.set(|v| v.trades = std::iter::once(("XUSDT", 1, "2026-09-20T01:00:00Z")).chain((0..80).map(|n| ("XY", n, "2026-09-20T01:30:00Z"))).collect());
+    f.db().execute_batch("CREATE TRIGGER stop BEFORE INSERT ON account_transactions WHEN NEW.tx_id LIKE 'XY-60-%' BEGIN SELECT RAISE(ABORT, 'stop'); END").unwrap();
+    f.press(NIGHTS[0]).await;
+    let half: i64 = f.db().query_row("SELECT count(*) FROM (SELECT 1 FROM account_transactions WHERE tx_id LIKE 'XY-%' GROUP BY replace(replace(tx_id, '-in', ''), '-out', '') HAVING count(*) = 1)", [], |r| r.get(0)).unwrap();
+    assert!(f.stored("XY") > 0 && half == 0, "{} legs, {half} alone", f.stored("XY"));
+    f.db().execute_batch("DROP TRIGGER stop").unwrap();
+    f.press(&at_hour(0, 3)).await;
+    assert_eq!(f.stored("XY"), 160);
+}
+
 /// Utilities::Currency.exchange_rate holds a fiat rate 12 hours for every later reader. Through the live scheduler's own
 /// path (each run builds its market-data client afresh), a balance sync a minute after another uses the first run's rate
 /// and does not ask for the rates again.
@@ -3513,6 +3701,8 @@ async fn a_failed_import_stays_incomplete_while_its_retry_reads() {
             assert!(deltabadger::sync::cache::incomplete(&c, t.s.user_id).unwrap().is_empty(), "complete after the import");
             deltabadger::jobs::state::mark_incomplete(&c, jobs::LEDGER_SYNC, Some(&scope), "2026-09-20T03:30:00Z".parse().unwrap()).unwrap();
             deltabadger::jobs::state::record_error(&c, jobs::LEDGER_SYNC, Some(&scope), "2026-09-20T03:31:00Z".parse().unwrap(), "Binance A12 unresolved: test").unwrap();
+            // A wide retry, so it waits on the pair's trades (nothing moved: a selective one would not ask them).
+            deltabadger::sync::binance_pairs::want_wide(&c, key, "2026-09-20T03:30:00Z".parse().unwrap()).unwrap();
         }
     }
 }
@@ -3588,6 +3778,8 @@ async fn a_partly_stored_binance_read_is_incomplete_without_its_failure_recorded
     assert_eq!(job.run(cx(&db, &clock), vec![]).await, Outcome::Done);
     assert_eq!(incomplete(), 0, "complete after the import");
     // The next read finds a trade; its batches commit, and the run ends before its completion commits (the process stops).
+    // (A wide read: this Binance's balances never move, so no other run asks a pair with no trade stored.)
+    deltabadger::sync::binance_pairs::want_wide(&t.db(), key, clock.0).unwrap();
     Mock::given(method("GET")).and(path("/api/v3/myTrades")).respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "symbol": "BTCUSDT", "id": 7, "orderId": 70,
         "price": "60000", "qty": "0.001", "quoteQty": "60", "commission": "0.06", "commissionAsset": "USDT", "time": 1_788_220_800_000_i64, "isBuyer": true, "isMaker": false }])))
         .up_to_n_times(1).with_priority(1).mount(&t.server).await;

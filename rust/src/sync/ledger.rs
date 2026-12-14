@@ -100,9 +100,9 @@ pub struct Outcome {
     /// False when the run stopped at its page cap with more of the ledger to read: what it read is stored, the
     /// watermark has not moved, and the next run goes on from where this one stopped (`Import`).
     pub complete: bool,
-    /// An order-woken Binance run that read only the account's traded pairs (`binance_ledger::narrow_symbols`): its Done
-    /// is no wide completion (`sync::jobs::LEDGER_SYNC_WIDE`).
-    pub narrowed: bool,
+    /// A Binance run: whether it was a wide completion (`sync::jobs::LEDGER_SYNC_WIDE`) its own completion recorded
+    /// (`binance_pairs::complete`), and the job records none. Any other venue's Done is one.
+    pub wide_settled: bool,
 }
 
 /// An import that one run did not finish: `app_configs` row `rust_sync.ledger:<api_key_id>`, plain JSON. 2.x never
