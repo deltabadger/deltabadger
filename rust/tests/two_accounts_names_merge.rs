@@ -1470,6 +1470,29 @@ async fn t26_settings_offers_merge_while_a_duplicate_exists() {
     assert_eq!(b.send(&app, "POST", &path, Some(form), common::web::Csrf::Header, &[]).await.status, 404, "no longer a duplicate");
 }
 
+/// A Merge of two Binance accounts not read lately asks each reader's next ledger sync to read every pair; a later press
+/// keeps the first request's time. Another venue's every sync is whole: nothing is asked.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stale_merge_wants_a_wide_binance_read() {
+    for (binance_venue, wanted) in [(true, 2), (false, 0)] {
+        let (dir, o, two) = if binance_venue { binance() } else { duplicate() };
+        let c = &o.primary;
+        for bot in two.bots { c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap(); }
+        let app = web_app(dir.path(), c);
+        let mut b = on_settings(&app, c, two.seeded.user_id).await;
+        let survivor = two.id(0).to_string();
+        let mut first = None;
+        for _ in 0..2 {
+            let refused = b.send(&app, "POST", &format!("/settings/merge_account/{}", two.id(1)), Some(&[("survivor_id", &survivor)]), common::web::Csrf::Header, &[("Accept", "text/vnd.turbo-stream.html")]).await;
+            assert_eq!(refused.status, 422, "{}", &refused.body[..refused.body.len().min(600)]);
+            let rows: Vec<(String, String)> = c.prepare("SELECT key, value FROM app_configs WHERE key LIKE 'rust_sync.binance_wide_wanted:%' ORDER BY key").unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            assert_eq!(rows.len(), wanted, "{rows:?}");
+            assert_eq!(*first.get_or_insert_with(|| rows.clone()), rows);
+        }
+    }
+}
+
 /// T15 (r2): the pre-flight reads a placed standalone order from its venue: resting (`new`) refuses with nothing changed;
 /// once the venue says `filled`, the order is recorded terminal and the Merge goes through, its log on S.
 #[tokio::test(flavor = "current_thread")]

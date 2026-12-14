@@ -1848,7 +1848,13 @@ pub async fn merge(app: App, ctx: Ctx) -> Result<Response, WebError> {
         Done::Missing => Ok(crate::web::layout::missing()),
         Done::InFlight => refused(&ctx, i18n::t(ctx.locale, "settings.accounts.merge_in_flight_html", &args(&duplicate, &survivor, None))),
         Done::Stale(wake) => {
-            // The live check: the syncs that read both accounts again, then the user tries again.
+            // The live check: the syncs that read both accounts again, then the user tries again. A Binance ledger is read whole.
+            let (keys, now) = (wake.clone(), app.now());
+            app.db(move |c| {
+                let tx = crate::engine::model::immediate(c)?;
+                for (_, key) in keys.iter().filter(|(job, _)| *job == crate::sync::jobs::LEDGER_SYNC) { crate::sync::binance_pairs::want_wide(&tx, *key, now).map_err(|e| WebError::Config(e.0))?; }
+                Ok(tx.commit()?)
+            }).await?;
             let jobs = app.job_wakers()?;
             for (job, key) in wake { jobs.wake(job, Some(&key.to_string()), None); }
             refused(&ctx, i18n::t(ctx.locale, "settings.accounts.merge_checking_html", &args(&duplicate, &survivor, None)))

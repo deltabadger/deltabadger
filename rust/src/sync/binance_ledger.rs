@@ -12,8 +12,9 @@
 //!   1000, so a symbol's history is whole whatever its length (2.x reads the 500 most recent, or 500 from a time);
 //!   the watermark still counts what 2.x's read returns, stored trades included (`v2_trades_seen`), so it moves as
 //!   2.x's does;
-//! - the symbols are found again every run, from Binance's exchange information: every pair whose base or quote the
-//!   account ever held (this run's transfers, today's balances, every stored row); 2.x re-reads only fiat-quoted pairs
+//! - the symbols are found again every run, from Binance's exchange information: on a wide run every pair whose base or
+//!   quote the account ever held (this run's rows, today's balances, every stored row), between two of those the pairs that
+//!   can have a new trade (`binance_pairs`); 2.x re-reads only fiat-quoted pairs
 //!   it already stored, so a coin/coin pair or a new pair is never read again after the first sync;
 //! - transfers are walked from the watermark less 25 hours to now, in 2.x's own 89-day windows, with no 80-day floor
 //!   (2.x's floor drops what happened while an instance was off longer); deposits are stored at status 1 and 6
@@ -35,6 +36,7 @@
 //!   (converts, fiat payments, dust and Simple Earn: its `import_*` overrides are no-ops; margin and futures are read for
 //!   neither): deposits, withdrawals, spot trades and dividends (`others`' `us`).
 use super::activities::{Entry, Raw};
+use super::binance_pairs::{self, Scope, Snapshot};
 use super::{binance_identity::{Context, Event, Source, Unread}, binance_writer::{self, Input}};
 use super::ledger::{self, Outcome, Progress};
 use super::wire::{self, Budget, Node};
@@ -49,7 +51,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{params, Connection};
 use serde_json::Value;
 use sha2::Digest;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 pub const DEPOSITS_PATH: &str = "/sapi/v1/capital/deposit/hisrec";
@@ -304,26 +306,43 @@ pub fn trade_cursor(tx_id: &str) -> Option<(String, i64)> {
 
 /// What the run starts from, read in one phase.
 /// `stored`: every stored trade per symbol (id, time); `pairs`: Exchanges::Binance#known_traded_symbols, the pairs 2.x
-/// re-reads on an incremental sync (base and quote of a stored trade row with a quote); `orders`: an order-woken run's
-/// (base, quote) of this account's bot orders, as this exchange's tickers spell them (none otherwise).
+/// re-reads on an incremental sync (base and quote of a stored trade row with a quote); `orders`: the (base, quote) of this
+/// account's bot orders, as this exchange's tickers spell them. `snapshot`: what the last complete run saw; `rows_to`: the
+/// highest ledger row id now; `moved`: the coins named by rows stored since the snapshot; `listed`: the stored
+/// rows an incremental run reads again (type, coin, time in ms).
 struct Start { key: Key, watermark: Option<DateTime<Utc>>, raw_watermark: Option<i64>, coins: BTreeSet<String>, cursors: HashMap<String, i64>,
-               stored: HashMap<String, Vec<(i64, DateTime<Utc>)>>, pairs: HashSet<String>, orders: HashSet<(String, String)> }
+               stored: HashMap<String, Vec<(i64, DateTime<Utc>)>>, pairs: HashSet<String>, orders: HashSet<(String, String)>,
+               snapshot: Option<Snapshot>, rows_to: i64, moved: BTreeSet<String>, listed: HashSet<(i64, String, i64)>, scope: Scope }
 
-fn start(c: &Connection, key_id: i64, version: &crate::engine::model::CredentialVersion, narrow: bool) -> Result<Start, SyncError> {
+fn start(c: &Connection, key_id: i64, version: &crate::engine::model::CredentialVersion, narrow: bool, now: DateTime<Utc>) -> Result<Start, SyncError> {
     let key = load_key_of(c, key_id, &[BINANCE, BINANCE_US])?;
     let raw_watermark = key.last_synced_at.map(|t| t.timestamp_micros());
     // A watermark another credential produced is read as none: the history is read whole (#511).
     let watermark = if super::cache::ledger_produced_by(c, key_id, version)? { key.last_synced_at } else { None };
+    let snapshot = binance_pairs::snapshot(c, key_id, version, key.scope.account)?;
+    let last_wide = crate::jobs::state::read(c, super::jobs::LEDGER_SYNC_WIDE, Some(&key_id.to_string())).map_err(SyncError)?.last_success_at;
+    let scope = if watermark.is_none() { Scope::Full } else if narrow { Scope::Narrow }
+        else if snapshot.is_none() || binance_pairs::wanted(c, key_id)?.is_some() || binance_pairs::due(version, last_wide, now) { Scope::Wide } else { Scope::Selective };
+    // Before the rows are read: one stored meanwhile counts as new to the next run.
+    let rows_to: i64 = c.query_row("SELECT coalesce(max(id), 0) FROM account_transactions", [], |r| r.get(0))?;
+    let since = snapshot.as_ref().map_or(i64::MAX, |s| s.rows_to);
+    let (mut moved, mut listed) = (BTreeSet::new(), HashSet::new());
+    let overlap = watermark.map(|w| w - Duration::hours(OVERLAP_HOURS + 1));
     let mut coins = BTreeSet::new();
     let mut cursors: HashMap<String, i64> = HashMap::new();
     let mut stored: HashMap<String, Vec<(i64, DateTime<Utc>)>> = HashMap::new();
     let mut pairs = HashSet::new();
     // #710: the key's account's rows only: another account's trade ids would move this one's cursors past its own trades.
-    let mut s = c.prepare(&format!("SELECT base_currency, quote_currency, fee_currency, {}, entry_type, transacted_at FROM account_transactions WHERE user_id = ?1 AND exchange_id = ?2 AND {}",
+    let mut s = c.prepare(&format!("SELECT base_currency, quote_currency, fee_currency, {}, entry_type, transacted_at, id FROM account_transactions WHERE user_id = ?1 AND exchange_id = ?2 AND {}",
                                    key.scope.row_id("account_transactions"), key.scope.rows("account_transactions")))?;
     let mut rows = s.query(params![key.user_id, key.exchange_id])?;
     while let Some(r) = rows.next()? {
-        for i in 0..3 { if let Some(coin) = r.get::<_, Option<String>>(i)? { coins.insert(coin); } }
+        let new = r.get::<_, i64>(6)? > since;
+        for i in 0..3 { if let Some(coin) = r.get::<_, Option<String>>(i)? { if new { moved.insert(coin.clone()); } coins.insert(coin); } }
+        if let (Some(from), Some(coin), Some(at)) = (overlap, r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(5)?) {
+            let at = crate::codec::parse_time(&at)?;
+            if at >= from { listed.insert((r.get(4)?, coin, binance_writer::identity_ms(at))); }
+        }
         if ![BUY, SELL, SWAP_IN, SWAP_OUT].contains(&r.get::<_, i64>(4)?) { continue; }
         if let (Some(base), Some(quote)) = (r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?) { pairs.insert(format!("{base}{quote}")); }
         if let Some((symbol, id)) = r.get::<_, Option<String>>(3)?.as_deref().and_then(trade_cursor) {
@@ -334,13 +353,13 @@ fn start(c: &Connection, key_id: i64, version: &crate::engine::model::Credential
     }
     drop(rows);
     let mut orders = HashSet::new();
-    if narrow {
+    {
         let mut s = c.prepare(&format!("SELECT DISTINCT k.base, k.quote FROM transactions t JOIN bots b ON b.id = t.bot_id \
                                         JOIN tickers k ON k.exchange_id = t.exchange_id AND k.base_asset_id = t.base_asset_id AND k.quote_asset_id = t.quote_asset_id \
                                         WHERE b.user_id = ?1 AND t.exchange_id = ?2 AND {}", key.scope.orders("t")))?;
         for pair in s.query_map(params![key.user_id, key.exchange_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? { orders.insert(pair?); }
     }
-    Ok(Start { key, watermark, raw_watermark, coins, cursors, stored, pairs, orders })
+    Ok(Start { key, watermark, raw_watermark, coins, cursors, stored, pairs, orders, snapshot, rows_to, moved, listed, scope })
 }
 
 struct Symbol { base: String, quote: String, trading: bool }
@@ -387,21 +406,23 @@ fn symbols_whole(node: &Node) -> Result<HashMap<String, Symbol>, Fail> {
     Ok(out)
 }
 
-/// GET /api/v3/account: the coins held now (free or locked above zero).
-fn held(text: &str) -> Result<Vec<String>, Fail> {
+/// GET /api/v3/account: the coins held now (free or locked above zero), each with its amount.
+fn held(text: &str) -> Result<BTreeMap<String, String>, Fail> {
     let node = page_of(text, "an account", MAX_PAGE_NODES)?;
     let account = Raw::from_node(&node).map_err(|_| ("unreadable account".to_string(), true))?;
     let list = account.member("balances").ok_or_else(|| ("KeyError: Key path balances not found".to_string(), true))?;
-    let mut out = vec![];
+    let mut out = BTreeMap::new();
     for b in objects(list, "balance")? {
         let Some(asset) = b.value.get("asset").and_then(Value::as_str) else { continue };
-        if (&amount(&b, "free", "balance")? + &amount(&b, "locked", "balance")?).is_positive() { out.push(asset.to_string()); }
+        let total = &amount(&b, "free", "balance")? + &amount(&b, "locked", "balance")?;
+        if total.is_positive() { out.insert(asset.to_string(), total.to_s_f()); }
     }
     Ok(out)
 }
 
 /// `seen`: the newest row time 2.x's read of the same venue returns (AccountTransactionSync's `max_seen`).
-pub(crate) struct Fetched { entries: Vec<Packed>, pending: Option<DateTime<Utc>>, seen: Option<DateTime<Utc>> }
+/// `balances`: the spot amounts before any trade was read; `halted`: the symbols not trading then.
+pub(crate) struct Fetched { entries: Vec<Packed>, pending: Option<DateTime<Utc>>, seen: Option<DateTime<Utc>>, balances: BTreeMap<String, String>, halted: BTreeSet<String> }
 
 /// One row as a read holds it until the whole history is in hand: its venue object as one text, not as the two trees an
 /// `Entry` carries (a trade's 254 bytes took over 3 KB), so a long history fits a small install. `unpack` is the row again.
@@ -437,10 +458,10 @@ fn bounded(rows: usize) -> Result<(), Fail> {
 }
 
 /// Every read of the run; no database handle in reach.
-/// `narrow`: an order-woken incremental run, which reads only the traded pairs (`narrow_symbols`).
 /// `now`: where its windows end, the instant the run prepared at (what a wide completion says it covers); `clock` signs.
 #[allow(clippy::too_many_arguments)]
-async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, from: i64, start: &Start, full: bool, narrow: bool, now: DateTime<Utc>) -> Result<Fetched, Fail> {
+async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, from: i64, start: &Start, now: DateTime<Utc>) -> Result<Fetched, Fail> {
+    let (scope, full) = (start.scope, start.scope == Scope::Full);
     let us = start.key.exchange_type == BINANCE_US;
     let mut t = Transfers::default();
     let parse = |text: String, what: &'static str| async move {
@@ -478,49 +499,90 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
     let mut coins = start.coins.clone();
     coins.extend(t.coins.iter().cloned());
     let balances = tokio::task::spawn_blocking(move || held(&account)).await.unwrap_or_else(|_| Err(("reading the venue's answer was interrupted".into(), true)))?;
-    coins.extend(balances.iter().cloned());
+    coins.extend(balances.keys().cloned());
+    let mut moved = start.moved.clone();
+    if let Some(before) = &start.snapshot {
+        moved.extend(binance_pairs::moved(&before.balances, &balances));
+        // A coin in spot only between two wide reads, with no row naming it.
+        if scope.whole() { coins.extend(before.held.iter().cloned()); }
+    }
     let list: Vec<(&str, &str, &str, bool)> = all.iter().map(|(n, s)| (n.as_str(), s.base.as_str(), s.quote.as_str(), s.trading)).collect();
-    let held: HashSet<&str> = coins.iter().map(String::as_str).collect();
+    let halted: BTreeSet<String> = list.iter().filter(|s| !s.3).map(|s| s.0.to_string()).collect();
     let stored: HashSet<&str> = start.cursors.keys().map(String::as_str).collect();
-    let candidates = if narrow {
-        let known: HashSet<&str> = start.pairs.iter().chain(start.cursors.keys()).map(String::as_str).collect();
-        let orders: HashSet<(&str, &str)> = start.orders.iter().map(|(b, q)| (b.as_str(), q.as_str())).collect();
-        narrow_symbols(&list, &known, &orders, &stored)
-    } else { candidate_symbols(&list, &held, &stored, full) };
+    let known: HashSet<&str> = start.pairs.iter().chain(start.cursors.keys()).map(String::as_str).collect();
+    let orders: HashSet<(&str, &str)> = start.orders.iter().map(|(b, q)| (b.as_str(), q.as_str())).collect();
+    let known = narrow_symbols(&list, &known, &orders, &stored);
+    let candidates = |coins: &BTreeSet<String>, moved: &BTreeSet<String>| -> Vec<String> {
+        if scope == Scope::Narrow { return known.clone(); }
+        let mut out: BTreeSet<String> = known.iter().cloned().collect();
+        if scope != Scope::Full { out.extend(list.iter().filter(|(_, b, q, _)| moved.contains(*b) && moved.contains(*q)).map(|s| s.0.to_string())); }
+        if scope.whole() {
+            let held: HashSet<&str> = coins.iter().map(String::as_str).collect();
+            out.extend(candidate_symbols(&list, &held, &stored, full));
+            // Halted now, and not at every read since the last wide one: it may have traded in between.
+            if let Some(before) = &start.snapshot {
+                out.extend(list.iter().filter(|(n, b, q, trading)| !trading && !before.halted.contains(*n) && (held.contains(b) || held.contains(q))).map(|s| s.0.to_string()));
+            }
+        }
+        out.into_iter().collect()
+    };
     let mut seen = entries.iter().filter_map(|e| e.entry.transacted_at).max();
     // 2.x's trade read starts at the floored start (an incremental sync), or reads the latest page (a full one).
     let v2_from = (!full).then(|| from.max(ms(now - Duration::days(LEDGER_WINDOW_DAYS))));
     if let Some(refused) = refused { return Err(refused); }
     let mut calls = 0;
-    for name in &candidates {
-        let s = &all[name];
-        let mut read: Vec<(i64, DateTime<Utc>)> = vec![];
-        let mut from_id = start.cursors.get(name).map_or(0, |id| id + 1);
-        loop {
-            if calls > 0 { tokio::time::sleep(pacing.trades).await; }
-            calls += 1;
-            let query = vec![("symbol", name.clone()), ("fromId", from_id.to_string()), ("limit", PAGE.to_string()), ("recvWindow", READ_RECV_WINDOW.to_string())];
-            let trades = parse(venue.signed_get(TRADES_PATH, query, clock.now(), MAX_PAGE_BYTES).await.map_err(|e| (e, false))?, "trade").await?;
-            let mut last = None;
-            for raw in &trades {
-                let id = integer(raw, "id", "trade")?;
-                if id < from_id || last.is_some_and(|l| id <= l) { return Err(("the trade list's ids do not advance: nothing was read".into(), true)); }
-                last = Some(id);
-                let rows = normalize_trade(raw, name, &s.base, &s.quote)?;
-                if let Some(at) = rows[0].transacted_at { read.push((id, at)); }
-                entries.extend(rows.into_iter().map(Packed::new));
+    // The pairs are chosen again after each round: the rows just read may name a coin not known before (a chain of trades, a
+    // coin bought and withdrawn). The other sources are read after the first round, in 2.x's order.
+    let (mut asked, mut unexpected, mut sources, mut named): (BTreeSet<String>, usize, bool, usize) = (BTreeSet::new(), 0, false, 0);
+    loop {
+        for e in &entries[named..] {
+            let e = e.entry();
+            // A stored row read again in the overlap moved nothing since. Not told by its age: a transfer settles days after its date.
+            let new = e.transacted_at.zip(e.base_currency.as_deref()).is_none_or(|(at, coin)| !start.listed.contains(&(e.entry_type, coin.to_string(), binance_writer::identity_ms(at))));
+            for coin in [e.base_currency.as_deref(), e.quote_currency.as_deref(), e.fee_currency.as_deref()].into_iter().flatten() {
+                if new { moved.insert(coin.to_string()); }
+                coins.insert(coin.to_string());
             }
-            bounded(entries.len())?;
-            match (trades.len() < PAGE, last) { (true, _) | (_, None) => break, (false, Some(l)) => from_id = l + 1 }
         }
-        let v2_reads = if full { t.coins.contains(&s.base) || balances.contains(&s.base) } else { start.pairs.contains(name) };
-        let newest = if v2_reads { v2_trades_seen(start.stored.get(name).map_or(&[][..], Vec::as_slice), &read, v2_from) } else { read.iter().map(|r| r.1).max() };
-        seen = seen.max(newest);
+        named = entries.len();
+        let round: Vec<String> = candidates(&coins, &moved).into_iter().filter(|n| !asked.contains(n)).collect();
+        if round.is_empty() && sources { break; }
+        for name in &round {
+            let s = &all[name];
+            let mut read: Vec<(i64, DateTime<Utc>)> = vec![];
+            let mut from_id = start.cursors.get(name).map_or(0, |id| id + 1);
+            loop {
+                if calls > 0 { tokio::time::sleep(pacing.trades).await; }
+                calls += 1;
+                let query = vec![("symbol", name.clone()), ("fromId", from_id.to_string()), ("limit", PAGE.to_string()), ("recvWindow", READ_RECV_WINDOW.to_string())];
+                let trades = parse(venue.signed_get(TRADES_PATH, query, clock.now(), MAX_PAGE_BYTES).await.map_err(|e| (e, false))?, "trade").await?;
+                let mut last = None;
+                for raw in &trades {
+                    let id = integer(raw, "id", "trade")?;
+                    if id < from_id || last.is_some_and(|l| id <= l) { return Err(("the trade list's ids do not advance: nothing was read".into(), true)); }
+                    last = Some(id);
+                    let rows = normalize_trade(raw, name, &s.base, &s.quote)?;
+                    if let Some(at) = rows[0].transacted_at { read.push((id, at)); }
+                    entries.extend(rows.into_iter().map(Packed::new));
+                }
+                bounded(entries.len())?;
+                match (trades.len() < PAGE, last) { (true, _) | (_, None) => break, (false, Some(l)) => from_id = l + 1 }
+            }
+            if !read.is_empty() && !known.contains(name) && (!moved.contains(&s.base) || !moved.contains(&s.quote)) { unexpected += read.len(); }
+            asked.insert(name.clone());
+            let v2_reads = if full { t.coins.contains(&s.base) || balances.contains_key(&s.base) } else { start.pairs.contains(name) };
+            let newest = if v2_reads { v2_trades_seen(start.stored.get(name).map_or(&[][..], Vec::as_slice), &read, v2_from) } else { read.iter().map(|r| r.1).max() };
+            seen = seen.max(newest);
+        }
+        if !sources {
+            sources = true;
+            let read = entries.len();
+            others(venue, clock, pacing, (!full).then_some(from), us, now, &mut entries).await?;
+            seen = seen.max(entries[read..].iter().filter_map(|e| e.entry.transacted_at).max());
+        }
     }
-    let read = entries.len();
-    others(venue, clock, pacing, (!full).then_some(from), us, now, &mut entries).await?;
-    seen = seen.max(entries[read..].iter().filter_map(|e| e.entry.transacted_at).max());
-    Ok(Fetched { entries, pending: t.pending, seen })
+    crate::engine::log(&format!("[Binance] key {}: {scope:?} read of {} pairs, {} known; {unexpected} new trades on pairs no balance pointed at", start.key.id, asked.len(), known.len()));
+    Ok(Fetched { entries, pending: t.pending, seen, balances, halted })
 }
 
 /// One signed GET whose answer is an object.
@@ -757,6 +819,7 @@ pub(crate) async fn throttled(db: &Db, key_id: i64, credentials: &Credentials, v
 
 /// `base`: where Binance is reached (`Connect::binance_base`; a test points it at a local server). `narrow`: an order-woken
 /// run of a healthy key (`sync::jobs`), which on an incremental run reads only the traded pairs; a full import never narrows.
+/// How much any other run reads, `start` decides (`binance_pairs::Scope`).
 /// `hold`: a run whose read met Binance's rate limit (`BinanceVenue::rate_limited`) records no sync error and sets the
 /// cell: the job reads again, or records it (`throttled`).
 #[allow(clippy::too_many_arguments)]
@@ -770,7 +833,7 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, transport: T, base: &st
 
 /// What one read starts from: the stored rows' state it is read against, and the moment it began (the watermark never
 /// passes it). Owned, so a read may run apart from the job that prepared it (`sync::jobs`, a wide read beside the runner).
-pub(crate) struct Prepared { start: Start, full: bool, narrow: bool, from: i64, now: DateTime<Utc> }
+pub(crate) struct Prepared { start: Start, from: i64, now: DateTime<Utc> }
 impl Prepared {
     /// When the read began: what a wide completion may say it covers.
     pub(crate) fn began(&self) -> DateTime<Utc> { self.now }
@@ -781,17 +844,15 @@ impl Prepared {
 /// `sync_captured`'s first phase: the stored state, read in one phase. `now`: the run's start.
 pub(crate) async fn prepare(db: &Db, key_id: i64, version: &crate::engine::model::CredentialVersion, narrow: bool, now: DateTime<Utc>) -> Result<Prepared, SyncError> {
     let captured = version.clone();
-    let start = phase(db, move |c| start(c, key_id, &captured, narrow)).await?;
-    let full = start.watermark.is_none();
-    let narrow = narrow && !full;
+    let start = phase(db, move |c| start(c, key_id, &captured, narrow, now)).await?;
     // Transfers from the watermark (never past now) less the overlap, else from Binance's opening; no 80-day floor.
     let from = start.watermark.map_or(HISTORY_FROM_MS, |w| ms(w.min(now) - Duration::hours(OVERLAP_HOURS)));
-    Ok(Prepared { start, full, narrow, from, now })
+    Ok(Prepared { start, from, now })
 }
 
 /// Every read of the run, with no database in reach.
 pub(crate) async fn read<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: &K, pacing: Pacing, p: &Prepared) -> Result<Fetched, Fail> {
-    fetch(venue, clock, pacing, p.from, &p.start, p.full, p.narrow, p.now).await
+    fetch(venue, clock, pacing, p.from, &p.start, p.now).await
 }
 
 /// `sync_captured`'s last phase: a failed read is the key's sync error (or held, `hold`, when `limited`: it met Binance's
@@ -799,7 +860,7 @@ pub(crate) async fn read<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock: &dyn Clock, version: &crate::engine::model::CredentialVersion, prepared: Prepared,
                           fetched: Result<Fetched, Fail>, limited: bool, hold: Option<&std::cell::Cell<bool>>) -> Result<Result<Outcome, Failure>, SyncError> {
-    let Prepared { start, narrow, now, .. } = prepared;
+    let Prepared { start, now, .. } = prepared;
     let user_id = start.key.user_id;
     let fail = |text: String, raised: bool, limited: bool| {
         let (creds, now) = (credentials.clone(), clock.now());
@@ -816,7 +877,13 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
         Ok(fetched) => fetched,
         Err((text, raised)) => return fail(text, raised, limited).await,
     };
-    let (prior, raw_watermark) = (start.watermark, start.raw_watermark);
+    let (prior, raw_watermark, scope) = (start.watermark, start.raw_watermark, start.scope);
+    let fresh = Snapshot { stamp: version.cache_stamp(), account: start.key.scope.account, rows_to: start.rows_to, held: fetched.balances.keys().cloned().collect(), halted: fetched.halted, balances: fetched.balances };
+    let snapshot = match (scope, start.snapshot) {
+        (Scope::Narrow, before) => before.map(|b| b.seen(&fresh.halted, &fresh.balances)),
+        (Scope::Selective, Some(before)) => { let Snapshot { halted, held, .. } = before.seen(&fresh.halted, &fresh.balances); Some(Snapshot { halted, held, ..fresh }) }
+        _ => Some(fresh),
+    };
     let key = Arc::new(start.key);
     let entries = fetched.entries;
     let guarded = entries.iter().enumerate().filter(|(_, e)| e.guard.is_some()).map(|(n, e)| (n, &e.entry));
@@ -857,7 +924,9 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
         }
         if entries[from_entry].guard.is_some() { from_entry += 1; continue; }
         let (key, mut to) = (key.clone(), from_entry + 1);
-        while to < entries.len().min(from_entry + BATCH) && entries[to].guard.is_none() { to += 1; }
+        // The two legs of a crypto trade stay in one unit: either is its pair's cursor, and a stop between them would lose the other.
+        let trade = |n: usize| entries[n].entry.group_id.as_deref();
+        while to < entries.len() && entries[to].guard.is_none() && (to < from_entry + BATCH || (trade(to).is_some() && trade(to) == trade(to - 1))) { to += 1; }
         let unit = entries[from_entry..to].iter().map(Packed::unpack).collect::<Result<Vec<_>, _>>()?;
         let (rows, unit) = (unit.len(), progress.over(Arc::new(unit)));
         progress = super::commit_for(db, version, move |c| { super::cache::mark_ledger_partial(c, key_id, now)?; ledger::store(c, &key, 0..rows, None, unit, now) }).await?;
@@ -880,6 +949,7 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
     let producer = version.clone();
     super::commit_for(db, version, move |c| {
         super::cache::record_ledger(c, key_id, &producer, now)?;
+        binance_pairs::complete(c, key_id, scope, snapshot.as_ref(), now)?;
         // Compare and set: a watermark another run moved since this read was prepared is newer than this read's, and stays.
         let current: Option<String> = c.query_row("SELECT last_synced_at FROM api_keys WHERE id = ?1", [key_id], |r| r.get(0))?;
         let current = current.map(|t| crate::codec::parse_time(&t).map(|t| t.timestamp_micros()).map_err(|e| SyncError(format!("{e:?}")))).transpose()?;
@@ -888,7 +958,7 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
     }).await?;
     outcome.watermark = watermark;
     outcome.complete = true;
-    outcome.narrowed = narrow;
+    outcome.wide_settled = true;
     outcome.linked = linked;
     Ok(Ok(outcome))
 }
