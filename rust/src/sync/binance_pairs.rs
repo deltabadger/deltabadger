@@ -25,12 +25,21 @@ impl Scope {
 }
 
 /// What the last complete run that was not narrow saw. `rows_to`: the highest ledger row id before it read anything, so the
-/// rows it stored itself are above it. `at`: when it began, in milliseconds. `halted`: the symbols halted at every read since the last wide
-/// one, that one included. `held`: every coin in spot at one of those reads.
+/// rows it stored itself are above it. `halted`: the symbols halted at every read since the last wide
+/// one, that one included. `held`: every coin in spot at one of those reads. (An order-woken
+/// run adds what it saw to those two and leaves the rest: it asked no pair the balances point at.)
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
-    pub stamp: serde_json::Value, pub account: Option<i64>, pub at: i64, pub rows_to: i64,
+    pub stamp: serde_json::Value, pub account: Option<i64>, pub rows_to: i64,
     pub balances: BTreeMap<String, String>, pub halted: BTreeSet<String>, pub held: BTreeSet<String>,
+}
+impl Snapshot {
+    /// This snapshot with what a later read saw, none of them wide: halted at every one, held at any.
+    pub(crate) fn seen(mut self, halted: &BTreeSet<String>, balances: &BTreeMap<String, String>) -> Self {
+        self.halted.retain(|n| halted.contains(n));
+        self.held.extend(balances.keys().cloned());
+        self
+    }
 }
 
 fn key(id: i64) -> String { format!("rust_sync.binance_pairs:{id}") }

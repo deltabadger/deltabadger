@@ -2268,6 +2268,47 @@ async fn a_coin_seen_between_two_wide_reads_is_not_forgotten() {
     assert!(f.at(NIGHTS[night], vec![Wake::Schedule]).await.contains(&"QW".into()));
 }
 
+/// What an order-woken run alone saw counts too: a pair that traded on only while it ran, and a coin in spot only then, are
+/// asked by the next wide read. It takes nothing away: what moved is still seen by the next selective run.
+#[tokio::test(flavor = "current_thread")]
+async fn an_order_woken_read_leaves_what_it_saw() {
+    let f = fewer().await;
+    let night = f.until_wide().await;
+    f.set(|v| { v.pairs.push(("QW", "Q", "W", true)); v.spot = vec![("X", "1"), ("USDT", "90"), ("Y", "10"), ("Q", "1")]; v.pairs.iter_mut().find(|p| p.0 == "HUSDT").unwrap().3 = true; });
+    assert_eq!(f.at(&at_hour(0, 3), vec![order()]).await, ["AUSDT", "CUSDT"]);
+    f.set(|v| { v.spot.retain(|(c, _)| *c != "Q"); v.pairs.iter_mut().find(|p| p.0 == "HUSDT").unwrap().3 = false; });
+    assert_eq!(f.press(&at_hour(0, 4)).await, ["AUSDT", "CUSDT", "YUSDT"]);
+    let asked = f.at(NIGHTS[night], vec![Wake::Schedule]).await;
+    assert!(asked.contains(&"HUSDT".into()) && asked.contains(&"QW".into()), "{asked:?}");
+}
+
+/// A transfer Binance lists only after the snapshot, dated hours before it, names its coin in the run that first reads it;
+/// read again in the overlap it names nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_transfer_settled_late_names_its_coin_once() {
+    let f = fewer().await;
+    f.press(NIGHTS[0]).await;
+    f.set(|v| { v.spot = vec![("X", "1"), ("USDT", "90")]; v.withdrawn = vec![("Y", "2026-09-19T20:00:00Z")]; });
+    assert_eq!(f.press(&at_hour(0, 3)).await, ["AUSDT", "CUSDT", "YUSDT"], "USDT moved, and the row names Y");
+    f.set(|v| v.spot = vec![("X", "1"), ("USDT", "80")]);
+    f.press(&at_hour(0, 4)).await; // the row this key stored last run still counts
+    f.set(|v| v.spot = vec![("X", "1"), ("USDT", "70")]);
+    assert_eq!(f.press(&at_hour(0, 5)).await, ["AUSDT", "CUSDT"], "an old row read again");
+}
+
+/// An account whose import found no row has no watermark, so its next run is a first import again: it too asks the pairs of a
+/// coin only the last read saw in spot.
+#[tokio::test(flavor = "current_thread")]
+async fn a_full_read_asks_the_coins_the_last_one_held() {
+    let f = fewer().await;
+    f.set(|v| { v.pairs.push(("QW", "Q", "W", true)); v.spot.push(("Q", "1")); });
+    f.press(NIGHTS[0]).await;
+    f.db().execute("UPDATE api_keys SET last_synced_at = NULL", []).unwrap();
+    f.set(|v| v.spot.retain(|(c, _)| *c != "Q"));
+    let asked = f.press(&at_hour(0, 3)).await;
+    assert!(asked.contains(&"QW".into()) && asked.contains(&"HUSDT".into()), "a full import: {asked:?}");
+}
+
 /// A wide read is due once in every five nights, at a night the key's credential draws; one that fails stays due, a failed
 /// selective one is followed by a selective one that still sees the movement.
 #[tokio::test(flavor = "current_thread")]

@@ -308,10 +308,11 @@ pub fn trade_cursor(tx_id: &str) -> Option<(String, i64)> {
 /// `stored`: every stored trade per symbol (id, time); `pairs`: Exchanges::Binance#known_traded_symbols, the pairs 2.x
 /// re-reads on an incremental sync (base and quote of a stored trade row with a quote); `orders`: the (base, quote) of this
 /// account's bot orders, as this exchange's tickers spell them. `snapshot`: what the last complete run saw; `rows_to`: the
-/// highest ledger row id now; `moved`: the coins named by rows stored since the snapshot.
+/// highest ledger row id now; `moved`: the coins named by rows stored since the snapshot; `listed`: the stored
+/// rows an incremental run reads again (type, coin, time in ms).
 struct Start { key: Key, watermark: Option<DateTime<Utc>>, raw_watermark: Option<i64>, coins: BTreeSet<String>, cursors: HashMap<String, i64>,
                stored: HashMap<String, Vec<(i64, DateTime<Utc>)>>, pairs: HashSet<String>, orders: HashSet<(String, String)>,
-               snapshot: Option<Snapshot>, rows_to: i64, moved: BTreeSet<String>, scope: Scope }
+               snapshot: Option<Snapshot>, rows_to: i64, moved: BTreeSet<String>, listed: HashSet<(i64, String, i64)>, scope: Scope }
 
 fn start(c: &Connection, key_id: i64, version: &crate::engine::model::CredentialVersion, narrow: bool, now: DateTime<Utc>) -> Result<Start, SyncError> {
     let key = load_key_of(c, key_id, &[BINANCE, BINANCE_US])?;
@@ -325,7 +326,8 @@ fn start(c: &Connection, key_id: i64, version: &crate::engine::model::Credential
     // Before the rows are read: one stored meanwhile counts as new to the next run.
     let rows_to: i64 = c.query_row("SELECT coalesce(max(id), 0) FROM account_transactions", [], |r| r.get(0))?;
     let since = snapshot.as_ref().map_or(i64::MAX, |s| s.rows_to);
-    let mut moved = BTreeSet::new();
+    let (mut moved, mut listed) = (BTreeSet::new(), HashSet::new());
+    let overlap = watermark.map(|w| w - Duration::hours(OVERLAP_HOURS + 1));
     let mut coins = BTreeSet::new();
     let mut cursors: HashMap<String, i64> = HashMap::new();
     let mut stored: HashMap<String, Vec<(i64, DateTime<Utc>)>> = HashMap::new();
@@ -337,6 +339,10 @@ fn start(c: &Connection, key_id: i64, version: &crate::engine::model::Credential
     while let Some(r) = rows.next()? {
         let new = r.get::<_, i64>(6)? > since;
         for i in 0..3 { if let Some(coin) = r.get::<_, Option<String>>(i)? { if new { moved.insert(coin.clone()); } coins.insert(coin); } }
+        if let (Some(from), Some(coin), Some(at)) = (overlap, r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(5)?) {
+            let at = crate::codec::parse_time(&at)?;
+            if at >= from { listed.insert((r.get(4)?, coin, binance_writer::identity_ms(at))); }
+        }
         if ![BUY, SELL, SWAP_IN, SWAP_OUT].contains(&r.get::<_, i64>(4)?) { continue; }
         if let (Some(base), Some(quote)) = (r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?) { pairs.insert(format!("{base}{quote}")); }
         if let Some((symbol, id)) = r.get::<_, Option<String>>(3)?.as_deref().and_then(trade_cursor) {
@@ -353,7 +359,7 @@ fn start(c: &Connection, key_id: i64, version: &crate::engine::model::Credential
                                         WHERE b.user_id = ?1 AND t.exchange_id = ?2 AND {}", key.scope.orders("t")))?;
         for pair in s.query_map(params![key.user_id, key.exchange_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? { orders.insert(pair?); }
     }
-    Ok(Start { key, watermark, raw_watermark, coins, cursors, stored, pairs, orders, snapshot, rows_to, moved, scope })
+    Ok(Start { key, watermark, raw_watermark, coins, cursors, stored, pairs, orders, snapshot, rows_to, moved, listed, scope })
 }
 
 struct Symbol { base: String, quote: String, trading: bool }
@@ -498,7 +504,7 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
     if let Some(before) = &start.snapshot {
         moved.extend(binance_pairs::moved(&before.balances, &balances));
         // A coin in spot only between two wide reads, with no row naming it.
-        if scope == Scope::Wide { coins.extend(before.held.iter().cloned()); }
+        if scope.whole() { coins.extend(before.held.iter().cloned()); }
     }
     let list: Vec<(&str, &str, &str, bool)> = all.iter().map(|(n, s)| (n.as_str(), s.base.as_str(), s.quote.as_str(), s.trading)).collect();
     let halted: BTreeSet<String> = list.iter().filter(|s| !s.3).map(|s| s.0.to_string()).collect();
@@ -531,8 +537,8 @@ async fn fetch<T: Transport, K: Clock + ?Sized>(venue: &BinanceVenue<T>, clock: 
     loop {
         for e in &entries[named..] {
             let e = e.entry();
-            // A row from before the snapshot, read again in the overlap, moved nothing since.
-            let new = start.snapshot.as_ref().is_none_or(|s| e.transacted_at.is_none_or(|t| ms(t) >= s.at - 3_600_000));
+            // A stored row read again in the overlap moved nothing since. Not told by its age: a transfer settles days after its date.
+            let new = e.transacted_at.zip(e.base_currency.as_deref()).is_none_or(|(at, coin)| !start.listed.contains(&(e.entry_type, coin.to_string(), binance_writer::identity_ms(at))));
             for coin in [e.base_currency.as_deref(), e.quote_currency.as_deref(), e.fee_currency.as_deref()].into_iter().flatten() {
                 if new { moved.insert(coin.to_string()); }
                 coins.insert(coin.to_string());
@@ -872,12 +878,12 @@ pub(crate) async fn store(db: &Db, key_id: i64, credentials: &Credentials, clock
         Err((text, raised)) => return fail(text, raised, limited).await,
     };
     let (prior, raw_watermark, scope) = (start.watermark, start.raw_watermark, start.scope);
-    let snapshot = (scope != Scope::Narrow).then(|| {
-        let (mut halted, mut held): (_, BTreeSet<String>) = (fetched.halted, fetched.balances.keys().cloned().collect());
-        // Since the last wide read: halted at every read, held at any.
-        if let Some(before) = start.snapshot.filter(|_| scope == Scope::Selective) { halted.retain(|n| before.halted.contains(n)); held.extend(before.held); }
-        Snapshot { stamp: version.cache_stamp(), account: start.key.scope.account, at: ms(now), rows_to: start.rows_to, balances: fetched.balances, halted, held }
-    });
+    let fresh = Snapshot { stamp: version.cache_stamp(), account: start.key.scope.account, rows_to: start.rows_to, held: fetched.balances.keys().cloned().collect(), halted: fetched.halted, balances: fetched.balances };
+    let snapshot = match (scope, start.snapshot) {
+        (Scope::Narrow, before) => before.map(|b| b.seen(&fresh.halted, &fresh.balances)),
+        (Scope::Selective, Some(before)) => { let Snapshot { halted, held, .. } = before.seen(&fresh.halted, &fresh.balances); Some(Snapshot { halted, held, ..fresh }) }
+        _ => Some(fresh),
+    };
     let key = Arc::new(start.key);
     let entries = fetched.entries;
     let guarded = entries.iter().enumerate().filter(|(_, e)| e.guard.is_some()).map(|(n, e)| (n, &e.entry));
