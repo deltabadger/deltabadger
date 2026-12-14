@@ -202,7 +202,7 @@ pub fn row_unit_as_v2(body: &str) -> String {
 pub fn bots_table_as_v2(body: &str) -> String {
     if !body.contains("bots-table__head") { return body.to_string(); }
     let head = regex::Regex::new(r#"(?s)\s*<div class="bots-table__head" aria-hidden="true">.*?</div>"#).unwrap();
-    let cells = regex::Regex::new(r#"(?s)\s*<div class="bot-tile__stack [^"]*">.*?</div>\s*<div class="bot-tile__name">.*?</div>\s*<div class="bot-tile__venue"[^>]*>.*?</div>"#).unwrap();
+    let cells = regex::Regex::new(r#"(?s)\s*<div class="bot-tile__stack [^>]*>.*?</div>\s*<div class="bot-tile__name">.*?</div>\s*<div class="bot-tile__venue"[^>]*>.*?</div>"#).unwrap();
     let switch = regex::Regex::new(r#"(?s)\s*<label class="dropdown__item dropdown__item--switch" data-dropdown-keep-open>\s*<span>[^<]*</span>\s*<div class="toggle toggle--small">\s*<input type="checkbox" data-controller="bots-view".*?/>\s*<div class="toggle__style"></div>\s*</div>\s*</label>"#).unwrap();
     // A menu left with nothing in it (no merge, no split) is one 2.x does not draw.
     let empty = regex::Regex::new(r#"(?s)\s*<div data-controller="dropdown" data-action="click->dropdown#toggle"[^>]*>\s*<svg.*?</svg>\s*<div class="dropdown">\s*</div>\s*</div>"#).unwrap();

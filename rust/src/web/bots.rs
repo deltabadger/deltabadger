@@ -92,9 +92,8 @@ struct Pill {
 }
 
 struct Tile {
-    /// The table's cells (3.0): the tickers and their stack's class, the bot's name, and its exchange.
+    /// The table's cells (3.0): the tickers, the bot's name, and its exchange.
     pills: Vec<Pill>,
-    stack_class: &'static str,
     name: String,
     venue: String,
     id: String,
@@ -247,14 +246,14 @@ fn tile(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, market_data_configured
         members.sort_by(|a, b| b.target_allocation.cmp(&a.target_allocation));
         assets.extend(members.into_iter().map(|m| &m.asset));
     }
-    let pills = assets.iter().take(5).map(|asset| Ok(Pill {
+    let pills = assets.iter().take(10).map(|asset| Ok(Pill {
         symbol: asset.symbol().to_string(),
         class: colors::ticker_class(asset.category.as_deref(), asset.color.as_deref()),
         color: colors::pill_color(asset.color.as_deref()).ok_or_else(|| WebError::Config(format!("asset {}: its colour is not a colour", asset.id)))?,
     })).collect::<Result<Vec<_>, WebError>>()?;
     let name = if bot.label.trim().is_empty() { match &title { Title::Text(text) | Title::Fit(text, _) => text.clone(), Title::None => String::new() } } else { bot.label.clone() };
     Ok(Tile {
-        stack_class: super::wizard::stack_class(pills.len()), pills, name, venue: bot.exchange.label().plain(),
+        pills, name, venue: bot.exchange.label().plain(),
         id: bot.dom_id("tile"), bot_id: bot.id, mergeable, splittable, exchange_id: bot.exchange.id,
         quote_id: quote_id.map(|id| id.to_string()).unwrap_or_default(), quote_symbol: bot.quote_symbol().unwrap_or("").to_string(),
         open_orders: mergeable && bot.has_waiting_orders, chips, href: ctx.path(&format!("/bots/{}", bot.id)), title,
@@ -285,7 +284,7 @@ impl Refused {
 
     fn tile(&self, ctx: &Ctx) -> Tile {
         Tile {
-            pills: vec![], stack_class: "", name: self.label.clone(), venue: String::new(),
+            pills: vec![], name: self.label.clone(), venue: String::new(),
             id: format!("tile_bot_{}", self.id), bot_id: self.id, mergeable: false, splittable: false, exchange_id: self.exchange_id,
             quote_id: String::new(), quote_symbol: String::new(), open_orders: false, chips: vec![], href: ctx.path(&format!("/bots/{}", self.id)),
             title: Title::None, exchange_svg: bot::exchange_svg(&self.exchange), pnl_id: format!("pnl_bot_{}", self.id), pnl: Some(String::new()),
