@@ -84,7 +84,7 @@ struct Chip {
     exchanges: String,
 }
 
-/// One of a row's tickers (3.0, the table): the base assets, heaviest first.
+/// One of a row's tickers (3.0, the table): the named assets, then an index's members, heaviest first.
 struct Pill {
     symbol: String,
     class: &'static str,
@@ -241,7 +241,12 @@ fn tile(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, market_data_configured
     };
     let status = status::render(c, ctx, csrf, bot, market_data_configured)?;
     let mut assets: Vec<&bot::Asset> = bot.base_assets.iter().collect();
-    if assets.is_empty() { assets.extend(bot.memberships.iter().filter(|m| m.in_index).map(|m| &m.asset)); }
+    // An index, alone or beside named assets, shows its current members, heaviest first, after those assets.
+    if assets.is_empty() || bot.grouped() {
+        let mut members: Vec<&bot::Membership> = bot.memberships.iter().filter(|m| m.in_index && !bot.base_assets.iter().any(|asset| asset.id == m.asset.id)).collect();
+        members.sort_by(|a, b| b.target_allocation.cmp(&a.target_allocation));
+        assets.extend(members.into_iter().map(|m| &m.asset));
+    }
     let pills = assets.iter().take(5).map(|asset| Ok(Pill {
         symbol: asset.symbol().to_string(),
         class: colors::ticker_class(asset.category.as_deref(), asset.color.as_deref()),

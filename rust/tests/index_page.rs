@@ -108,6 +108,23 @@ async fn a_mixed_bot_renders_asset_and_group_rows_with_one_total() {
     assert!(body.contains("data-controller=\"donut-chart\""), "the composition");
 }
 
+/// The bots table's tickers: the named assets, then the index's members, heaviest first, each once.
+#[tokio::test]
+async fn the_bots_table_shows_the_assets_and_the_index_members() {
+    let mut u = universe();
+    let id = mixed(&u);
+    seat(&u, id, ND, &[(0, 0.4, 0.2), (1, 0.6, 0.3)]);
+    let (btc, ticker) = (u.s.btc, u.m[0].1);
+    seed::insert_member(&u.o.primary, id, btc, ticker, 0.5, true, "2026-09-01 14:00:00", None);
+    lone(&u); // a single bot redirects to its page: the list needs two
+    let list = u.b.get(&u.app, "/bots").await;
+    assert_eq!(list.status, 200);
+    let row = segment(&list.body, &format!("data-bot-id=\"{id}\""), "bot-tile__name");
+    let stack = segment(row, "bot-tile__stack", "</div>");
+    let shown: Vec<&str> = stack.split("</span>").filter_map(|pill| pill.rsplit_once('>').map(|(_, symbol)| symbol)).filter(|s| !s.is_empty()).collect();
+    assert_eq!(shown, ["BTC", "BBB", "AAA"], "{stack}");
+}
+
 #[tokio::test]
 async fn btc_beside_an_index_is_not_a_one_asset_sentence() {
     let mut u = universe();
