@@ -123,6 +123,25 @@ async fn the_bots_table_shows_the_assets_and_the_index_members() {
     let stack = segment(row, "bot-tile__stack", "</div>");
     let shown: Vec<&str> = stack.split("</span>").filter_map(|pill| pill.rsplit_once('>').map(|(_, symbol)| symbol)).filter(|s| !s.is_empty()).collect();
     assert_eq!(shown, ["BTC", "BBB", "AAA"], "{stack}");
+    assert!(stack.contains("--pills: 3"), "the stack's step is by its count: {stack}");
+}
+
+/// Ten tickers at most: the stylesheet packs six to ten into the length of five.
+#[tokio::test]
+async fn the_bots_table_shows_ten_tickers_at_most() {
+    let mut u = universe();
+    let id = mixed(&u);
+    for n in 0..11 {
+        let (asset, ticker) = seed::add_alpaca_stock(&u.o.primary, &u.s, &format!("ZZ{n}"));
+        seed::insert_member(&u.o.primary, id, asset, ticker, 0.3 - f64::from(n) / 100.0, true, "2026-09-01 14:00:00", None);
+    }
+    lone(&u);
+    let list = u.b.get(&u.app, "/bots").await;
+    let row = segment(&list.body, &format!("data-bot-id=\"{id}\""), "bot-tile__name");
+    let stack = segment(row, "bot-tile__stack", "</div>");
+    assert!(stack.contains("--pills: 10"), "{stack}");
+    assert_eq!(stack.matches("</span>").count(), 10, "{stack}");
+    assert!(stack.contains(">ZZ8<") && !stack.contains(">ZZ9<"), "BTC and the nine heaviest: {stack}");
 }
 
 #[tokio::test]

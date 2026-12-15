@@ -59,6 +59,20 @@ $line: 1px solid color-mix(in srgb, var(--concrete) 22%, transparent)
         display: flex
         grid-area: 1 / 1
         min-width: 0
+        // The first ticker is as wide as its text; each after it is only a colour, sticking out by one step: 1rem up to
+        // five tickers, then less, so that a longer stack (ten at most) is no longer than five.
+        --step: min(1rem, 4rem / (var(--pills) - 1))
+        .ticker
+            flex-shrink: 0
+            &:not(:only-child)
+                min-width: 0 !important
+            &:not(:first-child)
+                box-sizing: border-box
+                width: 2.5rem
+                margin-left: calc(var(--step) - 2.5rem)
+                padding: 0
+                border-radius: 0 2rem 2rem 0
+                color: transparent
     .bot-tile__name
         display: block
         grid-area: 1 / 2
