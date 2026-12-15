@@ -63,6 +63,10 @@ fn hold(o: &store::Opened, id: i64) -> Option<Value> {
 /// than the week's 60, so a buy is still owed), restated once, and an AAPL 4:1 split dated `split_at` (0.2 out, 0.6 net in:
 /// 0.8 shares).
 fn crypto_bot_with_stock_history(split_at: &str) -> (tempfile::TempDir, store::Opened, i64) {
+    let (d, o, _, id) = crypto_bot_on_alpaca(split_at);
+    (d, o, id)
+}
+fn crypto_bot_on_alpaca(split_at: &str) -> (tempfile::TempDir, store::Opened, seed::Seeded, i64) {
     let (d, o, s) = common::install_alpaca();
     let (aapl, _) = seed::add_alpaca_stock(&o.primary, &s, "AAPL");
     let id = seed::insert_bot(&o.primary, &s, &BotSpec::weekly(60.0, "2026-09-01 14:00:00").weights(&[(s.btc, 1.0)]));
@@ -73,7 +77,7 @@ fn crypto_bot_with_stock_history(split_at: &str) -> (tempfile::TempDir, store::O
     let bot = model::load_bot(&o.primary, id).unwrap();
     assert!(model::all_crypto(&o.primary, &bot).unwrap(), "no composition row names AAPL");
     assert_eq!(eligibility::bot_reasons(&o.primary, &bot).unwrap(), Vec::<String>::new(), "neither the generation nor the split refuses it");
-    (d, o, id)
+    (d, o, s, id)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -108,6 +112,27 @@ async fn an_all_crypto_bot_with_a_settled_split_the_venue_disagrees_with_holds()
     assert!(reason.contains("AAPL") && reason.contains("restated account quantity 0.8") && reason.contains("venue quantity 0.2"), "{reason}");
     assert!(events(&o, id).contains(&"dca_skipped_restatement".to_string()));
     assert!(t.posted_orders().is_empty());
+}
+
+/// Another bot of the account with an order still open: on a coin, it cannot change the split stock's position, and the
+/// bot buys; on the split stock, the position may still change, and the bot holds until it settles.
+#[tokio::test(flavor = "current_thread")]
+async fn only_an_open_order_in_the_split_stock_holds_the_bot() {
+    for (stock, holds) in [(false, false), (true, true)] {
+        let (_d, o, s, id) = crypto_bot_on_alpaca("2026-09-05 00:00:00");
+        let other = seed::insert_bot(&o.primary, &s, &BotSpec::weekly(60.0, "2026-09-01 14:00:00").weights(&[(s.btc, 1.0)]));
+        let open = TxSpec { external_status: Some(1), amount_exec: None, quote_amount_exec: None, created_at: "2026-09-08 13:59:00".into(), ..filled("open", "0.001", "60") };
+        if stock {
+            let aapl: i64 = o.primary.query_row("SELECT id FROM assets WHERE symbol = 'AAPL'", [], |r| r.get(0)).unwrap();
+            seed::insert_stock_tx(&o.primary, &s, other, aapl, "AAPL", &open);
+        } else { seed::insert_tx(&o.primary, &s, other, &open); }
+        let t = script(json!([position("AAPL", "0.8")]));
+        tick_at(&o, &venue(t.clone()), id, at(NOW)).await;
+        let reason = hold(&o, id).map(|h| h["reason"].as_str().unwrap().to_string());
+        assert_eq!(reason.is_some(), holds, "stock order {stock}: {reason:?}");
+        if holds { assert!(reason.unwrap().contains("can still fill")); }
+        assert_eq!(t.posted_orders().len(), usize::from(!holds), "stock order {stock}");
+    }
 }
 
 // --- Q4: a split stored mid-tick ---

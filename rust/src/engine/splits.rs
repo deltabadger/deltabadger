@@ -185,7 +185,10 @@ fn expected_positions(c: &Connection, bot: &Bot, now: DateTime<Utc>) -> Result<R
         let id = row.get(0)?;
         let other = model::load_bot(c,id)?;
         if other.rust_placement().is_some() { return Ok(Err("an account order is still being reconciled".into())); }
-        let waiting: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM transactions WHERE bot_id=?1 AND status=0 AND external_status IN (0,1))", [id], |r| r.get(0))?;
+        // Only an order in a split asset can still change what is compared (one whose asset is not recorded may be one).
+        let waiting: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM transactions WHERE bot_id=?1 AND status=0 AND external_status IN (0,1) \
+                                         AND (base_asset_id IS NULL OR base_asset_id IN (SELECT value FROM json_each(?2))))",
+                                        params![id, serde_json::to_string(&assets).map_err(data)?], |r| r.get(0))?;
         if waiting { return Ok(Err("an account order can still fill; waiting for settled quantities".into())); }
         if row_refusal(c,&other,now)?.is_some() || untrusted(c,&other,now)? { return Ok(Err("another account holding has an unresolved split".into())); }
         let walk = basket::walk(c,&other,now)?;
