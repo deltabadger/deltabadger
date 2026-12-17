@@ -12,7 +12,7 @@ en:
         api:
             public_key_label: API Key
             private_key_label: API Secret
-            whitelist_ip_fallback_html: 'the IP address of the machine where Deltabadger is installed. If running on a server, use the server''s public IP. If it''s your local computer <a href="https://whatismyipaddress.com" target="_blank">check your IP here</a>'
+            whitelist_ip_fallback_html: 'the IP address of the machine where Deltabadger is installed. If running on a server, use the server''s public IP. If it''s your local computer <a href="https://whatismyipaddress.com" target="_blank">check your IP here</a> (if it shows two addresses, IPv4 and IPv6, add both)'
             desktop_stable_ip_html: 'Your local IP is likely changing every few days. <a href="%{url}" data-turbo-frame="_top">Get a stable IP with a Deltabadger subscription.</a>'
             alpaca:
                 instructions: 'Go to the <a href="https://app.alpaca.markets/" target="_blank" rel="noopener">Alpaca dashboard</a> — choose <b>Trading API</b>, not Broker API — and find the <b>API Keys</b> section on the right sidebar. Click on <b>Generate New Keys</b> and save the generated API credentials.'
@@ -216,16 +216,15 @@ en:
             okx:
                 instructions:
                     -   text_html: 'Log into your %{exchange_link} account on okx.com (keys from my.okx.com or app.okx.com do not work yet).'
-                    -   text_html: 'Go to <a href="https://www.okx.com/account/my-api"><b>Profile</b> → <b>API keys</b></a>.'
-                    -   text_html: 'Click <b>Create API key</b>, choose <b>API trading</b>, label it (e.g. "Deltabadger") and set a <b>Passphrase</b>.'
+                    -   text_html: 'Go to <a href="https://www.okx.com/account/my-api"><b>Profile</b> → <b>API keys</b></a> and click <b>Create API key</b>.'
+                    -   text_html: 'Name it (e.g. "Deltabadger"), keep <b>Account</b> on the account your bot trades in, and set <b>Used for</b> to <b>API trading</b>.'
                     -   text_html: 'Set permissions:'
                         sub_instructions:
-                            -   text_html: '☑️ <b>Read</b>'
-                            -   text_html: '☑️ <b>Trade</b><br><strong>⚠️ Important:</strong> Do not enable Withdraw permissions.'
-                            -   text_html: 'IP whitelist:'
-                                sub_instructions:
-                                    -   text_html: '🔘 Whitelist %{whitelist_ip}.'
-                    -   text_html: 'Click <b>Submit</b> and complete the verification.'
+                            -   text_html: '☑️ <b>Read</b> (always on)'
+                            -   text_html: '☑️ <b>Trade</b>. In the box that opens, tick <b>Spot</b> under <b>Markets</b>, then under <b>Crypto</b> click <b>+ Add</b>, then <b>Select all</b> (right, above the search box) and <b>Confirm</b>, so it shows <b>All</b>. A shorter list makes OKX refuse orders in any coin left off it.'
+                            -   text_html: 'Leave <b>Withdraw</b>, <b>Earn</b>, <b>Loan</b> and <b>Transfer</b> off.<br><strong>⚠️ Important:</strong> Never enable Withdraw.'
+                    -   text_html: 'Under <b>Security</b>, turn on <b>Trusted IP addresses</b> and enter %{whitelist_ip}. OKX takes up to 20 IPv4 or IPv6 addresses, separated by a comma or space. Without it, OKX expires a trading key after 14 days.'
+                    -   text_html: 'Set a <b>Passphrase</b>, click <b>Submit all</b> and complete the verification.'
                     -   text_html: 'Your OKX account must be in <b>Spot</b> or <b>Futures</b> mode (<b>Trade</b> → <b>Settings</b> → <b>Account mode</b>).'
                     -   text_html: 'Copy and paste your API Key, Secret Key, and Passphrase into the form above.'
                 private_key: 'Secret Key'
