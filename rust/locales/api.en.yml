@@ -221,7 +221,7 @@ en:
                     -   text_html: 'Set permissions:'
                         sub_instructions:
                             -   text_html: '☑️ <b>Read</b> (always on)'
-                            -   text_html: '☑️ <b>Trade</b>. In the box that opens, tick <b>Spot</b> under <b>Markets</b>, then under <b>Crypto</b> click <b>+ Add</b> and add both coins of every pair your bot trades (e.g. BTC and USDT). OKX refuses orders in coins not on this list.'
+                            -   text_html: '☑️ <b>Trade</b>. In the box that opens, tick <b>Spot</b> under <b>Markets</b>, then under <b>Crypto</b> click <b>+ Add</b> and select all coins, so it shows <b>All</b>. A shorter list makes OKX refuse orders in any coin left off it.'
                             -   text_html: 'Leave <b>Withdraw</b>, <b>Earn</b>, <b>Loan</b> and <b>Transfer</b> off.<br><strong>⚠️ Important:</strong> Never enable Withdraw.'
                     -   text_html: 'Under <b>Security</b>, turn on <b>Trusted IP addresses</b> and enter %{whitelist_ip}. OKX takes up to 20 IPv4 or IPv6 addresses, separated by a comma or space. Without it, OKX expires a trading key after 14 days.'
                     -   text_html: 'Set a <b>Passphrase</b>, click <b>Submit all</b> and complete the verification.'
