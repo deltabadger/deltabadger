@@ -12,7 +12,9 @@ use serde_json::Value;
 
 /// What 2.x's check answers: `Success(true|false)`, `Success({missing_permissions:, forbidden_permissions:})`, or a Failure.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Verdict { Valid(bool), Permissions { missing: Vec<String>, forbidden: Vec<String> }, Failure(String) }
+pub enum Verdict { Valid(bool), Permissions { missing: Vec<String>, forbidden: Vec<String> }, Failure(String),
+    /// A failure OKX named (PLAN-okx-eea D5): no verdict, shown to the user in Rust's own words.
+    Okx(OkxCause) }
 
 impl Verdict {
     /// ApiKey#validate_credentials! / #update_status!: a permission problem is an incorrect key that names its flags.
@@ -21,7 +23,8 @@ impl Verdict {
             Verdict::Valid(true) => Validity::Correct,
             Verdict::Valid(false) => Validity::Incorrect,
             Verdict::Permissions { missing, forbidden } => Validity::Permissions { missing, forbidden },
-            Verdict::Failure(text) => Validity::Pending(Diagnostic { text, status, body: body.into(), refusal: false }),
+            Verdict::Failure(text) => Validity::Pending(Diagnostic { text, status, body: body.into(), refusal: false, shown: None }),
+            Verdict::Okx(cause) => Validity::Pending(Diagnostic { text: cause.text(), status, body: body.into(), refusal: false, shown: Some(cause.reason()) }),
         }
     }
 }
@@ -751,7 +754,7 @@ pub async fn ibkr_check_taken<T: Transport, C: crate::engine::Clock + ?Sized>(se
 /// #710 7b §2: with the read's place in its login's order (`reads`: where it is numbered).
 pub(crate) async fn ibkr_validity(base: &str, client: reqwest::Client, credentials: &crate::crypto::Credentials, producer: &crate::engine::model::CredentialVersion,
                                   reads: Option<crate::venue::ibkr_account::Reads>) -> (Validity, Option<crate::venue::ibkr_account::Taken>) {
-    let failure = |text: String| Validity::Pending(Diagnostic { text, status: None, body: String::new(), refusal: false });
+    let failure = |text: String| Validity::Pending(Diagnostic { text, status: None, body: String::new(), refusal: false, shown: None });
     let Some(material) = credentials.ibkr.as_deref() else { return (failure("the IBKR connection is incomplete".into()), None) };
     let login = match crate::venue::ibkr::Login::new(material.clone(), producer.clone()) {
         Ok(login) => std::sync::Arc::new(login),
@@ -780,19 +783,20 @@ pub async fn check(venue: &str, base: &str, client: reqwest::Client, credentials
 /// None: no read was made.
 pub async fn check_identified(venue: &str, base: &str, client: reqwest::Client, credentials: &crate::crypto::Credentials, kind: i64)
                               -> (Validity, Option<crate::identity::Observed>) {
-    check_identified_captured(venue, base, client, credentials, kind, None).await
+    let (validity, observed, _) = check_identified_captured(venue, base, client, credentials, kind, None).await;
+    (validity, observed)
 }
 
 pub(crate) async fn check_identified_captured(venue: &str, base: &str, client: reqwest::Client, credentials: &crate::crypto::Credentials, kind: i64,
                                               version: Option<&crate::engine::model::CredentialVersion>)
-                                              -> (Validity, Option<crate::identity::Observed>) {
+                                              -> (Validity, Option<crate::identity::Observed>, Option<crate::venue::okx::OkxRegion>) {
     use crate::venue::http::ReqwestTransport;
-    let (venue_type, mut observed) = (venue, None);
+    let (venue_type, mut observed, mut okx_region) = (venue, None, None);
     let redaction = credentials.redaction_values.clone();
     use crate::venue::registry::KeyCheck;
     let scheme = crate::venue::registry::row(venue).and_then(|r| r.key_check);
     // IBKR's is checked through its validation handle (`ValidationHandle::check_via`), which knows the credential version.
-    if scheme == Some(KeyCheck::Ibkr) { return (Validity::Pending(Diagnostic { text: "IBKR keys are checked through their handle".into(), status: None, body: String::new(), refusal: false }), None); }
+    if scheme == Some(KeyCheck::Ibkr) { return (Validity::Pending(Diagnostic { text: "IBKR keys are checked through their handle".into(), status: None, body: String::new(), refusal: false, shown: None }), None, None); }
     let (answer, verdict) = if scheme == Some(KeyCheck::Kraken) {
         let transport = ReqwestTransport::new(client, credentials.key.clone(), credentials.secret.clone()).kraken().with_sensitive_values(redaction);
         let answer = transport.send(&kraken_request(base)).await;
@@ -816,7 +820,7 @@ pub(crate) async fn check_identified_captured(venue: &str, base: &str, client: r
             resolver.invalidate(base, version.id);
             if verdict == Verdict::Valid(true) {
                 match resolver.resolve(&transport, base, version).await.value {
-                    Err(e) => return (Validity::Pending(Diagnostic { text: e.message(), status: None, body: String::new(), refusal: true }), None),
+                    Err(e) => return (Validity::Pending(Diagnostic { text: e.message(), status: None, body: String::new(), refusal: true, shown: None }), None, None),
                     Ok(d) => mode = Some(d.mode),
                 }
             } else if kind != 1 {
@@ -904,7 +908,18 @@ pub(crate) async fn check_identified_captured(venue: &str, base: &str, client: r
     } else if scheme == Some(KeyCheck::Okx) {
         let passphrase = credentials.passphrase.clone().unwrap_or_default();
         let transport = ReqwestTransport::okx(client, credentials.key.clone(), credentials.secret.clone(), passphrase).with_sensitive_values(redaction);
-        okx_check(&transport, base, kind).await
+        // PLAN-okx-eea D2: the EEA host after the global one; a test's server stands in for both.
+        let eea = if base == crate::venue::okx::URL { crate::venue::okx::EEA_URL } else { base };
+        // A stored key is asked on its own host first; new material (Global by default) is found global-first.
+        let checked = okx_check(&transport, base, eea, kind, credentials.okx_region).await;
+        let said = match &checked.answer {
+            _ if checked.authenticated => "authenticated".to_string(),
+            Ok(r) => crate::venue::http::diagnostic(Some(r.status), &r.body),
+            Err(_) => crate::venue::http::diagnostic(None, ""),
+        };
+        crate::engine::log(&format!("[OKX] API key check on host {}: {said}", checked.host.label()));
+        okx_region = checked.region();
+        (checked.answer, checked.verdict)
     } else if scheme == Some(KeyCheck::Bingx) {
         let transport = ReqwestTransport::bingx(client, credentials.key.clone(), credentials.secret.clone()).with_sensitive_values(redaction);
         let venue = crate::venue::bingx::BingxVenue::new(transport.clone(), base, &credentials.secret);
@@ -924,7 +939,7 @@ pub(crate) async fn check_identified_captured(venue: &str, base: &str, client: r
         Verdict::Failure(text) => Verdict::Failure(credentials.venue_text(&text)),
         other => other,
     }.validity(status, &body);
-    (validity, observed)
+    (validity, observed, okx_region)
 }
 
 /// Whether the locale has `key` itself or a list under it, no fallback (`I18n.exists?(key, locale:, fallback: false)`).
@@ -1040,42 +1055,105 @@ pub async fn coinbase_check_identified<T:Transport>(transport:&T,base:&str,kind:
         if parsed.as_ref().is_some_and(|p|p["breakdown"]["spot_positions"].is_array()){Verdict::Valid(true)}else{Verdict::Failure("Coinbase sent an unreadable answer to the key check".into())}
     });(answer,verdict,observed)
 }
-/// OKX's region refusal: a key of another OKX entity, or a demo-trading key, is unknown to the global host.
-pub const OKX_REGION: &str = "OKX does not know this key on its global site: keys from my.okx.com (EEA) or app.okx.com (US) are not supported yet, and demo-trading keys never are";
-/// OKX's account modes `tdMode=cash` trades in: 1 Spot, 2 Futures (PLAN-okx D11).
-pub const OKX_MODE: &str = "Switch your OKX account to Spot mode to trade with Deltabadger";
-/// PLAN-okx D11: GET /api/v5/account/config. Any valid answer is a correct reading key; a trading key needs `trade` in `perm`
-/// and the account in Spot or Futures mode (`acctLv` 1/2). Withdrawal permission is not required. An invalid key is
-/// 50111/50113/50105/50114 (or the venue's invalid-key codes); 50101/50119 are the region message; anything else (timestamp,
-/// throttle, 5xx, transport) is no verdict.
-pub async fn okx_check<T: Transport>(transport: &T, base: &str, kind: i64) -> (Result<HttpResponse, TransportError>, Verdict) {
-    use crate::venue::okx::CONFIG_PATH;
-    let request = HttpRequest { method: "GET", base: base.into(), path: CONFIG_PATH.into(), query: vec![], body: None, not_after: None };
-    let answer = transport.send(&request).await;
-    let verdict = okx_verdict(&answer, kind, request.url().as_str());
-    (answer, verdict)
+/// Why OKX refused a key check (PLAN-okx-eea D5): shown to the user as `text`, never OKX's own words.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OkxCause {
+    /// 50119 on the host that decided: a key neither host knows (US/AU keys, or a wrong one).
+    Region,
+    /// 50101: a demo-trading key.
+    Demo,
+    /// 50110: the request's IP is not on the key's list; the IP OKX named, when its message has one.
+    IpNotTrusted(Option<std::net::IpAddr>),
+    /// A trading key of an account in a mode `tdMode=cash` does not trade (acctLv 3 or 4).
+    Mode,
+}
+impl OkxCause {
+    /// The refusal reason `keys::refusal_text` translates: `SHOWN`, the `errors.` key, and for an untrusted IP the parsed
+    /// address after `\u{1}`.
+    pub fn reason(&self) -> String {
+        let key = match self { Self::Region => "okx_region", Self::Demo => "okx_demo", Self::IpNotTrusted(_) => "okx_ip_not_trusted", Self::Mode => "okx_mode" };
+        let ip = match self { Self::IpNotTrusted(Some(ip)) => format!("\u{1}{ip}"), _ => String::new() };
+        format!("{}{key}{ip}", super::keys::SHOWN)
+    }
+    /// The English sentence (logs and diagnostics); the user reads it in their language.
+    pub fn text(&self) -> String { okx_refusal("en", &self.reason()).unwrap_or_default() }
+}
+/// An OKX refusal reason (`OkxCause::reason`) in `locale`; None for any other reason. Only an address that parses as one is
+/// shown.
+pub fn okx_refusal(locale: &str, reason: &str) -> Option<String> {
+    let cause = reason.strip_prefix(super::keys::SHOWN)?;
+    let (key, ip) = cause.split_once('\u{1}').map_or((cause, None), |(key, ip)| (key, ip.parse::<std::net::IpAddr>().ok()));
+    if !matches!(key, "okx_region" | "okx_demo" | "okx_ip_not_trusted" | "okx_mode") { return None; }
+    let ip = ip.map_or_else(|| i18n::text(locale, "errors.okx_ip_unknown_address", &[]), |ip| ip.to_string());
+    Some(i18n::text(locale, &format!("errors.{key}"), &[("ip", i18n::Arg::Text(&ip))]))
 }
 
-fn okx_verdict(answer: &Result<HttpResponse, TransportError>, kind: i64, url: &str) -> Verdict {
-    let response = match answer { Ok(r) => r, Err(e) => return Verdict::Failure(transport(e)) };
+/// The first word of OKX's 50110 message that is an IP address: only the parsed address is ever shown.
+fn okx_ip(msg: &str) -> Option<std::net::IpAddr> {
+    msg.split_whitespace().find_map(|w| w.trim_matches(|c: char| !(c.is_ascii_hexdigit() || c == '.' || c == ':')).parse().ok())
+}
+
+/// One OKX key check: the last answer, its verdict, the host that decided it, and whether that host authenticated the key
+/// (HTTP 2xx, code "0" and a readable config): only then is `host` the key's region.
+pub struct OkxChecked { pub answer: Result<HttpResponse, TransportError>, pub verdict: Verdict, pub host: crate::venue::okx::OkxRegion, pub authenticated: bool }
+impl OkxChecked {
+    pub fn region(&self) -> Option<crate::venue::okx::OkxRegion> { self.authenticated.then_some(self.host) }
+}
+
+/// PLAN-okx D11, PLAN-okx-eea D2: GET /api/v5/account/config on the global host `base`, then, only when it answers 50119
+/// (the key's region is another host) or 50111 (provisional: an EEA key there may read as invalid), the same on `eea`. The
+/// host that answered decides: the EEA host's failures are its own, never the global one's. A reading key needs only a
+/// readable config; a trading key `trade` in `perm` and the account in Spot or Futures mode (`acctLv` 1/2; 3/4 is the mode
+/// message, anything else an unreadable config). 50111/50113/50105/50114 are an invalid key; 50119 neither host knows;
+/// 50101 a demo key; 50110 an untrusted IP; anything else (timestamp, throttle, 5xx, transport) no verdict.
+/// `first`: the host asked first — a stored key's own region on revalidation (an EEA key asks EEA, then global on the same
+/// codes), Global for new material.
+pub async fn okx_check<T: Transport>(transport: &T, base: &str, eea: &str, kind: i64, first: crate::venue::okx::OkxRegion) -> OkxChecked {
+    use crate::venue::okx::OkxRegion::{Eea, Global};
+    let (first, then) = if first == Eea { ((eea, Eea), (base, Global)) } else { ((base, Global), (eea, Eea)) };
+    let ask = |base: &str| HttpRequest { method: "GET", base: base.into(), path: crate::venue::okx::CONFIG_PATH.into(), query: vec![], body: None, not_after: None };
+    let request = ask(first.0);
+    let answer = transport.send(&request).await;
+    let (verdict, authenticated, code) = okx_verdict(&answer, kind, request.url().as_str());
+    if authenticated || !matches!(code.as_str(), "50119" | "50111") { return OkxChecked { answer, verdict, host: first.1, authenticated }; }
+    let request = ask(then.0);
+    let answer = transport.send(&request).await;
+    let (verdict, authenticated, _) = okx_verdict(&answer, kind, request.url().as_str());
+    OkxChecked { answer, verdict, host: then.1, authenticated }
+}
+
+/// One host's answer to the config read: its verdict, whether it authenticated the key, and OKX's code ("" for none).
+fn okx_verdict(answer: &Result<HttpResponse, TransportError>, kind: i64, url: &str) -> (Verdict, bool, String) {
+    let response = match answer { Ok(r) => r, Err(e) => return (Verdict::Failure(transport(e)), false, String::new()) };
+    let ok = (200..300).contains(&response.status);
+    // A throttle or a server error is no verdict whatever its body says, and no reason to ask the other host.
+    if response.status == 429 || response.status >= 500 { return (Verdict::Failure(raised(response, "GET", url)), false, String::new()); }
     let Ok(body) = serde_json::from_str::<Value>(&response.body) else {
-        return Verdict::Failure(if (200..300).contains(&response.status) { "OKX sent an unreadable answer to the key check".into() } else { raised(response, "GET", url) });
+        return (Verdict::Failure(if ok { "OKX sent an unreadable answer to the key check".into() } else { raised(response, "GET", url) }), false, String::new());
     };
-    let code = body["code"].as_str().unwrap_or_default();
+    let code = body["code"].as_str().unwrap_or_default().to_string();
     if code != "0" {
-        return match code {
-            "50101" | "50119" => Verdict::Failure(OKX_REGION.into()),
+        let verdict = match code.as_str() {
+            "50119" => Verdict::Okx(OkxCause::Region),
+            "50101" => Verdict::Okx(OkxCause::Demo),
+            "50110" => Verdict::Okx(OkxCause::IpNotTrusted(body["msg"].as_str().and_then(okx_ip))),
             "50111" | "50113" | "50105" | "50114" => Verdict::Valid(false),
             _ => Verdict::Failure(crate::venue::okx::api_error(&body)),
         };
+        return (verdict, false, code);
     }
-    let Some(config) = body["data"].as_array().and_then(|rows| rows.first()) else { return Verdict::Failure("OKX sent an unreadable answer to the key check".into()) };
-    if kind == 2 { return Verdict::Valid(true); }
+    if !ok { return (Verdict::Failure(raised(response, "GET", url)), false, code); }
+    let Some(config) = body["data"].as_array().and_then(|rows| rows.first()).filter(|c| c["perm"].is_string()) else {
+        return (Verdict::Failure("OKX sent an unreadable answer to the key check".into()), false, code);
+    };
+    if kind == 2 { return (Verdict::Valid(true), true, code); }
     let perm = config["perm"].as_str().unwrap_or_default();
-    if !perm.split(',').any(|p| p.trim() == "trade") { return Verdict::Permissions { missing: vec!["trade".into()], forbidden: vec![] }; }
+    if !perm.split(',').any(|p| p.trim() == "trade") { return (Verdict::Permissions { missing: vec!["trade".into()], forbidden: vec![] }, true, code); }
     match config["acctLv"].as_str() {
-        Some("1" | "2") => Verdict::Valid(true),
-        _ => Verdict::Failure(OKX_MODE.into()),
+        Some("1" | "2") => (Verdict::Valid(true), true, code),
+        Some("3" | "4") => (Verdict::Okx(OkxCause::Mode), true, code),
+        // An unreadable config authenticates nothing: a stored host stays as it is.
+        _ => (Verdict::Failure("OKX sent an unreadable account configuration".into()), false, code),
     }
 }
 

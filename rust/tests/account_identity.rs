@@ -485,7 +485,7 @@ fn kucoins_uid_is_its_exports_uid_and_binances_is_its_exports_user_id() {
     assert!(identity::export_account_id(&csv::Table::parse(&masked, |h| h == "UID").unwrap(), &identity::KUCOIN_EXPORT_COLUMNS).is_err(), "a masked UID is a malformed export");
 }
 
-fn kucoin_credentials() -> Credentials { Credentials { ibkr: None, key: "kc-identity-key".into(), secret: "kc-secret".into(), passphrase: Some("kc-phrase".into()), redaction_values: vec![] } }
+fn kucoin_credentials() -> Credentials { Credentials { ibkr: None, okx_region: Default::default(), key: "kc-identity-key".into(), secret: "kc-secret".into(), passphrase: Some("kc-phrase".into()), redaction_values: vec![] } }
 
 /// The production transport: KuCoin's answer echoes the key, which the transport scrubs from the whole body, and the id is
 /// still read; error and malformed answers come to a failure that holds no id, and the logged line holds none either.
@@ -539,7 +539,7 @@ async fn key_checks_read_the_identity_of_a_correct_key_only() {
     assert!(matches!(validity, Validity::Correct) && observed == Some(read(A)));
     let (validity, observed) = check(KUCOIN, Credentials { key: "kc-wrong".into(), ..kucoin_credentials() }).await;
     assert!(matches!(validity, Validity::Incorrect) && observed.is_none(), "an incorrect key is not read");
-    let binance = Credentials { ibkr: None, key: "bn-key".into(), secret: "bn-secret".into(), passphrase: None, redaction_values: vec![] };
+    let binance = Credentials { ibkr: None, okx_region: Default::default(), key: "bn-key".into(), secret: "bn-secret".into(), passphrase: None, redaction_values: vec![] };
     let (validity, observed) = check(BINANCE, binance.clone()).await;
     assert!(matches!(validity, Validity::Correct) && observed == Some(read("354937868")));
     let (validity, observed) = check(BINANCE_US, binance).await;
@@ -658,7 +658,7 @@ async fn alpaca_key_checks_observe_their_own_account_read() {
         .respond_with(ResponseTemplate::new(401).set_body_json(json!({"code": 40110000, "message": "request is not authorized"}))).mount(&server).await;
     Mock::given(method("GET")).and(path("/v2/positions")).respond_with(ResponseTemplate::new(503)).up_to_n_times(1).with_priority(1).mount(&server).await;
     Mock::given(method("GET")).and(path("/v2/positions")).respond_with(ResponseTemplate::new(200).set_body_json(json!([]))).mount(&server).await;
-    let credentials = |key: &str| Credentials { ibkr: None, key: key.into(), secret: format!("{key}-secret"), passphrase: Some("paper".into()), redaction_values: vec![] };
+    let credentials = |key: &str| Credentials { ibkr: None, okx_region: Default::default(), key: key.into(), secret: format!("{key}-secret"), passphrase: Some("paper".into()), redaction_values: vec![] };
     let (validity, observed) = check_identified(&server.uri(), &credentials("pk-a"), 2).await.unwrap();
     assert!(matches!(validity, Validity::Pending(_)), "the positions read failed");
     assert_eq!(observed, alpaca_account(ACCOUNT_A), "the account read before it is kept, case folded");
@@ -697,7 +697,7 @@ async fn alpaca_a_truncated_positions_answer_keeps_the_account_read() {
             stream.write_all(answer.as_bytes()).unwrap();
         }
     });
-    let credentials = Credentials { ibkr: None, key: "pk-a".into(), secret: "pk-a-secret".into(), passphrase: None, redaction_values: vec![] };
+    let credentials = Credentials { ibkr: None, okx_region: Default::default(), key: "pk-a".into(), secret: "pk-a-secret".into(), passphrase: None, redaction_values: vec![] };
     let (validity, observed) = check_identified(&uri, &credentials, 2).await.expect("a verdict, not an error");
     assert!(matches!(validity, Validity::Pending(_)), "transient");
     assert_eq!(observed, alpaca_account(ACCOUNT_A), "the account read is kept");
@@ -1862,7 +1862,7 @@ fn n3_installed_evidence_routes_before_a_new_account() {
     let wallet = "0x00000000000000000000000000000000000000aa";
     let agent = fx.key(HL, 0, wallet);
     let hl = identity::Account::of_key(&fx.c, agent).unwrap().unwrap().ensure(&fx.c, now()).unwrap().id.unwrap();
-    let second_agent = Credentials { ibkr: None, key: wallet.into(), secret: "another-agent-secret".into(), passphrase: None, redaction_values: vec![] };
+    let second_agent = Credentials { ibkr: None, okx_region: Default::default(), key: wallet.into(), secret: "another-agent-secret".into(), passphrase: None, redaction_values: vec![] };
     assert_eq!(route(fx.exchange(HL), HL, &identity::Reading::NotAnIdentityVenue, &second_agent), identity::Route::To(hl), "one wallet, one account");
 }
 

@@ -1183,6 +1183,8 @@ pub fn write_credential(c: &Connection, cipher: &Cipher, id: i64, key: Option<&s
         crate::app_config::set_plain(c, &credential_changed_key(id), &format_time(now), now).map_err(rusqlite::Error::InvalidParameterName)?;
         key_event_of_key(c, id)?;
         crate::sync::settle_readers_of_key(c, id).map_err(|e| rusqlite::Error::InvalidParameterName(e.0))?;
+        // PLAN-okx-eea D3: replaced material never inherits the old key's OKX host; its next check finds it.
+        crate::venue::okx::set_key_region(c, id, crate::venue::okx::OkxRegion::Global)?;
     }
     Ok(changed)
 }
@@ -1534,7 +1536,7 @@ fn stored_material(c: &Connection, cipher: &Cipher, id: i64) -> Option<Credentia
     let (key, secret, passphrase): (Option<String>, Option<String>, Option<String>) =
         c.query_row("SELECT key, secret, passphrase FROM api_keys WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
     let open = |v: Option<String>| v.map(|v| cipher.decrypt(&v).ok()).unwrap_or(Some(String::new()));
-    Some(Credentials { redaction_values: vec![], key: open(key)?, secret: open(secret)?, passphrase: match passphrase { Some(p) => Some(cipher.decrypt(&p).ok()?), None => None }, ibkr: None })
+    Some(Credentials { redaction_values: vec![], key: open(key)?, secret: open(secret)?, passphrase: match passphrase { Some(p) => Some(cipher.decrypt(&p).ok()?), None => None }, ibkr: None, okx_region: Default::default() })
 }
 /// Copy `other` of a key a save just read as account `read`'s (§9.1): its observation names that account now, so it is
 /// fenced on its own account at once; its account's standings end (a key event). The next read of it replaces this.
@@ -2140,7 +2142,7 @@ mod tests {
         assert_eq!(key.fingerprint(KUCOIN, &id).len(), 32);
         assert_ne!(key.fingerprint(KUCOIN, &id), key.fingerprint(BINANCE, &id), "one id on two venues is two accounts");
         assert_ne!(key.fingerprint(KUCOIN, &id), IdentityKey([8; 32]).fingerprint(KUCOIN, &id), "another install, another fingerprint");
-        let c = Credentials { key: "k".into(), secret: "s".into(), passphrase: None, redaction_values: vec![], ibkr: None };
+        let c = Credentials { key: "k".into(), secret: "s".into(), passphrase: None, redaction_values: vec![], ibkr: None, okx_region: Default::default() };
         assert_ne!(key.material_digest(&c), key.mac("deltabadger-account-fingerprint-v1", &["k", "s", ""]), "the two derivations never meet");
         // Field boundaries are part of the material: "ab"+"c" is not "a"+"bc".
         let shifted = Credentials { key: "ks".into(), secret: "".into(), ..c.clone() };
@@ -2229,7 +2231,7 @@ mod tests {
         assert_eq!(alpaca_answer(503, &ok(Value::from(canonical))), Observed::Failed("http 503".into()), "no id under a failure status");
         assert_eq!(extractor(ALPACA)(200, &ok(Value::from(canonical))), Observed::Read(AccountId(canonical.into())));
         assert!(VENUES.contains(&ALPACA) && VALIDATION_READS.contains(&ALPACA));
-        let none = Credentials { key: "k".into(), secret: "s".into(), passphrase: None, redaction_values: vec![], ibkr: None };
+        let none = Credentials { key: "k".into(), secret: "s".into(), passphrase: None, redaction_values: vec![], ibkr: None, okx_region: Default::default() };
         let t = crate::venue::http::ReqwestTransport::new(crate::venue::http::client(), "k".into(), "s".into());
         let r = request(ALPACA, &t, "https://paper-api.alpaca.markets", &none.secret).unwrap();
         assert_eq!((r.method, r.path.as_str(), r.query.len()), ("GET", ALPACA_PATH, 0));

@@ -613,7 +613,7 @@ fn s7b_reads(fx: &Fx) -> deltabadger::venue::ibkr_account::Reads {
     let (t, verdicts) = (test_keys(), fixture("ibkr_key_verdicts.json"));
     let material = deltabadger::venue::signers::ibkr::Material { consumer_key: t("consumer_key"), access_token: t("access_token"), access_token_secret: t("access_token_secret"),
         signature_key: t("signature_key"), encryption_key: t("encryption_key"), dh_param: verdicts["ibkr"]["dh_param"].as_str().unwrap().into(), realm: t("realm") };
-    let credentials = deltabadger::crypto::Credentials { redaction_values: vec![], key: t("consumer_key"), secret: t("access_token_secret"), passphrase: None, ibkr: Some(Box::new(material)) };
+    let credentials = deltabadger::crypto::Credentials { redaction_values: vec![], key: t("consumer_key"), secret: t("access_token_secret"), passphrase: None, ibkr: Some(Box::new(material)), okx_region: Default::default() };
     deltabadger::identity::key(&fx.c, &fx.app.cipher, chrono::Utc::now()).unwrap();
     deltabadger::venue::ibkr_account::reads(&fx.c, &fx.app.cipher, &credentials).expect("numbered")
 }

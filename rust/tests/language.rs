@@ -172,7 +172,8 @@ async fn the_token_redirect_goes_the_way_the_gate_goes() {
 #[test]
 fn every_locale_has_the_new_keys() {
     for code in locale::LOCALES {
-        for key in ["setup.language.greeting", "setup.create", "bot.api.desktop_stable_ip_html"] {
+        for key in ["setup.language.greeting", "setup.create", "bot.api.desktop_stable_ip_html",
+                    "errors.okx_region", "errors.okx_demo", "errors.okx_ip_not_trusted", "errors.okx_ip_unknown_address", "errors.okx_mode"] {
             // The locale's own file, not the lookup (which falls back to English).
             let own = format!("{code}.{key}");
             assert!(web::i18n::all().iter().any(|(name, text)| *name == own && !text.is_empty()), "{own}");

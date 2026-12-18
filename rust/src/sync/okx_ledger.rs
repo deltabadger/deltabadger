@@ -32,7 +32,7 @@ use crate::engine::Clock;
 use crate::jobs::Db;
 use crate::v2::BigDec;
 use crate::venue::http::Transport;
-use crate::venue::okx::{api_error, OkxVenue, OKX, URL};
+use crate::venue::okx::{api_error, OkxVenue, OKX};
 use chrono::{DateTime, Duration, Months, Utc};
 use serde_json::{json, Value};
 
@@ -315,7 +315,7 @@ pub async fn sync_within<T: Transport>(db: &Db, transport: T, key_id: i64, crede
     let captured = version.clone();
     let (key, produced) = phase(db, move |c| Ok((load_key_of(c, key_id, &[OKX])?, super::cache::ledger_produced_by(c, key_id, &captured)?))).await?;
     let watermark = if produced { key.last_synced_at } else { None };
-    let venue = OkxVenue::new(transport, URL);
+    let venue = OkxVenue::new(transport, crate::venue::okx::base(credentials.okx_region));
     continuation::sync(db, &version, key, watermark, Duration::hours(25), credentials, clock.now(), run, |begin| Walk::new(&venue, clock, wait, begin)).await
 }
 

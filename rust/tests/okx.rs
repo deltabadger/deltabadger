@@ -46,7 +46,7 @@ async fn a_market_order_names_its_unit_and_is_never_amended() {
     assert_eq!(v.add_order(&order(OrderKind::Market, true, "100", Side::Buy)).await, Ok(ID.into()));
     let sent = &t.requests()[0];
     assert_eq!(sent.body.as_ref().unwrap().to_string(),
-               format!(r#"{{"instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"market","sz":"100","tgtCcy":"quote_ccy","banAmend":true,"clOrdId":"{WIRE_CL}"}}"#));
+               format!(r#"{{"instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"market","sz":"100","tgtCcy":"quote_ccy","banAmend":true,"tradeQuoteCcy":"USDT","clOrdId":"{WIRE_CL}"}}"#));
     // A2: the transport's `expTime` is the order's deadline itself.
     assert_eq!(sent.not_after, Some("2026-09-01T10:00:10Z".parse().unwrap()));
     let (t, v) = venue(json!({ "POST /api/v5/trade/order": ok(placed(WIRE_CL, "0", "", "1")) }));
@@ -56,6 +56,7 @@ async fn a_market_order_names_its_unit_and_is_never_amended() {
     v.add_order(&order(OrderKind::Limit { price: "64000.1".into() }, false, "0.001", Side::Buy)).await.unwrap();
     let body = t.requests()[0].body.clone().unwrap();
     assert_eq!((body["ordType"].as_str(), body["px"].as_str(), body.get("tgtCcy")), (Some("limit"), Some("64000.1"), None));
+    assert_eq!(body["tradeQuoteCcy"], "USDT", "PLAN-okx-eea D8: the instId's quote, named");
 }
 
 /// D4: definitive only for a documented pre-trade refusal of this very order; anything else keeps the intent.
@@ -65,6 +66,8 @@ async fn only_a_refusal_of_this_very_order_is_definitive() {
     let Err(VenueError::Rejected(e)) = place(ok(placed(WIRE_CL, "51008", "Order failed. Insufficient USDT balance in account.", ""))).await else { panic!() };
     assert_eq!(RULES.failure_kind(&e), Some("insufficient_funds"));
     assert!(matches!(place(ok(placed(WIRE_CL, "51020", "Your order should meet or exceed the minimum order amount.", ""))).await, Err(VenueError::Rejected(_))));
+    // PLAN-okx-eea R3.5: a quote currency OKX's account cannot trade the pair in (51000 on our clOrdId) is a refusal too.
+    assert!(matches!(place(ok(placed(WIRE_CL, "51000", "Parameter tradeQuoteCcy error", ""))).await, Err(VenueError::Rejected(_))));
     // A row without our echo, another order's row, a success without an id, an unknown code, a throttle and a 5xx prove nothing.
     for reply in [ok(placed("", "51008", "x", "")), ok(json!({ "code": "50111", "msg": "Invalid OK-ACCESS-KEY", "data": {} })), ok(placed("someoneelse", "51008", "x", "")), ok(placed(WIRE_CL, "0", "", "")), ok(placed(WIRE_CL, "51999", "new", "")),
                   ok(placed(WIRE_CL, "50001", "Service temporarily unavailable", "")), json!([{ "status": 429, "body": { "code": "50011", "msg": "Too Many Requests", "data": [] } }]),
@@ -165,20 +168,109 @@ fn the_catalogue_trades_only_decimal_steps() {
 /// D11: the key check reads /account/config.
 #[tokio::test(flavor = "current_thread")]
 async fn the_key_check_reads_permissions_and_account_mode() {
-    use deltabadger::web::settings::key_check::{okx_check, Verdict, OKX_MODE, OKX_REGION};
+    use deltabadger::web::settings::key_check::{okx_check, OkxCause, Verdict};
     let check = |body: Value, kind: i64| async move {
         let t = ScriptedTransport::from_script(&json!({ "GET /api/v5/account/config": ok(body) }));
-        okx_check(&t, URL, kind).await.1
+        okx_check(&t, URL, okx::EEA_URL, kind, okx::OkxRegion::Global).await.verdict
     };
     let config = |perm: &str, lv: &str| envelope(json!([{ "uid": "1", "acctLv": lv, "perm": perm, "posMode": "net_mode" }]));
     assert_eq!(check(config("read_only,trade", "1"), 0).await, Verdict::Valid(true));
     assert_eq!(check(config("read_only,trade", "2"), 0).await, Verdict::Valid(true));
     assert_eq!(check(config("read_only", "1"), 0).await, Verdict::Permissions { missing: vec!["trade".into()], forbidden: vec![] });
-    assert_eq!(check(config("read_only,trade", "3"), 0).await, Verdict::Failure(OKX_MODE.into()));
+    assert_eq!(check(config("read_only,trade", "3"), 0).await, Verdict::Okx(OkxCause::Mode));
+    assert_eq!(check(config("read_only,trade", "4"), 0).await, Verdict::Okx(OkxCause::Mode));
     assert_eq!(check(config("read_only", "4"), 2).await, Verdict::Valid(true), "reading works in every mode");
-    assert_eq!(check(json!({ "code": "50111", "msg": "Invalid OK-ACCESS-KEY", "data": [] }), 0).await, Verdict::Valid(false));
-    assert_eq!(check(json!({ "code": "50119", "msg": "API key doesn't exist", "data": [] }), 0).await, Verdict::Failure(OKX_REGION.into()));
+    // R4.2: no acctLv (or an unknown one) is an unreadable config, never the mode message.
+    for body in [envelope(json!([{ "uid": "1", "perm": "read_only,trade" }])), config("read_only,trade", "9")] {
+        assert_eq!(check(body, 0).await, Verdict::Failure("OKX sent an unreadable account configuration".into()));
+    }
     assert!(matches!(check(json!({ "code": "50011", "msg": "Too Many Requests", "data": [] }), 0).await, Verdict::Failure(_)), "no verdict");
+}
+
+/// PLAN-okx-eea D2: the global host first; the EEA host only after 50119 (or, provisionally, 50111), and its answer decides.
+#[tokio::test(flavor = "current_thread")]
+async fn the_key_check_finds_an_eea_key_on_the_eea_host() {
+    use deltabadger::venue::okx::OkxRegion::{Eea, Global};
+    use deltabadger::web::settings::key_check::{okx_check, OkxCause, OkxChecked, Verdict};
+    let refused = |code: &str, msg: &str| json!({ "status": 401, "body": { "code": code, "msg": msg, "data": [] } });
+    let config = |perm: &str| json!({ "status": 200, "body": envelope(json!([{ "uid": "1", "acctLv": "1", "perm": perm }])) });
+    let run = |replies: Vec<Value>, kind: i64| async move {
+        let t = ScriptedTransport::from_script(&json!({ "GET /api/v5/account/config": replies }));
+        let checked: OkxChecked = okx_check(&t, URL, okx::EEA_URL, kind, Global).await;
+        let hosts: Vec<String> = t.requests().iter().map(|r| r.base.clone()).collect();
+        (checked.verdict.clone(), checked.region(), hosts)
+    };
+    let both = vec![URL.to_string(), okx::EEA_URL.to_string()];
+    let mismatch = || refused("50119", "API key doesn't exist");
+    assert_eq!(run(vec![mismatch(), config("read_only,trade")], 0).await, (Verdict::Valid(true), Some(Eea), both.clone()));
+    // The EEA host's own failures are its verdict, never a fall back to the global one's.
+    let ip = run(vec![mismatch(), refused("50110", "Your IP 203.0.113.7 is not included in your API key's IP whitelist.")], 0).await;
+    assert_eq!(ip, (Verdict::Okx(OkxCause::IpNotTrusted(Some("203.0.113.7".parse().unwrap()))), None, both.clone()));
+    assert_eq!(run(vec![mismatch(), config("read_only")], 0).await, (Verdict::Permissions { missing: vec!["trade".into()], forbidden: vec![] }, Some(Eea), both.clone()));
+    let (timeout, region, hosts) = run(vec![mismatch(), json!({ "network": "post_send", "message": "timeout" })], 0).await;
+    assert!(matches!(timeout, Verdict::Failure(_)) && region.is_none() && hosts == both, "no verdict");
+    assert_eq!(run(vec![refused("50111", "Invalid OK-ACCESS-KEY"), refused("50111", "Invalid OK-ACCESS-KEY")], 0).await, (Verdict::Valid(false), None, both.clone()));
+    assert_eq!(run(vec![mismatch(), mismatch()], 0).await, (Verdict::Okx(OkxCause::Region), None, both.clone()));
+    assert_eq!(OkxCause::Region.text(), "OKX didn't recognize this key on okx.com or my.okx.com. Check the key. Keys from app.okx.com (US, Australia) aren't supported.");
+    // 50110 and 50101 on the global host decide there: one request.
+    assert_eq!(run(vec![refused("50110", "IP not trusted")], 0).await, (Verdict::Okx(OkxCause::IpNotTrusted(None)), None, vec![URL.to_string()]));
+    let demo = run(vec![refused("50101", "APIKey does not match current environment.")], 0).await;
+    assert_eq!(demo, (Verdict::Okx(OkxCause::Demo), None, vec![URL.to_string()]));
+    assert_eq!(OkxCause::Demo.text(), "This is a demo-trading key. Create a key for your live OKX account.");
+    assert_eq!(run(vec![config("read_only")], 2).await, (Verdict::Valid(true), Some(Global), vec![URL.to_string()]));
+    // R3.1: a host authenticates only with HTTP 2xx, code "0" and a readable config.
+    let (v, region, _) = run(vec![json!({ "status": 401, "body": envelope(json!([{ "perm": "read_only", "acctLv": "1" }])) })], 2).await;
+    assert!(matches!(v, Verdict::Failure(_)) && region.is_none(), "{v:?}");
+    let (v, region, _) = run(vec![json!({ "status": 200, "body": envelope(json!([null])) })], 2).await;
+    assert!(matches!(v, Verdict::Failure(_)) && region.is_none(), "{v:?}");
+    // A trading config with no (or an unknown) acctLv authenticates nothing.
+    for lv in [json!(null), json!("9")] {
+        let (v, region, _) = run(vec![json!({ "status": 200, "body": envelope(json!([{ "uid": "1", "acctLv": lv, "perm": "read_only,trade" }])) })], 0).await;
+        assert!(matches!(v, Verdict::Failure(_)) && region.is_none(), "{v:?}");
+    }
+    // A throttle or a server error is no verdict whatever code it carries, and asks no other host.
+    let status = |status: u16, code: &str| json!({ "status": status, "body": { "code": code, "msg": "x", "data": [] } });
+    let (v, region, hosts) = run(vec![status(429, "50119")], 0).await;
+    assert!(matches!(v, Verdict::Failure(_)) && region.is_none() && hosts == vec![URL.to_string()], "{v:?} {hosts:?}");
+    let (v, region, hosts) = run(vec![mismatch(), status(503, "50111")], 0).await;
+    assert!(matches!(v, Verdict::Failure(_)) && region.is_none() && hosts == both, "{v:?} {hosts:?}");
+}
+
+/// A stored EEA key is asked on the EEA host first: the global host timing out never takes it out of sync; EEA's 50119 or
+/// 50111 asks the global host as discovery asks EEA.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stored_eea_key_is_asked_on_its_own_host_first() {
+    use deltabadger::venue::okx::OkxRegion::{Eea, Global};
+    use deltabadger::venue::http::{HttpRequest, HttpResponse, Transport, TransportError};
+    use deltabadger::web::settings::key_check::{okx_check, Verdict};
+    #[derive(Clone, Default)]
+    struct GlobalTimesOut(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    impl Transport for GlobalTimesOut {
+        async fn send(&self, r: &HttpRequest) -> Result<HttpResponse, TransportError> {
+            self.0.borrow_mut().push(r.base.clone());
+            if r.base == URL { return Err(TransportError::MaybeSent("timeout".into())); }
+            Ok(HttpResponse { status: 200, body: envelope(json!([{ "uid": "1", "acctLv": "1", "perm": "read_only,trade" }])).to_string() })
+        }
+    }
+    let t = GlobalTimesOut::default();
+    let checked = okx_check(&t, URL, okx::EEA_URL, 0, Eea).await;
+    assert_eq!((checked.verdict.clone(), checked.region(), t.0.borrow().clone()), (Verdict::Valid(true), Some(Eea), vec![okx::EEA_URL.to_string()]));
+    let t = ScriptedTransport::from_script(&json!({ "GET /api/v5/account/config": [
+        { "status": 401, "body": { "code": "50119", "msg": "x", "data": [] } },
+        { "status": 200, "body": envelope(json!([{ "uid": "1", "acctLv": "1", "perm": "read_only,trade" }])) }] }));
+    let checked = okx_check(&t, URL, okx::EEA_URL, 0, Eea).await;
+    let hosts: Vec<String> = t.requests().iter().map(|r| r.base.clone()).collect();
+    assert_eq!((checked.verdict.clone(), checked.region(), hosts), (Verdict::Valid(true), Some(Global), vec![okx::EEA_URL.to_string(), URL.to_string()]));
+}
+
+/// R4.1: 50110 names the IP OKX saw when its message has one, else says which address to add; never other venue text.
+#[test]
+fn the_untrusted_ip_message_names_the_address_okx_saw() {
+    use deltabadger::web::settings::key_check::OkxCause;
+    let text = |ip: Option<&str>| OkxCause::IpNotTrusted(ip.map(|ip| ip.parse().unwrap())).text();
+    assert_eq!(text(Some("203.0.113.7")), "OKX refused this key from our IP address. Add 203.0.113.7 to the key's Trusted IP addresses.");
+    assert_eq!(text(Some("2001:db8::1")), "OKX refused this key from our IP address. Add 2001:db8::1 to the key's Trusted IP addresses.");
+    assert_eq!(text(None), "OKX refused this key from our IP address. Add the public IP address Deltabadger uses to reach OKX to the key's Trusted IP addresses.");
 }
 
 /// An OKX bot with one placement intent begun (not yet sent), on a venue whose answers the test scripts.
@@ -291,4 +383,151 @@ async fn a_lost_placement_is_recovered_only_by_its_own_order_and_never_resent() 
     let got = placement::recover_since(&c, &v2, &model::load_bot(&c, bot.id).unwrap(), &later, at).await.unwrap();
     assert!(matches!(got, placement::Recovery::Recorded(_)), "{got:?}");
     assert_eq!((posts(&t), posts(&t2)), (1, 0));
+}
+
+/// An OKX key (the Alpaca seed's, its exchange made OKX), and its credentials as stored.
+fn okx_key() -> (tempfile::TempDir, deltabadger::store::Opened, common::seed::Seeded) {
+    let (dir, o, s) = common::install_alpaca();
+    o.primary.execute("DELETE FROM exchanges WHERE type = 'Exchanges::Okx' AND id <> ?1", [s.exchange_id]).unwrap();
+    o.primary.execute("UPDATE exchanges SET type = 'Exchanges::Okx', name = 'OKX' WHERE id = ?1", [s.exchange_id]).unwrap();
+    o.primary.execute("UPDATE api_keys SET passphrase = ?1 WHERE id = ?2", rusqlite::params![common::seed::cipher().encrypt("okx-pass"), s.api_key_id]).unwrap();
+    (dir, o, s)
+}
+fn eea_rows(c: &rusqlite::Connection) -> i64 { c.query_row("SELECT count(*) FROM okx_eea_keys", [], |r| r.get(0)).unwrap() }
+
+/// PLAN-okx-eea D3/D4, R3.3: a global key's stamp is today's; the EEA host changes it (and the credentials say so); replaced
+/// material and a deleted key take their row with them; a key of another venue never reads the table.
+#[tokio::test(flavor = "current_thread")]
+async fn an_okx_keys_host_is_part_of_its_stamp_and_goes_with_its_material() {
+    use deltabadger::venue::okx::OkxRegion::{Eea, Global};
+    let (dir, o, s) = okx_key();
+    let (c, cipher, key) = (&o.primary, common::seed::cipher(), s.api_key_id);
+    let today = model::prepared_credential_version(key, &deltabadger::sync::credential_columns(c, key).unwrap());
+    let global = model::credential_version_by_id(c, key).unwrap().unwrap();
+    assert_eq!(global, today, "Global is today's stamp");
+    assert_eq!(deltabadger::sync::credentials(c, &cipher, key).unwrap().okx_region, Global);
+    okx::set_key_region(c, key, Eea).unwrap();
+    let eea = model::credential_version_by_id(c, key).unwrap().unwrap();
+    assert_ne!(eea, global, "EEA is another stamp");
+    assert_eq!(eea, global.clone().with_okx_region(Eea));
+    assert_eq!(eea.clone().with_okx_region_moved(Eea, Global), global, "the move is its own inverse");
+    let held = deltabadger::sync::credentials(c, &cipher, key).unwrap();
+    assert_eq!(held.okx_region, Eea);
+    // R2.2: a job holding the key read as Global cannot capture its version once the host moved.
+    let db = deltabadger::jobs::Db::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(), cipher.clone());
+    assert!(deltabadger::sync::capture_bound_version(&db, key, &held).await.is_ok());
+    let stale = deltabadger::crypto::Credentials { okx_region: Global, ..held.clone() };
+    assert!(deltabadger::sync::capture_bound_version(&db, key, &stale).await.is_err(), "a host-only change is another credential");
+    // Replaced material never inherits the host; the same material written again keeps it.
+    let stored = |col: &str| c.query_row(&format!("SELECT {col} FROM api_keys WHERE id = ?1"), [key], |r| r.get::<_, Option<String>>(0)).unwrap();
+    let (k, sec) = (stored("key"), stored("secret"));
+    deltabadger::identity::write_credential(c, &cipher, key, k.as_deref(), sec.as_deref(), Some(&cipher.encrypt("okx-pass")), chrono::Utc::now()).unwrap();
+    assert_eq!(eea_rows(c), 1, "same material");
+    deltabadger::identity::write_credential(c, &cipher, key, k.as_deref(), sec.as_deref(), Some(&cipher.encrypt("another-pass")), chrono::Utc::now()).unwrap();
+    assert_eq!(eea_rows(c), 0, "a passphrase-only replacement clears the host");
+    okx::set_key_region(c, key, Eea).unwrap();
+    c.execute("DELETE FROM api_keys WHERE id = ?1", [key]).unwrap();
+    assert_eq!(eea_rows(c), 0, "the row goes with its key");
+    // R3.3: a database without the table still reads another venue's key as today.
+    let (_d2, o2, s2) = common::install_alpaca();
+    let other = &o2.primary;
+    other.execute_batch("DROP TABLE okx_eea_keys").unwrap();
+    let today = model::prepared_credential_version(s2.api_key_id, &deltabadger::sync::credential_columns(other, s2.api_key_id).unwrap());
+    assert_eq!(model::credential_version_by_id(other, s2.api_key_id).unwrap().unwrap(), today);
+    other.execute("UPDATE exchanges SET type = 'Exchanges::Okx' WHERE id = ?1", [s2.exchange_id]).unwrap();
+    assert!(model::credential_version_by_id(other, s2.api_key_id).is_err(), "an OKX key's lookup error propagates");
+}
+
+/// PLAN-okx-eea D4: the live venue, the balance sync and the ledger sync of an EEA key send to the EEA host.
+#[tokio::test(flavor = "current_thread")]
+async fn an_eea_keys_venue_calls_the_eea_host() {
+    use deltabadger::venue::okx::OkxRegion::{Eea, Global};
+    use deltabadger::venue::VenueFactory;
+    let creds = |okx_region| deltabadger::crypto::Credentials { key: "k".into(), secret: "s".into(), passphrase: Some("p".into()), redaction_values: vec![], ibkr: None, okx_region };
+    for (region, host) in [(Global, URL), (Eea, okx::EEA_URL)] {
+        let deltabadger::venue::live::LiveVenue::Okx(v) = deltabadger::venue::alpaca::LiveFactory::new().for_bot(okx::OKX, Some(creds(region))) else { panic!("an OKX venue") };
+        assert_eq!(v.placement_identity().unwrap()["host"], host);
+    }
+    // The ledger sync (the balance sync builds its venue the same way, from the same credentials).
+    let (dir, o, s) = okx_key();
+    okx::set_key_region(&o.primary, s.api_key_id, Eea).unwrap();
+    let held = deltabadger::sync::credentials(&o.primary, &common::seed::cipher(), s.api_key_id).unwrap();
+    let db = deltabadger::jobs::Db::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(), common::seed::cipher());
+    // Every request is recorded and refused (an invalid key), so each sync stops at its first.
+    #[derive(Clone, Default)]
+    struct Hosts(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    impl deltabadger::venue::http::Transport for Hosts {
+        async fn send(&self, r: &deltabadger::venue::http::HttpRequest) -> Result<deltabadger::venue::http::HttpResponse, deltabadger::venue::http::TransportError> {
+            self.0.borrow_mut().push(r.base.clone());
+            Ok(deltabadger::venue::http::HttpResponse { status: 401, body: r#"{"code":"50111","msg":"Invalid OK-ACCESS-KEY","data":[]}"#.into() })
+        }
+    }
+    let t = Hosts::default();
+    let clock = deltabadger::engine::FixedClock("2026-09-20T02:00:00Z".parse().unwrap());
+    let _ = deltabadger::sync::okx_ledger::sync(&db, t.clone(), s.api_key_id, &held, &clock).await;
+    let ledger = t.0.borrow().len();
+    let _ = deltabadger::sync::balances::sync_okx(&db, t.clone(), &deltabadger::sync::balances::NoPrices, s.api_key_id, &held, &clock).await;
+    let hosts = t.0.borrow().clone();
+    assert!(ledger > 0 && hosts.len() > ledger, "both syncs asked OKX: {hosts:?}");
+    assert!(hosts.iter().all(|h| h == okx::EEA_URL), "every request on the EEA host: {hosts:?}");
+}
+
+/// PLAN-okx-eea R2.1, R3.2: the background check of a pending EEA key finds its host, saves it with the correct status and
+/// returns the version it left, so the run is its own success; a later check that authenticates nowhere leaves the host.
+#[tokio::test(flavor = "current_thread")]
+async fn the_background_check_records_an_eea_keys_host() {
+    use deltabadger::jobs::{Cx, Job, Outcome, Wakers};
+    use wiremock::{matchers::{method, path}, Mock, MockServer, ResponseTemplate};
+    struct Egress(String);
+    impl deltabadger::sync::jobs::Connect for Egress {
+        type T = deltabadger::venue::http::ReqwestTransport;
+        fn connect(&self, c: &deltabadger::crypto::Credentials) -> deltabadger::venue::alpaca::AlpacaVenue<Self::T> {
+            deltabadger::venue::alpaca::AlpacaVenue::new(deltabadger::venue::http::ReqwestTransport::new(deltabadger::venue::http::client(), c.key.clone(), c.secret.clone()),
+                                                         deltabadger::venue::alpaca::Urls { trading: self.0.clone(), data: self.0.clone() })
+        }
+        fn key_check_egress(&self, _: &str, _: Option<String>) -> Result<(String, reqwest::Client), String> { Ok((self.0.clone(), deltabadger::venue::http::client())) }
+    }
+    let (dir, o, s) = okx_key();
+    let (c, key) = (&o.primary, s.api_key_id);
+    c.execute("UPDATE api_keys SET status = 0 WHERE id = ?1", [key]).unwrap();
+    let server = MockServer::start().await;
+    let refused = |code: &str| ResponseTemplate::new(401).set_body_json(json!({ "code": code, "msg": "x", "data": [] }));
+    Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(refused("50119")).up_to_n_times(1).with_priority(1).mount(&server).await;
+    Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(ResponseTemplate::new(200).set_body_json(
+        envelope(json!([{ "uid": "1", "acctLv": "1", "perm": "read_only,trade" }])))).with_priority(2).mount(&server).await;
+    let clock = deltabadger::engine::FixedClock("2026-09-20T02:00:00Z".parse().unwrap());
+    let run = |wakers: Wakers| {
+        let cx = Cx { db: deltabadger::jobs::Db::new(rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap(), common::seed::cipher()), clock: &clock, wakers };
+        let job = deltabadger::sync::jobs::Validator { venues: Egress(server.uri()), key_id: key };
+        async move { job.run_attributed(cx, vec![]).await }
+    };
+    let wakers = Wakers::default();
+    let ran = run(wakers.clone()).await;
+    assert_eq!(ran.value, Outcome::Done);
+    assert_eq!(c.query_row("SELECT status FROM api_keys WHERE id = ?1", [key], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(okx::key_region(c, key).unwrap(), okx::OkxRegion::Eea);
+    assert!(model::credential_is_current(c, ran.origin().as_ref().unwrap()).unwrap(), "the run's result is current: recorded as its success");
+    assert!(!wakers.pending().iter().any(|(job, _)| job == deltabadger::sync::jobs::API_KEY_VALIDATOR), "no second check");
+    // 50110 on the global host (no EEA call) authenticates nowhere: the host stays.
+    server.reset().await;
+    Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(refused("50110")).mount(&server).await;
+    run(Wakers::default()).await;
+    assert_eq!(okx::key_region(c, key).unwrap(), okx::OkxRegion::Eea, "kept through a check with no host");
+    // The stored EEA key is asked on EEA first: one answer, and it stays correct and EEA.
+    server.reset().await;
+    Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(ResponseTemplate::new(200).set_body_json(
+        envelope(json!([{ "uid": "1", "acctLv": "1", "perm": "read_only,trade" }])))).mount(&server).await;
+    run(Wakers::default()).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(c.query_row("SELECT status FROM api_keys WHERE id = ?1", [key], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(okx::key_region(c, key).unwrap(), okx::OkxRegion::Eea, "a revalidation on its own host");
+    // A trading config without acctLv after the region hop authenticates nothing: a global key stays global.
+    okx::set_key_region(c, key, okx::OkxRegion::Global).unwrap();
+    server.reset().await;
+    Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(refused("50119")).up_to_n_times(1).with_priority(1).mount(&server).await;
+    Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(ResponseTemplate::new(200).set_body_json(
+        envelope(json!([{ "uid": "1", "perm": "read_only,trade" }])))).with_priority(2).mount(&server).await;
+    run(Wakers::default()).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(okx::key_region(c, key).unwrap(), okx::OkxRegion::Global, "an unreadable config moves no host");
 }

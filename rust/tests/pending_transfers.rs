@@ -8,7 +8,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 
 const HOUR: i64 = 3_600_000;
 fn now() -> DateTime<Utc> { "2026-09-20T02:00:00Z".parse().unwrap() }
-fn creds() -> Credentials { Credentials { ibkr: None, redaction_values: vec![], key: "PKTEST".into(), secret: "paper-secret".into(), passphrase: Some("paper".into()) } }
+fn creds() -> Credentials { Credentials { ibkr: None, okx_region: Default::default(), redaction_values: vec![], key: "PKTEST".into(), secret: "paper-secret".into(), passphrase: Some("paper".into()) } }
 #[derive(Clone)]
 struct Venue { deny_history: Rc<Cell<bool>>, omit_status: Rc<Cell<bool>>, name: &'static str, rows: Rc<RefCell<Vec<(bool, i64, Value)>>>, requests: Rc<RefCell<Vec<HttpRequest>>> }
 fn row(name: &str, deposit: bool, id: &str, at: i64, complete: bool) -> Value {

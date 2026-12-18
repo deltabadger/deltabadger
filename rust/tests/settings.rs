@@ -3039,7 +3039,7 @@ async fn encoded_stored_credentials_are_removed_from_malformed_venue_diagnostics
             "modern"=>{assert_eq!(h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]","new-key"),("api_key[secret]",secret),("api_key[passphrase]","paper")],Csrf::Header).await.status,422);h.logs.0.lock().unwrap().join("\n")},
             "passive"=>{assert_eq!(h.browser.get(&h.app,"/tracker/add_api_key/new?exchange_id=1&key_type=trading").await.status,200);h.logs.0.lock().unwrap().join("\n")},
             "job"=>{let cx=Cx{db:Db::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone()),clock:h.clock.as_ref(),wakers:h.app.job_wakers().unwrap()};let Outcome::Failed(diagnostic)=Validator{venues:LocalAlpaca(server.uri()),key_id:h.seed.api_key_id}.run(cx,vec![]).await else{panic!("actual malformed venue answer must remain a visible failure")};diagnostic},
-            _=>{let db=Db::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone());let credentials=deltabadger::crypto::Credentials{ ibkr: None, redaction_values:vec![],key:"previous-key".into(),secret:secret.into(),passphrase:Some("paper".into())};let transport=deltabadger::venue::http::ReqwestTransport::new(deltabadger::venue::http::client(),credentials.key.clone(),credentials.secret.clone());let venue=deltabadger::venue::alpaca::AlpacaVenue::new(transport,deltabadger::venue::alpaca::Urls{trading:server.uri(),data:server.uri()});let error=deltabadger::sync::balances::sync(&db,&venue,&deltabadger::sync::balances::NoPrices,h.seed.api_key_id,&credentials,&deltabadger::engine::FixedClock(h.app.now())).await.unwrap().unwrap_err();let stored:String=h.c.query_row("SELECT last_sync_error FROM api_keys WHERE id=?1",[h.seed.api_key_id],|r|r.get(0)).unwrap();format!("{} {stored}",error.error)},
+            _=>{let db=Db::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone());let credentials=deltabadger::crypto::Credentials{ ibkr: None, okx_region: Default::default(), redaction_values:vec![],key:"previous-key".into(),secret:secret.into(),passphrase:Some("paper".into())};let transport=deltabadger::venue::http::ReqwestTransport::new(deltabadger::venue::http::client(),credentials.key.clone(),credentials.secret.clone());let venue=deltabadger::venue::alpaca::AlpacaVenue::new(transport,deltabadger::venue::alpaca::Urls{trading:server.uri(),data:server.uri()});let error=deltabadger::sync::balances::sync(&db,&venue,&deltabadger::sync::balances::NoPrices,h.seed.api_key_id,&credentials,&deltabadger::engine::FixedClock(h.app.now())).await.unwrap().unwrap_err();let stored:String=h.c.query_row("SELECT last_sync_error FROM api_keys WHERE id=?1",[h.seed.api_key_id],|r|r.get(0)).unwrap();format!("{} {stored}",error.error)},
         };
         assert!(if boundary=="sync"{diagnostic.contains(deltabadger::crypto::VENUE_TEXT_REDACTED)}else{diagnostic.contains("HTTP 503")&&!diagnostic.contains(deltabadger::crypto::VENUE_TEXT_REDACTED)},"R1 log metadata and stored sync errors have their respective contracts for {boundary}");assert!(!diagnostic.contains(secret)&&!diagnostic.contains(escaped)&&!diagnostic.contains(&percent)&&!diagnostic.contains(&ascii)&&!diagnostic.contains(&lower),"I removes recoverable encoded credential material from {boundary} diagnostics");
     }
@@ -3506,7 +3506,7 @@ async fn r2_validation_logs_flashes_and_pages_check_every_encoding(){
         server.reset().await;
         Mock::given(method("GET")).and(path("/v2/account")).respond_with(ResponseTemplate::new(503).set_body_json(serde_json::json!({"message":format!("venue-free-text {encoded}")}))).expect(2).mount(&server).await;
         let stored=deltabadger::sync::credentials(&h.c,&h.app.cipher,h.seed.api_key_id).unwrap();
-        let submitted=deltabadger::crypto::Credentials{ ibkr: None,key:"next-key".into(),secret:"next-secret".into(),passphrase:Some("paper".into()),redaction_values:stored.redaction_values};
+        let submitted=deltabadger::crypto::Credentials{ ibkr: None, okx_region: Default::default(),key:"next-key".into(),secret:"next-secret".into(),passphrase:Some("paper".into()),redaction_values:stored.redaction_values};
         let validity=deltabadger::web::settings::validator::check(&server.uri(),&submitted,0).await.unwrap();
         let deltabadger::web::settings::validator::Validity::Pending(diagnostic)=validity else{panic!("fixture response is inconclusive")};
         assert_eq!(diagnostic.text,deltabadger::crypto::VENUE_TEXT_REDACTED,"validation returns a whole-text decision for each captured stored column: {encoded}");
@@ -4370,7 +4370,7 @@ async fn d5b_a_revalidation_on_get_that_makes_the_reader_wakes_its_jobs(){
 #[tokio::test(flavor="current_thread")]
 async fn alpaca_unreadable_200_leaves_the_key_pending(){
     let server=MockServer::start().await;
-    let key=deltabadger::crypto::Credentials{ ibkr: None,key:"k".into(),secret:"s".into(),passphrase:None,redaction_values:vec![]};
+    let key=deltabadger::crypto::Credentials{ ibkr: None, okx_region: Default::default(),key:"k".into(),secret:"s".into(),passphrase:None,redaction_values:vec![]};
     for body in ["\"OK\"","","OK"]{
         server.reset().await;
         Mock::given(method("GET")).and(path("/v2/account")).respond_with(ResponseTemplate::new(200).set_body_string(body)).mount(&server).await;
@@ -4740,4 +4740,95 @@ async fn screen_saver_choice_is_a_cookie_and_writes_no_row() {
         assert!(!answer.headers.iter().any(|(n, v)| n == "set-cookie" && v.starts_with("screen_saver=")), "{refused:?}");
     }
     assert_eq!(h.snapshot(), before);
+}
+
+/// PLAN-okx-eea D2/D5: an OKX key is checked on the global host, then (50119) on the EEA one, and saved with the host that
+/// authenticated it; a refusal OKX named reads as Rust's own sentence in the tracker sheet and the bot wizard alike.
+#[tokio::test(flavor="current_thread")]
+async fn an_okx_key_is_saved_with_its_host_and_its_refusals_are_named() {
+    use rusqlite::OptionalExtension;
+    use deltabadger::venue::okx::{CONFIG_PATH, OKX};
+    let refused=|code:&str,msg:&str|ResponseTemplate::new(401).set_body_json(serde_json::json!({"code":code,"msg":msg,"data":[]}));
+    let config=|lv:&str|ResponseTemplate::new(200).set_body_json(serde_json::json!({"code":"0","msg":"","data":[{"uid":"1","acctLv":lv,"perm":"read_only,trade"}]}));
+    let mismatch=||refused("50119","API key doesn't exist");
+    // (first answer, second answer, bot wizard?, what the sheet says, saved on EEA?, the user's locale)
+    let cases=[
+        (mismatch(),Some(config("1")),false,None,Some(true),"en"),
+        (mismatch(),Some(mismatch()),false,Some("recognize this key on okx.com or my.okx.com."),None,"en"),
+        (refused("50101","APIKey does not match current environment."),None,true,Some("This is a demo-trading key. Create a key for your live OKX account."),None,"en"),
+        (refused("50110","Your IP 203.0.113.7 is not included in your API key's IP whitelist."),None,true,Some("OKX refused this key from our IP address. Add 203.0.113.7 to the key"),None,"en"),
+        (config("3"),None,true,Some("Switch your OKX account to Spot mode to trade with Deltabadger"),None,"en"),
+        (config("1"),None,true,None,Some(false),"en"),
+        // The cause is translated where it is shown.
+        (refused("50101","APIKey does not match current environment."),None,false,Some("Das ist ein Schlüssel für Demo-Trading. Erstelle einen Schlüssel für dein echtes OKX-Konto."),None,"de"),
+        (refused("50110","Your IP 203.0.113.7 is not included in your API key's IP whitelist."),None,true,Some("Trage 203.0.113.7 bei den vertrauenswürdigen IP-Adressen des Schlüssels ein."),None,"de"),
+    ];
+    for (n,(first,second,bot,says,eea,locale)) in cases.into_iter().enumerate() {
+        let server=MockServer::start().await;
+        let asked=if second.is_some() {2} else {1};
+        Mock::given(method("GET")).and(path(CONFIG_PATH)).respond_with(first).up_to_n_times(1).with_priority(1).mount(&server).await;
+        if let Some(second)=second {Mock::given(method("GET")).and(path(CONFIG_PATH)).respond_with(second).with_priority(2).mount(&server).await;}
+        let mut h=Harness::new(server.uri()).await;
+        let okx=match h.c.query_row("SELECT id FROM exchanges WHERE type=?1",[OKX],|r|r.get::<_,i64>(0)).optional().unwrap() {
+            Some(id)=>id,
+            None=>{h.c.execute("INSERT INTO exchanges(name,type,available,created_at,updated_at) VALUES('OKX',?1,1,'2026-01-01','2026-01-01')",[OKX]).unwrap();h.c.last_insert_rowid()}
+        };
+        let env=web::env(web::SECRET);
+        h.app=App::new(Config::from_env(&env).unwrap(),&env,rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.clock.clone()).unwrap()
+            .with_figure_source(deltabadger::web::figure::loading::Source::Disabled).unwrap().with_venue_key_url(OKX,&server.uri()).unwrap();
+        let scheduler=deltabadger::jobs::Scheduler::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone(),vec![],None);
+        h.app.attach_jobs(scheduler.wakers()).unwrap();
+        h.c.execute("UPDATE users SET locale=?1",[locale]).unwrap();
+        let fields=[("api_key[key]","okx-key"),("api_key[secret]","okx-secret"),("api_key[passphrase]","okx-pass")];
+        let response=if bot {
+            h.browser.get(&h.app,"/bots/new").await;
+            h.submit("POST","/bots/dca_single_assets/pick_exchange",&[("bots_dca_single_asset[exchange_id]",&okx.to_string())],Csrf::Header).await;
+            h.browser.get(&h.app,"/bots/dca_single_assets/add_api_key/new").await;
+            h.submit("POST","/bots/dca_single_assets/add_api_key",&fields,Csrf::Header).await
+        } else {
+            h.browser.get(&h.app,&format!("/tracker/add_api_key/new?exchange_id={okx}&key_type=read_only")).await;
+            let mut posted=vec![("exchange_id",okx.to_string()),("key_type","read_only".to_string())];
+            posted.extend(fields.iter().map(|(k,v)|(*k,v.to_string())));
+            let posted:Vec<(&str,&str)>=posted.iter().map(|(k,v)|(*k,v.as_str())).collect();
+            h.submit("POST",&format!("/tracker/add_api_key?exchange_id={okx}&key_type=read_only"),&posted,Csrf::Header).await
+        };
+        assert_eq!(server.received_requests().await.unwrap().len(),asked,"case {n}");
+        let saved:i64=h.c.query_row("SELECT count(*) FROM api_keys WHERE exchange_id=?1 AND status=1",[okx],|r|r.get(0)).unwrap();
+        match says {
+            Some(says)=>{
+                assert!(response.body.contains(says),"case {n}: {}",response.body);
+                assert!(!response.body.contains("Failed to validate API key permissions")&&!response.body.contains("is not included in your API key"),"case {n}: never OKX's words");
+                assert_eq!(saved,0,"case {n}");
+            }
+            None=>assert_eq!(saved,1,"case {n}: {}",response.body),
+        }
+        let on_eea:i64=h.c.query_row("SELECT count(*) FROM okx_eea_keys",[],|r|r.get(0)).unwrap();
+        assert_eq!(on_eea,i64::from(eea==Some(true)),"case {n}");
+    }
+}
+
+/// PLAN-okx-eea R2.1: the JSON save has no check of its own: the same OKX key posted again (its passphrase omitted or the
+/// same) keeps its EEA host; a new passphrase is new material, saved, and its host is found again by the woken check.
+#[tokio::test(flavor="current_thread")]
+async fn an_okx_json_repost_keeps_its_host_and_a_new_passphrase_clears_it() {
+    let server=MockServer::start().await;
+    let mut h=Harness::new(server.uri()).await;
+    let (exchange,key)=(h.seed.exchange_id,h.seed.api_key_id);
+    h.c.execute("DELETE FROM exchanges WHERE type='Exchanges::Okx' AND id<>?1",[exchange]).unwrap();
+    h.c.execute("UPDATE exchanges SET type='Exchanges::Okx',name='OKX' WHERE id=?1",[exchange]).unwrap();
+    h.c.execute("UPDATE api_keys SET status=1,key=?1,secret=?2,passphrase=?3 WHERE id=?4",(h.app.cipher.encrypt("okx-key"),h.app.cipher.encrypt("okx-secret"),h.app.cipher.encrypt("okx-pass"),key)).unwrap();
+    h.c.execute("INSERT INTO okx_eea_keys(api_key_id) VALUES(?1)",[key]).unwrap();
+    let eea=|h:&Harness|h.c.query_row("SELECT count(*) FROM okx_eea_keys WHERE api_key_id=?1",[key],|r|r.get::<_,i64>(0)).unwrap();
+    let ex=exchange.to_string();
+    for passphrase in [None,Some("okx-pass")] {
+        let mut fields=vec![("api_key[exchange_id]",ex.as_str()),("api_key[key_type]","trading"),("api_key[key]","okx-key"),("api_key[secret]","okx-secret")];
+        if let Some(p)=passphrase {fields.push(("api_key[passphrase]",p));}
+        let saved=h.submit("POST","/api/api_keys",&fields,Csrf::Header).await;
+        assert_eq!(saved.status,201,"{passphrase:?}: {}",saved.body);
+        assert_eq!(eea(&h),1,"{passphrase:?}: unchanged material keeps its host");
+    }
+    let saved=h.submit("POST","/api/api_keys",&[("api_key[exchange_id]",ex.as_str()),("api_key[key_type]","trading"),("api_key[key]","okx-key"),("api_key[secret]","okx-secret"),("api_key[passphrase]","new-pass")],Csrf::Header).await;
+    assert_eq!(saved.status,201,"{}",saved.body);
+    assert_eq!(h.app.cipher.decrypt(&h.c.query_row("SELECT passphrase FROM api_keys WHERE id=?1",[key],|r|r.get::<_,String>(0)).unwrap()).unwrap(),"new-pass");
+    assert_eq!(eea(&h),0,"a passphrase-only change is new material: its host is found again");
 }

@@ -63,7 +63,7 @@ const NOW: &str = "2026-10-24T12:00:00Z";
 /// A login under a credential version of its own (a one-row api_keys table).
 fn login() -> std::sync::Arc<ibkr::Login> {
     let c = Connection::open_in_memory().unwrap();
-    c.execute_batch("CREATE TABLE api_keys(id INTEGER PRIMARY KEY,key TEXT,secret TEXT,passphrase TEXT,access_token TEXT,rsa_signature_key TEXT,rsa_encryption_key TEXT,dh_param TEXT,ibkr_realm TEXT);
+    c.execute_batch("CREATE TABLE api_keys(id INTEGER PRIMARY KEY,key TEXT,secret TEXT,passphrase TEXT,access_token TEXT,rsa_signature_key TEXT,rsa_encryption_key TEXT,dh_param TEXT,ibkr_realm TEXT,exchange_id INTEGER);CREATE TABLE exchanges(id INTEGER PRIMARY KEY,type TEXT);
                      INSERT INTO api_keys(id,key) VALUES(1,'replay');").unwrap();
     std::sync::Arc::new(ibkr::Login::new(material(), credential_version_by_id(&c, 1).unwrap().unwrap()).unwrap())
 }

@@ -56,6 +56,11 @@ nl:
         invalid_api_keys: 'Ongeldige tokens'
         invalid_risk_free_rate_key: 'Ongeldige risicovrije rentesleutel.'
         api_key_permission_validation_failed: 'API-sleutelmachtigingen konden niet worden gevalideerd'
+        okx_region: "OKX herkent deze sleutel niet op okx.com of my.okx.com. Controleer de sleutel. Sleutels van app.okx.com (VS, Australië) worden niet ondersteund."
+        okx_demo: "Dit is een sleutel voor demo-trading. Maak een sleutel aan voor je echte OKX-account."
+        okx_ip_not_trusted: "OKX heeft deze sleutel vanaf ons IP-adres geweigerd. Voeg %{ip} toe aan de vertrouwde IP-adressen van de sleutel."
+        okx_ip_unknown_address: "het publieke IP-adres van Deltabadger"
+        okx_mode: "Zet je OKX-account in de Spot-modus om met Deltabadger te handelen."
         api_key_already_exists: 'Er bestaat al een API-sleutel voor %{exchange_name}'
         withdrawal_rule_already_exists: 'Er bestaat al een opnameregel voor %{asset_symbol} op %{exchange_name}'
         withdrawal_address_not_listed: 'Dit adres staat niet op de lijst met toegestane opnameadressen van de exchange'

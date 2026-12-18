@@ -56,6 +56,11 @@ it:
         invalid_api_keys: 'Token non validi'
         invalid_risk_free_rate_key: 'Chiave del tasso privo di rischio non valida.'
         api_key_permission_validation_failed: 'Impossibile convalidare le autorizzazioni della chiave API'
+        okx_region: "OKX non riconosce questa chiave né su okx.com né su my.okx.com. Controlla la chiave. Le chiavi di app.okx.com (Stati Uniti, Australia) non sono supportate."
+        okx_demo: "Questa è una chiave per il trading demo. Crea una chiave per il tuo conto OKX reale."
+        okx_ip_not_trusted: "OKX ha rifiutato questa chiave dal nostro indirizzo IP. Aggiungi %{ip} agli indirizzi IP attendibili della chiave."
+        okx_ip_unknown_address: "l'indirizzo IP pubblico di Deltabadger"
+        okx_mode: "Passa il tuo conto OKX alla modalità Spot per fare trading con Deltabadger."
         api_key_already_exists: 'Una chiave API per %{exchange_name} esiste già'
         withdrawal_rule_already_exists: 'Una regola di prelievo per %{asset_symbol} su %{exchange_name} esiste già'
         withdrawal_address_not_listed: 'Questo indirizzo non è nell''elenco degli indirizzi di prelievo autorizzati dell''exchange'

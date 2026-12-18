@@ -556,7 +556,11 @@ impl Transport for ScriptedTransport {
 /// R1: free-text venue bodies never enter a log, regardless of their encoding. No venue label: the caller's line names
 /// the venue (a key check's line said "[Interactive Brokers] … [Alpaca] HTTP unavailable").
 pub fn diagnostic(status: Option<u16>, body: &str) -> String {
-    let code=match serde_json::from_str::<Value>(body){Ok(v)=>v.get("code").and_then(Value::as_u64),Err(_)=>None};
+    // A numeric code, or one sent as a string of 1-8 ASCII digits (OKX, KuCoin): logged as the number; any other text is
+    // the venue's and is never logged.
+    let digits=|c:&str|(1..=8).contains(&c.len())&&c.bytes().all(|b|b.is_ascii_digit());
+    let code=match serde_json::from_str::<Value>(body){
+        Ok(v)=>v.get("code").and_then(|c|c.as_u64().or_else(||c.as_str().filter(|c|digits(c)).and_then(|c|c.parse().ok()))),Err(_)=>None};
     let status=match status{Some(v)=>v.to_string(),None=>"unavailable".into()};
     match code { Some(code)=>format!("HTTP {status}; code {code}; venue response diagnostic omitted"), None=>format!("HTTP {status}; venue response diagnostic omitted") }
 }

@@ -304,7 +304,7 @@ pub mod coinbase_key {
     pub const PORTFOLIO_A: &str = "5b2c6a1e-8f3d-4e7a-9c0b-1d2e3f4a5b6c";
     pub const PORTFOLIO_B: &str = "9d8e7f6a-5b4c-4d3e-8f2a-1b0c9d8e7f6a";
     pub fn credentials(key: &str) -> deltabadger::crypto::Credentials {
-        deltabadger::crypto::Credentials { ibkr: None, key: key.into(), secret: SECRET.into(), passphrase: None, redaction_values: vec![] }
+        deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: key.into(), secret: SECRET.into(), passphrase: None, redaction_values: vec![] }
     }
     /// GET /api/v3/brokerage/key_permissions as Coinbase's public docs type it: a read-only key's flags and its portfolio.
     pub fn permissions(uuid: &str, can_trade: bool) -> serde_json::Value {

@@ -450,7 +450,7 @@ async fn a_binance_us_key_is_checked_by_a_read_and_a_probe() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "canTrade": true, "balances": [] }))).mount(&server).await;
     Mock::given(method("DELETE")).and(path("/api/v3/order")).and(header("X-MBX-APIKEY", "us-key"))
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "code": -2011, "msg": "Unknown order sent." }))).mount(&server).await;
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "us-key".into(), secret: "us-secret".into(), passphrase: None, redaction_values: vec![] };
+    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "us-key".into(), secret: "us-secret".into(), passphrase: None, redaction_values: vec![] };
     let base = server.uri();
     let check = |kind| key_check::check("Exchanges::BinanceUs", &base, deltabadger::venue::http::client(), &credentials, kind);
     assert!(matches!(check(0).await, Validity::Correct), "a trading key that reads and may trade");
@@ -474,7 +474,7 @@ async fn a_bitvavo_key_is_checked_by_a_balance_read_and_a_probe() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "symbol": "EUR", "available": "1", "inOrder": "0" }]))).mount(&server).await;
     Mock::given(method("DELETE")).and(path("/v2/order")).and(query_param("market", "BTC-EUR")).and(query_param("operatorId", "1")).and(header("BITVAVO-ACCESS-KEY", "bv-key"))
         .respond_with(ResponseTemplate::new(404).set_body_json(json!({ "errorCode": 240, "error": "No order found." }))).mount(&server).await;
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "bv-key".into(), secret: "bv-secret".into(), passphrase: None, redaction_values: vec![] };
+    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "bv-key".into(), secret: "bv-secret".into(), passphrase: None, redaction_values: vec![] };
     let base = server.uri();
     let check = |kind| key_check::check("Exchanges::Bitvavo", &base, deltabadger::venue::http::client(), &credentials, kind);
     assert!(matches!(check(0).await, Validity::Correct), "a trading key that reads and may trade");
@@ -499,7 +499,7 @@ async fn a_bitget_key_is_checked_by_a_cancel_probe_or_an_assets_read() {
     Mock::given(method("GET")).and(path("/api/v2/spot/account/assets")).and(header("ACCESS-KEY", "bg-key"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": "00000", "msg": "success", "data": [{ "coin": "USDT", "available": "1", "frozen": "0" }] })))
         .mount(&server).await;
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "bg-key".into(), secret: "bg-secret".into(), passphrase: Some("bg-pass".into()), redaction_values: vec![] };
+    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "bg-key".into(), secret: "bg-secret".into(), passphrase: Some("bg-pass".into()), redaction_values: vec![] };
     let base = server.uri();
     let check = |kind| key_check::check("Exchanges::Bitget", &base, deltabadger::venue::http::client(), &credentials, kind);
     assert!(matches!(check(0).await, Validity::Correct), "a trading key past the permission gate");
@@ -524,7 +524,7 @@ async fn a_mexc_key_is_checked_by_its_account_and_a_reading_key_by_its_deposits_
     // D-MEXC-IDENTITY-READ (#710 slice 9): a key the check judges correct is read once more, signed, for its UID.
     Mock::given(method("GET")).and(path("/api/v3/uid")).and(header("X-MEXC-APIKEY", "mx-key")).and(query_param("recvWindow", "5000"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "uid": "209302839" }))).mount(&server).await;
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "mx-key".into(), secret: "mx-secret".into(), passphrase: None, redaction_values: vec![] };
+    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "mx-key".into(), secret: "mx-secret".into(), passphrase: None, redaction_values: vec![] };
     let base = server.uri();
     let check = |kind| key_check::check_identified("Exchanges::Mexc", &base, deltabadger::venue::http::client(), &credentials, kind);
     let uid = Some(deltabadger::identity::Observed::Read(deltabadger::identity::AccountId::parse("209302839").unwrap()));
@@ -550,7 +550,7 @@ async fn a_mexc_check_without_a_correct_verdict_sends_no_identity_read() {
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "code": 10072, "msg": "Api key info invalid" }))).mount(&server).await;
     let base = server.uri();
     let check = |key: &str| {
-        let credentials = deltabadger::crypto::Credentials { ibkr: None, key: key.into(), secret: "mx-secret".into(), passphrase: None, redaction_values: vec![] };
+        let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: key.into(), secret: "mx-secret".into(), passphrase: None, redaction_values: vec![] };
         let base = base.clone();
         async move { key_check::check_identified("Exchanges::Mexc", &base, deltabadger::venue::http::client(), &credentials, 2).await }
     };
@@ -578,7 +578,7 @@ async fn a_bybit_key_is_checked_by_a_cancel_probe_or_an_assets_read() {
     Mock::given(method("GET")).and(path("/v5/user/query-api")).and(header("X-BAPI-API-KEY", "bg-key")).and(header_exists("X-BAPI-SIGN"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "retCode":0,"retMsg":"","result":{"id":"13770661","apiKey":"bg-key","userID":24600000,"parentUid":"0"} })))
         .mount(&server).await;
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "bg-key".into(), secret: "bg-secret".into(), passphrase: Some("bg-pass".into()), redaction_values: vec![] };
+    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "bg-key".into(), secret: "bg-secret".into(), passphrase: Some("bg-pass".into()), redaction_values: vec![] };
     let base = server.uri();
     let check = |kind| key_check::check_identified("Exchanges::Bybit", &base, deltabadger::venue::http::client(), &credentials, kind);
     let uid = Some(deltabadger::identity::Observed::Read(deltabadger::identity::AccountId::parse("24600000").unwrap()));
@@ -605,7 +605,7 @@ async fn a_bybit_check_without_a_correct_verdict_sends_no_identity_read() {
     }
     let base = server.uri();
     let check = |key: &str| {
-        let credentials = deltabadger::crypto::Credentials { ibkr: None, key: key.into(), secret: "by-secret".into(), passphrase: None, redaction_values: vec![] };
+        let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: key.into(), secret: "by-secret".into(), passphrase: None, redaction_values: vec![] };
         let base = base.clone();
         async move { key_check::check_identified("Exchanges::Bybit", &base, deltabadger::venue::http::client(), &credentials, 2).await }
     };
@@ -625,7 +625,7 @@ async fn a_bitrue_key_uses_one_account_read_for_each_key_type() {
     let server = MockServer::start().await;
     Mock::given(method("GET")).and(path("/api/v1/account")).and(header("X-MBX-APIKEY", "br-key")).and(query_param("recvWindow", "5000"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "canTrade": false, "balances": [] }))).mount(&server).await;
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "br-key".into(), secret: "br-secret".into(), passphrase: None, redaction_values: vec![] };
+    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "br-key".into(), secret: "br-secret".into(), passphrase: None, redaction_values: vec![] };
     let base = server.uri();
     let check = |kind| key_check::check("Exchanges::Bitrue", &base, deltabadger::venue::http::client(), &credentials, kind);
     assert!(matches!(check(0).await, Validity::Incorrect));
@@ -645,7 +645,7 @@ async fn a_mexc_5xx_or_429_is_no_verdict_whatever_its_code() {
         Mock::given(method("GET")).and(path("/api/v3/account"))
             .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "code": code, "msg": "Api key info invalid", "canTrade": true }))).mount(&server).await;
         Mock::given(method("GET")).and(path("/api/v3/uid")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "uid": "1" }))).mount(&server).await;
-        let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "mx-key".into(), secret: "mx-secret".into(), passphrase: None, redaction_values: vec![] };
+        let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "mx-key".into(), secret: "mx-secret".into(), passphrase: None, redaction_values: vec![] };
         let (validity, observed) = key_check::check_identified("Exchanges::Mexc", &server.uri(), deltabadger::venue::http::client(), &credentials, kind).await;
         assert!(matches!(validity, Validity::Pending(_)) && observed.is_none(), "{status} {code} kind {kind}: {observed:?}");
         assert!(server.received_requests().await.unwrap().iter().all(|r| r.url.path() != "/api/v3/uid"), "{status} {code}: no UID read");
@@ -653,7 +653,7 @@ async fn a_mexc_5xx_or_429_is_no_verdict_whatever_its_code() {
     let server = MockServer::start().await;
     Mock::given(method("GET")).and(path("/api/v3/account"))
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "code": 700002, "msg": "Signature for this request is not valid. mx-echo-key-123" }))).mount(&server).await;
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "mx-echo-key-123".into(), secret: "mx-secret".into(), passphrase: None, redaction_values: vec![] };
+    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "mx-echo-key-123".into(), secret: "mx-secret".into(), passphrase: None, redaction_values: vec![] };
     let (_, observed) = key_check::check_identified("Exchanges::Mexc", &server.uri(), deltabadger::venue::http::client(), &credentials, 2).await;
     assert_eq!(observed, Some(deltabadger::identity::Observed::Failed("http 400; code 700002".into())));
 }
@@ -671,7 +671,7 @@ async fn a_bybit_5xx_or_429_is_no_verdict_whatever_its_ret_code() {
             .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "retCode": code, "retMsg": "API key is invalid.", "result": {"list": [{"coin": []}]} }))).mount(&server).await;
         Mock::given(method("GET")).and(path("/v5/user/query-api")).and(header("X-BAPI-API-KEY", "by-key"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "retCode": 0, "result": {"userID": 1} }))).mount(&server).await;
-        let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "by-key".into(), secret: "by-secret".into(), passphrase: None, redaction_values: vec![] };
+        let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "by-key".into(), secret: "by-secret".into(), passphrase: None, redaction_values: vec![] };
         let (validity, observed) = key_check::check_identified("Exchanges::Bybit", &server.uri(), deltabadger::venue::http::client(), &credentials, kind).await;
         assert!(matches!(validity, Validity::Pending(_)) && observed.is_none(), "{status} {code} kind {kind}: no verdict, nothing observed: {observed:?}");
         assert!(server.received_requests().await.unwrap().iter().all(|r| r.url.path() != "/v5/user/query-api"), "{status} {code}: no UID read");
@@ -686,7 +686,7 @@ async fn a_bybit_refusal_echoing_the_key_keeps_its_code() {
     let server = MockServer::start().await;
     Mock::given(method("GET")).and(path("/v5/account/wallet-balance"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "retCode": 10004, "retMsg": "error sign! origin_string[by-echo-key-123]" }))).mount(&server).await;
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, key: "by-echo-key-123".into(), secret: "by-echo-secret".into(), passphrase: None, redaction_values: vec![] };
+    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "by-echo-key-123".into(), secret: "by-echo-secret".into(), passphrase: None, redaction_values: vec![] };
     let (_, observed) = key_check::check_identified("Exchanges::Bybit", &server.uri(), deltabadger::venue::http::client(), &credentials, 2).await;
     assert_eq!(observed, Some(deltabadger::identity::Observed::Failed("http 200; code 10004".into())));
 }

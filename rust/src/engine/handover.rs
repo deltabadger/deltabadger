@@ -751,6 +751,8 @@ pub const HANDBACK_STATE: &[(Held, &str, Handback)] = {
         (Table, "rust_index_retired", Ignored),
         // Index groups: which member came from which group; 2.x never reads it, and the next claim clears it.
         (Table, "rust_bot_group_members", Ignored),
+        // PLAN-okx-eea: an OKX key's host; an OKX key refuses the handback on its own (api_keys names the Rust-only row).
+        (Table, "okx_eea_keys", Ignored),
         // #878: the bot alert emails a user switched off; 2.x sends them all, and the switches hold again after a reclaim.
         (Table, "rust_email_alert_opt_outs", Ignored),
         // Delisted coins PR0: coin prices by identity; 2.x never reads them, and they are refetched on demand.

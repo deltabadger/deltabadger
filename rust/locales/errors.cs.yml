@@ -49,6 +49,11 @@ cs:
         invalid_api_keys: 'Neplatné tokeny'
         invalid_risk_free_rate_key: 'Neplatný klíč bezrizikové sazby.'
         api_key_permission_validation_failed: 'Nepodařilo se ověřit oprávnění API klíče'
+        okx_region: "OKX tento klíč nezná na okx.com ani na my.okx.com. Zkontrolujte klíč. Klíče z app.okx.com (USA, Austrálie) nejsou podporované."
+        okx_demo: "Toto je klíč pro demo obchodování. Vytvořte klíč pro svůj skutečný účet OKX."
+        okx_ip_not_trusted: "OKX tento klíč z naší IP adresy odmítl. Přidejte %{ip} mezi důvěryhodné IP adresy klíče."
+        okx_ip_unknown_address: "veřejnou IP adresu Deltabadgeru"
+        okx_mode: "Přepněte účet OKX do režimu Spot, abyste mohli obchodovat s Deltabadgerem."
         api_key_already_exists: 'API klíč pro %{exchange_name} již existuje'
         withdrawal_rule_already_exists: 'Pravidlo pro výběr %{asset_symbol} na %{exchange_name} již existuje'
         withdrawal_address_not_listed: 'Tato adresa není na seznamu povolených adres pro výběr na burze'

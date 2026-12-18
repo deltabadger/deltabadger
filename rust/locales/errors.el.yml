@@ -49,6 +49,11 @@ el:
         invalid_api_keys: 'Μη έγκυρα κλειδιά'
         invalid_risk_free_rate_key: 'Μη έγκυρο κλειδί Risk Free Rate.'
         api_key_permission_validation_failed: 'Αποτυχία επαλήθευσης δικαιωμάτων κλειδιού API'
+        okx_region: "Η OKX δεν αναγνωρίζει αυτό το κλειδί ούτε στο okx.com ούτε στο my.okx.com. Έλεγξε το κλειδί. Τα κλειδιά από το app.okx.com (ΗΠΑ, Αυστραλία) δεν υποστηρίζονται."
+        okx_demo: "Αυτό είναι κλειδί για demo συναλλαγές. Δημιούργησε κλειδί για τον πραγματικό λογαριασμό σου στην OKX."
+        okx_ip_not_trusted: "Η OKX απέρριψε αυτό το κλειδί από τη διεύθυνση IP μας. Πρόσθεσε %{ip} στις αξιόπιστες διευθύνσεις IP του κλειδιού."
+        okx_ip_unknown_address: "τη δημόσια διεύθυνση IP του Deltabadger"
+        okx_mode: "Άλλαξε τον λογαριασμό σου στην OKX σε λειτουργία Spot για να κάνεις συναλλαγές με το Deltabadger."
         api_key_already_exists: 'Υπάρχει ήδη κλειδί API για %{exchange_name}'
         withdrawal_rule_already_exists: 'Υπάρχει ήδη κανόνας ανάληψης για %{asset_symbol} στο %{exchange_name}'
         withdrawal_address_not_listed: 'Αυτή η διεύθυνση δεν βρίσκεται στη λίστα εγκεκριμένων διευθύνσεων ανάληψης του ανταλλακτηρίου'

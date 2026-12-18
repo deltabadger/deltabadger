@@ -102,7 +102,7 @@ async fn fill_pairs(app:&App,identity:&str,source:Option<Settings>,pairs:Vec<(St
     if let Some(settings)=source {
         let answers=Answers{cache:&app.fx_cache,identity,now};
         if matches!(app.figure_source,crate::web::figure::loading::Source::Script(_)|crate::web::figure::loading::Source::Counted(..)) {
-            let credentials=crate::crypto::Credentials{ redaction_values:vec![],key:String::new(),secret:String::new(),passphrase:None,ibkr:None};
+            let credentials=crate::crypto::Credentials{ redaction_values:vec![],key:String::new(),secret:String::new(),passphrase:None,ibkr:None, okx_region: Default::default()};
             let wire=||crate::web::figure::loading::Wire::new(&credentials,app.figure_source.clone());
             let feed=Feed::from_settings(&settings,|config|DataApi::new(config,wire(),wire()),|key|CoinGecko::new(key,wire()));
             if let Some(feed)=feed { ask(&feed,&answers,rates,&coins,&mut raw).await; }

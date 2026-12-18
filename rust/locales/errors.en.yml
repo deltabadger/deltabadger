@@ -56,6 +56,11 @@ en:
         invalid_api_keys: 'Invalid tokens'
         invalid_risk_free_rate_key: 'Invalid Risk Free Rate Key.'
         api_key_permission_validation_failed: 'Failed to validate API key permissions'
+        okx_region: "OKX didn't recognize this key on okx.com or my.okx.com. Check the key. Keys from app.okx.com (US, Australia) aren't supported."
+        okx_demo: "This is a demo-trading key. Create a key for your live OKX account."
+        okx_ip_not_trusted: "OKX refused this key from our IP address. Add %{ip} to the key's Trusted IP addresses."
+        okx_ip_unknown_address: "the public IP address Deltabadger uses to reach OKX"
+        okx_mode: "Switch your OKX account to Spot mode to trade with Deltabadger."
         api_key_already_exists: 'An API key for %{exchange_name} already exists'
         withdrawal_rule_already_exists: 'A withdrawal rule for %{asset_symbol} on %{exchange_name} already exists'
         withdrawal_address_not_listed: 'That address is not on the exchange''s withdrawal allowlist'

@@ -49,6 +49,11 @@ bg:
         invalid_api_keys: 'Невалидни ключове'
         invalid_risk_free_rate_key: 'Невалиден ключ за безрискова лихва.'
         api_key_permission_validation_failed: 'Не можахме да проверим разрешенията на API ключа'
+        okx_region: "OKX не разпознава този ключ нито в okx.com, нито в my.okx.com. Проверете ключа. Ключове от app.okx.com (САЩ, Австралия) не се поддържат."
+        okx_demo: "Това е ключ за демо търговия. Създайте ключ за реалния си акаунт в OKX."
+        okx_ip_not_trusted: "OKX отхвърли този ключ от нашия IP адрес. Добавете %{ip} към доверените IP адреси на ключа."
+        okx_ip_unknown_address: "публичния IP адрес на Deltabadger"
+        okx_mode: "Превключете акаунта си в OKX в режим Spot, за да търгувате с Deltabadger."
         api_key_already_exists: 'API ключ за %{exchange_name} вече съществува'
         withdrawal_rule_already_exists: 'Правило за теглене на %{asset_symbol} в %{exchange_name} вече съществува'
         withdrawal_address_not_listed: 'Този адрес не е в списъка с разрешени адреси за теглене в борсата'

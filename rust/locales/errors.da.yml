@@ -49,6 +49,11 @@ da:
         invalid_api_keys: 'Ugyldige nøgler'
         invalid_risk_free_rate_key: 'Ugyldig risikofri rentenøgle.'
         api_key_permission_validation_failed: 'Kunne ikke validere API-nøgletilladelser'
+        okx_region: "OKX genkender ikke denne nøgle på okx.com eller my.okx.com. Tjek nøglen. Nøgler fra app.okx.com (USA, Australien) understøttes ikke."
+        okx_demo: "Det er en nøgle til demohandel. Opret en nøgle til din rigtige OKX-konto."
+        okx_ip_not_trusted: "OKX afviste denne nøgle fra vores IP-adresse. Tilføj %{ip} til nøglens betroede IP-adresser."
+        okx_ip_unknown_address: "Deltabadgers offentlige IP-adresse"
+        okx_mode: "Skift din OKX-konto til Spot-tilstand for at handle med Deltabadger."
         api_key_already_exists: 'En API-nøgle for %{exchange_name} findes allerede'
         withdrawal_rule_already_exists: 'En udbetalingsregel for %{asset_symbol} på %{exchange_name} findes allerede'
         withdrawal_address_not_listed: 'Adressen står ikke på børsens liste over godkendte udbetalingsadresser'

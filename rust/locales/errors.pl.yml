@@ -56,6 +56,11 @@ pl:
         invalid_api_keys: 'Nieprawidłowe tokeny'
         invalid_risk_free_rate_key: 'Nieprawidłowy klucz stopy wolnej od ryzyka.'
         api_key_permission_validation_failed: 'Nie udało się zweryfikować uprawnień klucza API'
+        okx_region: "OKX nie rozpoznaje tego klucza ani na okx.com, ani na my.okx.com. Sprawdź klucz. Klucze z app.okx.com (USA, Australia) nie są obsługiwane."
+        okx_demo: "To klucz do handlu demo. Utwórz klucz dla swojego prawdziwego konta OKX."
+        okx_ip_not_trusted: "OKX odrzucił ten klucz z naszego adresu IP. Dodaj %{ip} do zaufanych adresów IP klucza."
+        okx_ip_unknown_address: "publiczny adres IP Deltabadgera"
+        okx_mode: "Przełącz konto OKX w tryb Spot, aby handlować z Deltabadgerem."
         api_key_already_exists: 'Klucz API dla %{exchange_name} już istnieje'
         withdrawal_rule_already_exists: 'Reguła wypłaty dla %{asset_symbol} na %{exchange_name} już istnieje'
         withdrawal_address_not_listed: 'Tego adresu nie ma na liście dozwolonych adresów wypłat na giełdzie'
