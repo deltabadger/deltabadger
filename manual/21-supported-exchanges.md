@@ -19,7 +19,7 @@ Deltabadger trades crypto on thirteen exchanges and stocks through two brokers. 
 | Hyperliquid | Wallet Address, Agent Private Key | No | Decentralized; every order is public on-chain. Orders below 10 USDC are rejected. |
 | BingX | API Key, Secret Key | No | |
 | Bitrue | API Key, Secret Key | No | |
-| OKX | API Key, Secret Key, Passphrase | No | Keys from okx.com only (not my.okx.com or app.okx.com yet). The account must be in **Spot** or **Futures** mode to trade. |
+| OKX | API Key, Secret Key, Passphrase | No | Keys from okx.com or my.okx.com (Europe); app.okx.com (US, Australia) keys are not supported. The account must be in **Spot** or **Futures** mode to trade. |
 
 BitMart has shut down. It can no longer be picked or keyed; a bot still on it shows *This exchange no longer operates — switch the bot to another one*, and you can move it from the exchange chip (see [Managing bots](15-managing-bots.md)).
 

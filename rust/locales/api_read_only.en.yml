@@ -82,8 +82,8 @@ en:
                 -   text_html: 'Copy and paste your new API keys above.'
         okx:
             instructions:
-                -   text_html: 'Log into your %{exchange_link} account on okx.com (keys from my.okx.com or app.okx.com do not work yet).'
-                -   text_html: 'Go to <a href="https://www.okx.com/account/my-api"><b>Profile</b> → <b>API keys</b></a> and click <b>Create API key</b>.'
+                -   text_html: 'Log into your %{exchange_link} account (okx.com, or my.okx.com in Europe).'
+                -   text_html: 'Go to <b>Profile</b> → <b>API keys</b> (<a href="https://www.okx.com/account/my-api">okx.com</a> or <a href="https://my.okx.com/account/my-api">my.okx.com</a>) and click <b>Create API key</b>.'
                 -   text_html: 'Name it (e.g. "deltabadger-tracker"), keep <b>Account</b> on the account you want to track, and set <b>Used for</b> to <b>API trading</b>.'
                 -   text_html: 'Under <b>Permissions</b>, keep only <b>Read</b> (always on) — the only permission the tracker needs.'
                 -   text_html: 'Set a <b>Passphrase</b>, click <b>Submit all</b> and complete the verification.'
