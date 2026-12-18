@@ -644,3 +644,41 @@ async fn an_xstock_trade_reads_as_the_same_trade_on_a_crypto_pair() {
     }
     assert_eq!(seen[0], seen[1]);
 }
+
+/// Rows an earlier sync stored under a staking code no identity named then (DOT28.S, USD.HOLD) get their coin and its
+/// symbol at the next sync, however old, the fee's currency with them; a linked row and an unknown code are left. Once
+/// a key has swept, only rows stored in the last week are looked at again.
+#[tokio::test(flavor = "current_thread")]
+async fn stored_staking_codes_are_named_once_over_the_whole_history() {
+    let fx = Fx::new();
+    let (user, key) = fx.user("s@example.com");
+    let e = |id, asset, kind, amount, fee, h, refid| entry(id, asset, kind, "", amount, fee, secs(10, h), refid);
+    let staked = e("S1", "DOT28.S", "staking", "0.5000000000", "0.0100000000", 1, "R1");
+    let held = e("S2", "USD.HOLD", "deposit", "25.0000", "0", 2, "R2");
+    let linked = e("S3", "DOT28.S", "withdrawal", "-1.0000000000", "0", 3, "R3");
+    let unknown = e("S4", "ZZZ03.S", "staking", "1.0000000000", "0", 4, "R4");
+    fx.v2_row(user, key, &staked, 6, "DOT28.S", Some(0.01), None);
+    fx.v2_row(user, key, &held, 4, "USD.HOLD", None, None);
+    let wd = fx.v2_row(user, key, &linked, 5, "DOT28.S", None, None);
+    let dep = fx.other_venue_row(user, 4, "DOT28.S", 1.0, secs(10, 5));
+    fx.link(wd, dep);
+    fx.v2_row(user, key, &unknown, 6, "ZZZ03.S", None, None);
+    fx.sync_through(key, &Kraken::new(50, vec![]), false).await;
+
+    let (dot, usd) = (Some(fx.assets["DOT"]), Some(fx.assets["USD"]));
+    let r = |tx: &str| { let r = fx.row(user, tx); (r.2, r.4, r.6) };
+    assert_eq!(r("S1"), ("DOT".into(), Some("DOT".into()), dot), "a bonded staking code is its coin, the fee's currency too");
+    assert_eq!(r("S2"), ("USD".into(), None, usd), "a hold is its currency");
+    assert_eq!(r("S3"), ("DOT28.S".into(), None, None), "a linked row keeps its pair's currency");
+    assert_eq!(r("S4"), ("ZZZ03.S".into(), None, None), "a code no listing names stays");
+
+    // Swept: an old row is no longer looked at; a recent one still is.
+    let (old, recent) = (e("S5", "DOT28.S", "staking", "0.2000000000", "0", 6, "R5"), e("S6", "DOT28.S", "staking", "0.3000000000", "0", 7, "R6"));
+    fx.v2_row(user, key, &old, 6, "DOT28.S", None, None);
+    let fresh = fx.v2_row(user, key, &recent, 6, "DOT28.S", None, None);
+    fx.c.execute("UPDATE account_transactions SET created_at = ?1 WHERE id = ?2", params![deltabadger::sync::sql_time(SYNC_NOW.parse().unwrap()), fresh]).unwrap();
+    fx.sync_through(key, &Kraken::new(50, vec![]), false).await;
+    assert_eq!(r("S5"), ("DOT28.S".into(), None, None), "swept once: an old row waits for the next revision");
+    assert_eq!(r("S6"), ("DOT".into(), None, dot), "a row stored this week is named with its currency");
+}
+
