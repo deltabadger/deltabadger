@@ -46,7 +46,7 @@ async fn a_market_order_names_its_unit_and_is_never_amended() {
     assert_eq!(v.add_order(&order(OrderKind::Market, true, "100", Side::Buy)).await, Ok(ID.into()));
     let sent = &t.requests()[0];
     assert_eq!(sent.body.as_ref().unwrap().to_string(),
-               format!(r#"{{"instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"market","sz":"100","tgtCcy":"quote_ccy","banAmend":true,"clOrdId":"{WIRE_CL}"}}"#));
+               format!(r#"{{"instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"market","sz":"100","tgtCcy":"quote_ccy","banAmend":true,"tradeQuoteCcy":"USDT","clOrdId":"{WIRE_CL}"}}"#));
     // A2: the transport's `expTime` is the order's deadline itself.
     assert_eq!(sent.not_after, Some("2026-09-01T10:00:10Z".parse().unwrap()));
     let (t, v) = venue(json!({ "POST /api/v5/trade/order": ok(placed(WIRE_CL, "0", "", "1")) }));
@@ -56,6 +56,7 @@ async fn a_market_order_names_its_unit_and_is_never_amended() {
     v.add_order(&order(OrderKind::Limit { price: "64000.1".into() }, false, "0.001", Side::Buy)).await.unwrap();
     let body = t.requests()[0].body.clone().unwrap();
     assert_eq!((body["ordType"].as_str(), body["px"].as_str(), body.get("tgtCcy")), (Some("limit"), Some("64000.1"), None));
+    assert_eq!(body["tradeQuoteCcy"], "USDT", "PLAN-okx-eea D8: the instId's quote, named");
 }
 
 /// D4: definitive only for a documented pre-trade refusal of this very order; anything else keeps the intent.
@@ -65,6 +66,8 @@ async fn only_a_refusal_of_this_very_order_is_definitive() {
     let Err(VenueError::Rejected(e)) = place(ok(placed(WIRE_CL, "51008", "Order failed. Insufficient USDT balance in account.", ""))).await else { panic!() };
     assert_eq!(RULES.failure_kind(&e), Some("insufficient_funds"));
     assert!(matches!(place(ok(placed(WIRE_CL, "51020", "Your order should meet or exceed the minimum order amount.", ""))).await, Err(VenueError::Rejected(_))));
+    // PLAN-okx-eea R3.5: a quote currency OKX's account cannot trade the pair in (51000 on our clOrdId) is a refusal too.
+    assert!(matches!(place(ok(placed(WIRE_CL, "51000", "Parameter tradeQuoteCcy error", ""))).await, Err(VenueError::Rejected(_))));
     // A row without our echo, another order's row, a success without an id, an unknown code, a throttle and a 5xx prove nothing.
     for reply in [ok(placed("", "51008", "x", "")), ok(json!({ "code": "50111", "msg": "Invalid OK-ACCESS-KEY", "data": {} })), ok(placed("someoneelse", "51008", "x", "")), ok(placed(WIRE_CL, "0", "", "")), ok(placed(WIRE_CL, "51999", "new", "")),
                   ok(placed(WIRE_CL, "50001", "Service temporarily unavailable", "")), json!([{ "status": 429, "body": { "code": "50011", "msg": "Too Many Requests", "data": [] } }]),

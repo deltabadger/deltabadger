@@ -195,7 +195,7 @@ pub fn matches_intent(row: &Value, state: &OrderState, intent: &Value) -> bool {
     let dec = |v: &Value| v.as_str().and_then(|s| BigDec::parse(s).ok());
     let same = |a: Option<BigDec>, b: Option<BigDec>| matches!((a, b), (Some(a), Some(b)) if a == b);
     let side_ok = intent["side"].as_str().is_none_or(|s| (s == "sell") == state.sell);
-    // The order's own quote currency (OKX's default, the instId's, as `add_order` never names another).
+    // The order's own quote currency (the instId's, the only one `add_order` names).
     let quote = row["instId"].as_str().and_then(|i| i.split_once('-')).map(|(_, q)| q);
     let currency_ok = row["tradeQuoteCcy"].as_str().is_none_or(|c| c.is_empty() || Some(c) == quote);
     let limit = intent["limit"].as_bool() == Some(true);
@@ -375,6 +375,8 @@ impl<T: Transport> super::Venue for OkxVenue<T> {
             }
             OrderKind::Crossed { .. } => return Err(super::not_crossing("OKX")),
         }
+        // PLAN-okx-eea D8: the instId's own quote currency, named (OKX's default, which some regions refuse to infer).
+        if let Some((_, quote)) = o.pair.split_once('-') { body["tradeQuoteCcy"] = quote.into(); }
         body["clOrdId"] = cl_ord_id.clone().into();
         // PLAN-okx A2: the send's bound is the intent's deadline itself, which the transport sends as `expTime`: OKX accepts
         // nothing of this request after it, so recovery's window ends there.
