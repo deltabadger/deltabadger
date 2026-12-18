@@ -316,7 +316,7 @@ pub(super) async fn sync<W: Walk>(db: &Db, version: &CredentialVersion, key: Key
         stored_segments += 1;
     }
     // Kraken's catch-up writes the currency with the asset (a staking code is its coin's), over the whole history once.
-    if W::KRAKEN_REPAIR { super::kraken_ledger::reidentify_stored(db, version, &key, progress.assets.clone(), now).await?; }
+    if W::KRAKEN_REPAIR { super::kraken_ledger::reidentify_stored(db, version, &key, now).await?; }
     else { ledger::resolve_recent(db, version, &key, progress.assets.clone(), now).await?; }
     let mut outcome = progress.out;
     let finished = complete && stored_segments == segments;

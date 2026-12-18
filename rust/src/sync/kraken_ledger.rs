@@ -105,11 +105,14 @@ impl KrakenIdentity {
     /// spelling is never read as another asset.
     fn staking(&self, code: &str, on: Option<NaiveDate>) -> Option<i64> {
         if self.known(code, on) { return None; }
-        if let Some(head) = code.strip_suffix(".HOLD") { return self.mapped(head, on); }
+        if let Some(head) = code.strip_suffix(".HOLD") { return self.asset_id_on(head, on); }
         let head = code.strip_suffix(".S")?;
-        let coin = head.trim_end_matches(|c: char| c.is_ascii_digit());
-        if coin.is_empty() || coin.len() == head.len() || self.known(head, on) { return None; }
-        self.mapped(coin, on)
+        if self.known(head, on) { return None; }
+        // The days are trailing digits, but a coin's own symbol may end in one (AI3): every split is tried, and only one
+        // that names an asset answers.
+        let digits = head.len() - head.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let named: HashSet<i64> = (1..=digits).filter(|&n| n < head.len()).filter_map(|n| self.asset_id_on(&head[..head.len() - n], on)).collect();
+        if named.len() == 1 { named.into_iter().next() } else { None }
     }
 
     /// Whether any listing (or dated alias) is spelt `name`, one or several.
@@ -533,21 +536,19 @@ fn identity_key(key_id: i64) -> String { format!("rust_sync.kraken_identity:{key
 /// (either end) is left as it is: its pair's currencies must stay equal. Pages are read without a commit; a page that
 /// found rows commits a transaction that loads the identity again and re-reads and re-resolves exactly those rows, so
 /// nothing chosen on what has since changed is written.
-pub(super) async fn reidentify_stored(db: &Db, version: &crate::engine::model::CredentialVersion, key: &std::sync::Arc<Key>, rule: std::sync::Arc<AssetRule>,
-                                      now: DateTime<Utc>) -> Result<(), SyncError> {
+pub(super) async fn reidentify_stored(db: &Db, version: &crate::engine::model::CredentialVersion, key: &std::sync::Arc<Key>, now: DateTime<Utc>) -> Result<(), SyncError> {
     let key_id = key.id;
     let swept = phase(db, move |c| Ok(crate::app_config::get_plain(c, &identity_key(key_id)).map_err(SyncError)?.as_deref() == Some(IDENTITY_REVISION))).await?;
     let since = swept.then(|| now - chrono::Duration::days(super::ledger::ASSET_CATCH_UP_DAYS));
     let mut after_id = 0;
     loop {
-        let (k, r) = (key.clone(), rule.clone());
+        let k = key.clone();
         let (found, next) = phase(db, move |c| {
+            // The listings as they are now, not as the import began: a sweep stamped complete never skipped a row on an old map.
+            let identity = KrakenIdentity::load(c, k.exchange_id)?;
             let rows = unidentified(c, &k, since, after_id, None)?;
             let next = (rows.len() == super::ledger::BATCH).then(|| rows.last().map(|r| r.0)).flatten();
-            let mut found = vec![];
-            for (id, code, at, _) in rows {
-                if r.asset_id(c, Some(&code), &json!({ "asset": code }), at)?.is_some() { found.push(id); }
-            }
+            let found = rows.into_iter().filter(|(_, code, at, _)| identity.asset_id_on(code, at.map(|t| t.date_naive())).is_some()).map(|r| r.0).collect::<Vec<_>>();
             Ok((found, next))
         }).await?;
         let stamp = next.is_none() && !swept;
@@ -571,7 +572,7 @@ type Candidate = (i64, String, Option<DateTime<Utc>>, String);
 fn unidentified(c: &Connection, key: &Key, since: Option<DateTime<Utc>>, after_id: i64, only: Option<&[i64]>) -> Result<Vec<Candidate>, SyncError> {
     let ids = only.map_or(String::new(), |ids| format!(" AND t.id IN ({})", ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
     let mut s = c.prepare(&format!(
-        "SELECT t.id, t.base_currency, t.raw_data, t.transacted_at FROM account_transactions t WHERE t.user_id = ?1 AND t.exchange_id = ?2 AND t.base_asset_id IS NULL          AND t.base_currency IS NOT NULL AND t.linked_transaction_id IS NULL AND NOT EXISTS (SELECT 1 FROM account_transactions l WHERE l.linked_transaction_id = t.id)          AND (?3 IS NULL OR t.created_at >= ?3) AND t.id > ?4{ids} ORDER BY t.id LIMIT ?5"))?;
+        "SELECT t.id, t.base_currency, t.raw_data, t.transacted_at FROM account_transactions t WHERE t.user_id = ?1 AND t.exchange_id = ?2 AND t.base_asset_id IS NULL          AND t.base_currency IS NOT NULL AND +t.linked_transaction_id IS NULL AND NOT EXISTS (SELECT 1 FROM account_transactions l WHERE l.linked_transaction_id = t.id)          AND (?3 IS NULL OR t.created_at >= ?3) AND t.id > ?4{ids} ORDER BY t.id LIMIT ?5"))?;
     let rows = s.query_map(params![key.user_id, key.exchange_id, since.map(sql_time), after_id, super::ledger::BATCH as i64],
                            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))?
         .collect::<Result<Vec<_>, _>>()?;
@@ -686,6 +687,12 @@ mod tests {
         assert_eq!(heads.asset_id("SOL03.S"), None);
         let hold = identity_with("INSERT INTO assets VALUES (20,'a','A',NULL),(21,'b','B',NULL); INSERT INTO tickers VALUES (20,1,'USD.HOLD','EUR',20,1),(21,1,'USD.HOLD','GBP',21,1);");
         assert_eq!(hold.asset_id("USD.HOLD"), None);
+        // A coin whose symbol ends in a digit: the split that names one asset answers, two that do answer nothing.
+        let ai = identity_with("INSERT INTO assets VALUES (20,'ai3','AI3',NULL),(21,'ai','AI',NULL); INSERT INTO tickers VALUES (20,1,'AI3','USD',20,1),(21,1,'AI','USD',21,1);");
+        assert_eq!(ai.asset_id("AI303.S"), None, "AI3 + 03 or AI + 303: ambiguous");
+        assert_eq!(k.asset_id("API303.S"), Some(13), "API3 + 03; API + 303 names nothing");
+        // A held code is its head by every step, BTC included (Kraken's ticker is XBT).
+        assert_eq!(k.asset_id("BTC.HOLD"), Some(2));
     }
 
     fn entry(kind: &str, subtype: &str, amount: &str, fee: &str) -> (i64, String, Option<String>, Option<String>) {
