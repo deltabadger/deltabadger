@@ -320,7 +320,7 @@ pub fn registration(c: &Connection, cipher: &Cipher, id: i64) -> Result<Option<R
     let material = super::signers::ibkr::Material { consumer_key: key.clone(), access_token: access_token.clone(), access_token_secret: secret.clone(), signature_key: signature_key.clone(),
                                                    encryption_key: encryption_key.clone(), dh_param: dh_param.clone(), realm: realm.clone().unwrap_or_default() };
     let credentials = crate::crypto::Credentials { redaction_values: vec![key.clone(), secret.clone(), access_token, signature_key, encryption_key, dh_param], key, secret, passphrase: None,
-                                                   ibkr: Some(Box::new(material)) };
+                                                   ibkr: Some(Box::new(material)), okx_region: Default::default() };
     let producer = crate::engine::model::prepared_credential_version(0, &columns).with_realm(realm.as_deref());
     Ok(Some(Registration { id, revision, status, user_id, exchange_id, target, updated_at, columns, realm, credentials, producer }))
 }

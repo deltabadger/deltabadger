@@ -180,7 +180,8 @@ pub async fn capture_bound_version(db: &Db, key_id: i64, supplied: &Credentials)
         let (current, version) = credentials_with_version(c, cipher, key_id).map_err(|e| e.0)?;
         let same = |a: &str, b: &str| bool::from(a.as_bytes().ct_eq(b.as_bytes()));
         let phrase = match (&current.passphrase, &supplied.passphrase) { (Some(a),Some(b)) => same(a,b), (None,None) => true, _ => false };
-        if !same(&current.key, &supplied.key) || !same(&current.secret, &supplied.secret) || !phrase {
+        // PLAN-okx-eea R2.2: a key whose OKX host moved since `supplied` was read is another credential.
+        if !same(&current.key, &supplied.key) || !same(&current.secret, &supplied.secret) || !phrase || current.okx_region != supplied.okx_region {
             crate::engine::log(crate::engine::model::CREDENTIALS_CHANGED);
             return Err(crate::engine::model::CREDENTIALS_CHANGED.into());
         }
@@ -471,6 +472,7 @@ pub fn credentials(c: &Connection, cipher: &Cipher, key_id: i64) -> Result<Crede
     let mut credentials=credentials_from_columns(cipher,key_id,&columns)?;
     // An IBKR key's session material (Session#initialize's reads), when all of it is stored.
     let venue:Option<String>=c.query_row("SELECT e.type FROM api_keys k JOIN exchanges e ON e.id=k.exchange_id WHERE k.id=?1",[key_id],|r|r.get(0)).optional()?;
+    credentials.okx_region=crate::venue::okx::stored_region(c,key_id,venue.as_deref())?;
     if venue.as_deref()==Some(crate::venue::ibkr::IBKR) {
         let open=|v:&Option<String>|v.as_ref().map(|v|cipher.decrypt(v).map_err(|_|SyncError(format!("api key {key_id} is unreadable")))).transpose();
         if let [Some(access_token),Some(signature_key),Some(encryption_key),Some(dh_param)]=[open(&columns[3])?,open(&columns[4])?,open(&columns[5])?,open(&columns[6])?] {
@@ -489,7 +491,7 @@ pub fn decrypted(cipher: &Cipher, key_id: i64, (key, secret, passphrase): (Optio
         key: open(key)?.unwrap_or_default(), // allow-swallow: an Option; a value never saved is 2.x's empty string
         secret: open(secret)?.unwrap_or_default(), // allow-swallow: an Option; a value never saved is 2.x's empty string
         passphrase: open(passphrase)?,
-        ibkr: None,
+        ibkr: None, okx_region: Default::default(),
     })
 }
 

@@ -25,7 +25,43 @@ use serde_json::{json, Value};
 /// OKX's global REST host (the recommended one since 2026-05; www.okx.com still answers). Keys of OKX's EEA (my.okx.com) and
 /// US/AU (app.okx.com) entities answer 50101 or 50119 here.
 pub const URL: &str = "https://openapi.okx.com";
+/// OKX's EEA host (PLAN-okx-eea D1): keys made on my.okx.com authenticate only here. Same v5 API.
+pub const EEA_URL: &str = "https://eea.okx.com";
 pub const OKX: &str = "Exchanges::Okx";
+
+/// Where an OKX key authenticated (PLAN-okx-eea): the global host, or the EEA one (a row in `okx_eea_keys`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OkxRegion { #[default] Global, Eea }
+impl OkxRegion {
+    /// The log label of the host.
+    pub fn label(self) -> &'static str { match self { Self::Global => "global", Self::Eea => "eea" } }
+}
+/// The private host of a key of `region`.
+pub fn base(region: OkxRegion) -> &'static str { match region { OkxRegion::Global => URL, OkxRegion::Eea => EEA_URL } }
+/// The stored region of key `id` of exchanges.type `exchange_type`. Only an OKX key reads `okx_eea_keys`: every other key is
+/// Global without touching it (an unmigrated 2.x or parity database has no such table). A read error is an error.
+pub fn stored_region(c: &rusqlite::Connection, id: i64, exchange_type: Option<&str>) -> rusqlite::Result<OkxRegion> {
+    if exchange_type != Some(OKX) { return Ok(OkxRegion::Global); }
+    let eea: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM okx_eea_keys WHERE api_key_id = ?1)", [id], |r| r.get(0))?;
+    Ok(if eea { OkxRegion::Eea } else { OkxRegion::Global })
+}
+/// `stored_region` of key `id`, its exchange read first.
+pub fn key_region(c: &rusqlite::Connection, id: i64) -> rusqlite::Result<OkxRegion> {
+    use rusqlite::OptionalExtension;
+    let ty: Option<String> = c.query_row("SELECT e.type FROM api_keys k JOIN exchanges e ON e.id = k.exchange_id WHERE k.id = ?1", [id], |r| r.get(0)).optional()?;
+    stored_region(c, id, ty.as_deref())
+}
+/// Records where OKX key `id` authenticated. A no-op for any other venue's key.
+pub fn set_key_region(c: &rusqlite::Connection, id: i64, region: OkxRegion) -> rusqlite::Result<()> {
+    use rusqlite::OptionalExtension;
+    let ty: Option<String> = c.query_row("SELECT e.type FROM api_keys k JOIN exchanges e ON e.id = k.exchange_id WHERE k.id = ?1", [id], |r| r.get(0)).optional()?;
+    if ty.as_deref() != Some(OKX) { return Ok(()); }
+    match region {
+        OkxRegion::Eea => c.execute("INSERT OR IGNORE INTO okx_eea_keys (api_key_id) VALUES (?1)", [id])?,
+        OkxRegion::Global => c.execute("DELETE FROM okx_eea_keys WHERE api_key_id = ?1", [id])?,
+    };
+    Ok(())
+}
 pub const UNREADABLE: &str = "OKX: unreadable response";
 pub const TICKER_PATH: &str = "/api/v5/market/ticker";
 pub const TICKERS_PATH: &str = "/api/v5/market/tickers";

@@ -859,6 +859,10 @@ impl<C:Connect> Job for Validator<C>{
         let (credentials,version_read)=(handle.credentials().clone(),handle.producer().clone());
         let venue=exchange.clone();
         let verdict=handle.taken();
+        let okx_region=handle.okx_region();
+        // PLAN-okx-eea R3.2: the version this commit leaves (the host is the only thing it moves, under the version check),
+        // recorded as this run's, so a Global -> EEA move is this run's success.
+        let after=okx_region.map(|to|version.clone().with_okx_region_moved(credentials.okx_region,to));
         let moved=match super::commit_record_for(&cx.db,&version,move|c,cipher|{
             // #710 7b §2: a later read of the login decides; this verdict writes nothing.
             if !crate::venue::ibkr_account::verdict_current(c,&verdict)? {return Err(SyncError(STALE_READ.into()));}
@@ -869,21 +873,25 @@ impl<C:Connect> Job for Validator<C>{
             let status=crate::web::settings::keys::bound_status(c,cipher,id,status.clone().map(|_|kept),account.as_deref(),at)?;
             crate::venue::ibkr_account::commit_verdict(c,cipher,&verdict,named.as_ref())?;
             crate::web::settings::keys::store_status(c,&status,id,at)?;
+            // PLAN-okx-eea R2.1: the host that authenticated the key; none (a timeout, 50110) leaves it as it is.
+            if let Some(region)=okx_region {crate::venue::okx::set_key_region(c,id,region)?;}
             if let Some(observed)=&identity{crate::identity::record(c,cipher,id,&credentials,&version_read,observed,at).map_err(SyncError)?;}
             super::settle_readers_of_key(c,id)?;
             Ok((crate::identity::moved_readers(c,id,&generations).map_err(SyncError)?,true))
         }).await{
             Ok(moved)=>moved,
-            Err(SyncError(e)) if e==crate::engine::model::CREDENTIALS_CHANGED=>{cx.wakers.wake(API_KEY_VALIDATOR,Some(&id.to_string()),None);return Outcome::NothingNew;}
-            Err(SyncError(e)) if e==STALE_READ=>return Outcome::NothingNew,
-            Err(SyncError(e))=>return Outcome::Failed(e),
+            Err(SyncError(e)) if e==crate::engine::model::CREDENTIALS_CHANGED=>{cx.wakers.wake(API_KEY_VALIDATOR,Some(&id.to_string()),None);return (Outcome::NothingNew,None);}
+            Err(SyncError(e)) if e==STALE_READ=>return (Outcome::NothingNew,None),
+            Err(SyncError(e))=>return (Outcome::Failed(e),None),
         };
         cx.wakers.wake_engine();
         for k in moved {for job in [LEDGER_SYNC,BALANCE_SYNC] {cx.wakers.wake(job,Some(&k.to_string()),None);}}
-        if let Some(error)=error {return Outcome::Failed(error)}
+        if let Some(error)=error {return (Outcome::Failed(error),after)}
         if kind==0 && correct {cx.wakers.wake(BALANCE_SYNC,Some(&id.to_string()),None);}
-        Outcome::Done
+        (Outcome::Done,after)
         }.await;
+        let (outcome,after)=outcome;
+        let origin=after.or(origin);
         crate::engine::model::Produced::new(outcome,origin)
         })}
 

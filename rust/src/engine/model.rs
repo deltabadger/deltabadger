@@ -651,6 +651,20 @@ impl CredentialVersion {
         self.digest = hash.finalize().into();
         self
     }
+    /// PLAN-okx-eea D4: an OKX key's host is part of its stamp as `with_realm`'s realm is: Global leaves the stamp as it was,
+    /// EEA flips it by a fixed mask, so a host-only change (a revalidation that moved the key) is another credential.
+    pub fn with_okx_region(self, region: crate::venue::okx::OkxRegion) -> Self {
+        self.with_okx_region_moved(crate::venue::okx::OkxRegion::Global, region)
+    }
+    /// This version of a key whose OKX host moved from `from` to `to` and nothing else: the version that move leaves, with no
+    /// read (the mask is its own inverse).
+    pub fn with_okx_region_moved(mut self, from: crate::venue::okx::OkxRegion, to: crate::venue::okx::OkxRegion) -> Self {
+        use sha2::{Digest, Sha256};
+        if from == to { return self }
+        let mask: [u8; 32] = Sha256::digest(b"deltabadger.credentials.okx_eea.v1").into();
+        for (d, m) in self.digest.iter_mut().zip(mask) { *d ^= m; }
+        self
+    }
     pub fn account(&self) -> Option<i64> { self.account }
 
 }
@@ -736,8 +750,9 @@ fn stored_columns(r: &rusqlite::Row<'_>) -> rusqlite::Result<[Option<String>; 7]
 pub const CREDENTIALS_CHANGED: &str = "credentials changed; venue result discarded";
 
 pub fn credential_version_by_id(c: &Connection, id: i64) -> Result<Option<CredentialVersion>, EngineError> {
-    Ok(crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,{account},k.ibkr_realm FROM api_keys k WHERE id=?1"),
-        [id], |r| Ok(ciphertext_version(id, &stored_columns(r)?).with_account(r.get(7)?).with_realm(r.get::<_, Option<String>>(8)?.as_deref()))).optional())?)
+    let row = crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,{account},k.ibkr_realm,(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE id=?1"),
+        [id], |r| Ok((ciphertext_version(id, &stored_columns(r)?).with_account(r.get(7)?).with_realm(r.get::<_, Option<String>>(8)?.as_deref()), r.get::<_, Option<String>>(9)?))).optional())?;
+    row.map(|(version, ty)| Ok(version.with_okx_region(crate::venue::okx::stored_region(c, id, ty.as_deref())?))).transpose()
 }
 
 /// #710 (PLAN-710-6 §6.4): whether `version`'s key is still on the account it was captured on, and that account live. A
@@ -863,8 +878,9 @@ pub fn key_fenced(c: &Connection, bot: &Bot) -> Result<bool, EngineError> {
 }
 pub fn credential_version(c: &Connection, bot: &Bot) -> Result<Option<CredentialVersion>, EngineError> {
     let keys = bot_keys(c, bot)?;
-    Ok(crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,id,{account},k.ibkr_realm FROM api_keys k WHERE {keys} AND key_type=0 ORDER BY id LIMIT 1"),
-        [], |r| Ok(ciphertext_version(r.get(7)?, &stored_columns(r)?).with_account(r.get(8)?).with_realm(r.get::<_, Option<String>>(9)?.as_deref()))).optional())?)
+    let row = crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,id,{account},k.ibkr_realm,(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE {keys} AND key_type=0 ORDER BY id LIMIT 1"),
+        [], |r| Ok((ciphertext_version(r.get(7)?, &stored_columns(r)?).with_account(r.get(8)?).with_realm(r.get::<_, Option<String>>(9)?.as_deref()), r.get::<_, Option<String>>(10)?))).optional())?;
+    row.map(|(version, ty)| { let id = version.id; Ok(version.with_okx_region(crate::venue::okx::stored_region(c, id, ty.as_deref())?)) }).transpose()
 }
 pub fn credentials_for(c: &Connection, cipher: &Cipher, bot: &Bot) -> Result<Option<Credentials>, EngineError> {
     Ok(credentials_with_version(c,cipher,bot)?.0)
@@ -885,12 +901,13 @@ pub fn credentials_with_redaction(c:&Connection,cipher:&Cipher,bot:&Bot)->Result
         &format!("SELECT k.key,k.secret,k.passphrase,k.access_token,k.rsa_signature_key,k.rsa_encryption_key,k.dh_param,e.type,k.id,{account},k.ibkr_realm FROM api_keys k JOIN exchanges e ON e.id=k.exchange_id WHERE {keys} AND k.key_type=0 ORDER BY k.id LIMIT 1"),
         [], |r| Ok((stored_columns(r)?,r.get(7)?,r.get(8)?,r.get(9)?,r.get(10)?))).optional())?;
     let Some((columns,exchange_type,id,owner,stored_realm)) = row else { return Ok((None,None,Vec::new())) };
-    let version = ciphertext_version(id,&columns).with_account(owner).with_realm(stored_realm.as_deref());
+    let okx_region = crate::venue::okx::stored_region(c, id, exchange_type.as_deref())?;
+    let version = ciphertext_version(id,&columns).with_account(owner).with_realm(stored_realm.as_deref()).with_okx_region(okx_region);
     let open = |v: &Option<String>| v.as_ref().map(|v| cipher.decrypt(v).map_err(|_| EngineError::Data(format!("api key unreadable for bot {}", bot.id)))).transpose();
     // ApiKey#passphrase where the venue's client takes it: KuCoin signs with it, Alpaca reads its mode from it. Others never
     // read the field, so an unreadable leftover there does not stop their key.
     let passphrase = if exchange_type.as_deref().and_then(crate::venue::registry::row).is_some_and(|r| r.passphrase) {open(&columns[2])?} else {None};
-    let credentials = match (open(&columns[0])?,open(&columns[1])?) { (Some(key),Some(secret))=>Some(Credentials { redaction_values:vec![],key,secret,passphrase,ibkr:None}), _=>None };
+    let credentials = match (open(&columns[0])?,open(&columns[1])?) { (Some(key),Some(secret))=>Some(Credentials { redaction_values:vec![],key,secret,passphrase,ibkr:None,okx_region}), _=>None };
     // Session#initialize's reads: access_token, the two RSA keys and the DH params, and ibkr_realm (stored plain).
     let credentials = match credentials {
         Some(mut cr) if exchange_type.as_deref()==Some(crate::venue::ibkr::IBKR) => {
@@ -926,17 +943,20 @@ pub fn withdrawal_key_id(c:&Connection,account:&crate::identity::Account)->rusql
 pub fn withdrawal_credentials(c:&Connection,cipher:&Cipher,account:&crate::identity::Account)->Result<Option<(Credentials,CredentialVersion)>,EngineError>{
     if c.is_autocommit(){let tx=c.unchecked_transaction()?;let result=withdrawal_credentials(&tx,cipher,account)?;tx.commit()?;return Ok(result);}
     let Some(id)=withdrawal_key_id(c,account)? else{return Ok(None)};
-    let row:Option<([Option<String>;7],i64,Option<String>)>=c.query_row(
-        "SELECT k.key,k.secret,k.passphrase,k.access_token,k.rsa_signature_key,k.rsa_encryption_key,k.dh_param,k.id,k.ibkr_realm FROM api_keys k WHERE k.id=?1",
-        [id],|r|Ok((stored_columns(r)?,r.get(7)?,r.get::<_,Option<String>>(8)?))).optional()?;
-    let Some((columns,id,realm))=row else{return Ok(None)};
+    // The columns, the key's id, its realm and its exchange's type.
+    type Row=([Option<String>;7],i64,Option<String>,Option<String>);
+    let row:Option<Row>=c.query_row(
+        "SELECT k.key,k.secret,k.passphrase,k.access_token,k.rsa_signature_key,k.rsa_encryption_key,k.dh_param,k.id,k.ibkr_realm,(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE k.id=?1",
+        [id],|r|Ok((stored_columns(r)?,r.get(7)?,r.get::<_,Option<String>>(8)?,r.get::<_,Option<String>>(9)?))).optional()?;
+    let Some((columns,id,realm,ty))=row else{return Ok(None)};
+    let okx_region=crate::venue::okx::stored_region(c,id,ty.as_deref())?;
     let open=|v:&Option<String>|v.as_ref().and_then(|v|cipher.decrypt(v).ok());
     let (Some(key),Some(secret))=(open(&columns[0]),open(&columns[1])) else{return Ok(None)};
     if key.is_empty()||secret.is_empty(){return Ok(None);}
-    let version=ciphertext_version(id,&columns).with_account(account.id).with_realm(realm.as_deref());
+    let version=ciphertext_version(id,&columns).with_account(account.id).with_realm(realm.as_deref()).with_okx_region(okx_region);
     // #710 7a rule R1: every withdrawal read and send takes its key here; a key found to open another account is none.
     if !key_reads_its_account(c,&version)? {return Ok(None);}
-    Ok(Some((Credentials{redaction_values:columns.iter().filter_map(open).collect(),key,secret,passphrase:open(&columns[2]),ibkr:None},version)))
+    Ok(Some((Credentials{redaction_values:columns.iter().filter_map(open).collect(),key,secret,passphrase:open(&columns[2]),ibkr:None,okx_region},version)))
 }
 
 #[derive(Debug, Clone, Copy)]

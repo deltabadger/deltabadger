@@ -778,7 +778,9 @@ impl VenueFactory for LiveFactory {
                 LiveVenue::Bingx(match &identity { Some(c) => venue.with_identity(c), None => venue })
             }
             super::okx::OKX => {
-                let venue = super::okx::OkxVenue::new(transport, row.base).with_pairs(pairs);
+                // PLAN-okx-eea D4: an EEA key's every call, its public reads included, goes to the EEA host.
+                let base = match identity.as_ref().map(|c| c.okx_region) { Some(super::okx::OkxRegion::Eea) => super::okx::EEA_URL, _ => row.base };
+                let venue = super::okx::OkxVenue::new(transport, base).with_pairs(pairs);
                 LiveVenue::Okx(match &identity { Some(c) => venue.with_identity(c), None => venue })
             }
             _ => unconnected(),

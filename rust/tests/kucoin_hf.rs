@@ -17,7 +17,7 @@ use serde_json::json;
 
 fn credentials() -> (rusqlite::Connection, CredentialVersion) {
     let c = rusqlite::Connection::open_in_memory().unwrap();
-    c.execute_batch("CREATE TABLE api_keys(id INTEGER PRIMARY KEY, key TEXT, secret TEXT, passphrase TEXT, access_token TEXT, rsa_signature_key TEXT, rsa_encryption_key TEXT, dh_param TEXT,ibkr_realm TEXT);
+    c.execute_batch("CREATE TABLE api_keys(id INTEGER PRIMARY KEY, key TEXT, secret TEXT, passphrase TEXT, access_token TEXT, rsa_signature_key TEXT, rsa_encryption_key TEXT, dh_param TEXT,ibkr_realm TEXT,exchange_id INTEGER);CREATE TABLE exchanges(id INTEGER PRIMARY KEY,type TEXT);
         INSERT INTO api_keys(id,key,secret,passphrase) VALUES(1,'key','secret','passphrase'),(2,'other','secret','passphrase');").unwrap();
     let version = model::credential_version_by_id(&c, 1).unwrap().unwrap();
     (c, version)
@@ -674,9 +674,9 @@ fn kucoin_hf_independent_hmac_vectors_include_delete_query_and_exact_body() {
 fn an_account_mode_refusal_is_the_key_checks_log_line() {
     use deltabadger::web::settings::validator::Diagnostic;
     let text = deltabadger::venue::kucoin_account::refusal("credential provenance missing").message();
-    let refusal = Diagnostic { text: text.clone(), status: None, body: String::new(), refusal: true };
+    let refusal = Diagnostic { text: text.clone(), status: None, body: String::new(), refusal: true, shown: None };
     assert_eq!(refusal.log_text(), text);
-    let venue = Diagnostic { text: "venue text".into(), status: Some(500), body: r#"{"code":7}"#.into(), refusal: false };
+    let venue = Diagnostic { text: "venue text".into(), status: Some(500), body: r#"{"code":7}"#.into(), refusal: false, shown: None };
     assert!(!venue.log_text().contains("venue text"));
     // No venue label of its own: the key check's line names the venue (a KuCoin or IBKR check never says "[Alpaca]").
     assert_eq!(venue.log_text(), "HTTP 500; code 7; venue response diagnostic omitted");
@@ -848,7 +848,7 @@ async fn o02_every_hf_placement_answer_has_its_database_effect() {
 }
 
 fn creds(key: &str) -> deltabadger::crypto::Credentials {
-    deltabadger::crypto::Credentials { ibkr: None, key: key.into(), secret: "s".into(), passphrase: Some("p".into()), redaction_values: vec![] }
+    deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: key.into(), secret: "s".into(), passphrase: Some("p".into()), redaction_values: vec![] }
 }
 /// An admitted HF venue sending with key `key`, after one accepted HF order for the seeded bot: (dir, store, bot, transport,
 /// venue, transaction id, external id).

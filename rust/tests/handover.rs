@@ -2070,7 +2070,7 @@ fn takeover_fences_a_key_2x_replaced_in_place_and_keeps_the_material_digests() {
     c.execute("INSERT OR IGNORE INTO account_fingerprint_proofs (account_id, created_at) VALUES (?1, 'now')", [account]).unwrap();
     for id in [s.api_key_id, reader] {
         let material = deltabadger::crypto::Credentials { redaction_values: vec![], key: cipher.decrypt(&count_text(c, id, "key")).unwrap(),
-            secret: cipher.decrypt(&count_text(c, id, "secret")).unwrap(), passphrase: None, ibkr: None };
+            secret: cipher.decrypt(&count_text(c, id, "secret")).unwrap(), passphrase: None, ibkr: None, okx_region: Default::default() };
         c.execute("INSERT INTO exchange_account_credentials (api_key_id, exchange_id, material_digest, fingerprint, observed_at) VALUES (?1, ?2, ?3, ?4, '2026-09-29 12:00:00')",
                   rusqlite::params![id, s.exchange_id, key.material_digest(&material), fingerprint]).unwrap();
     }

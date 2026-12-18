@@ -20,10 +20,12 @@ pub(crate) struct ValidationHandle {
     /// while that read is its login's latest).
     reads:Option<crate::venue::ibkr_account::Reads>,
     taken:std::sync::Mutex<Option<crate::venue::ibkr_account::Taken>>,
+    /// PLAN-okx-eea: the OKX host the last check authenticated the key on (None: no host did, or not OKX).
+    okx_region:std::sync::Mutex<Option<crate::venue::okx::OkxRegion>>,
 }
 impl ValidationHandle {
     pub(crate) fn stored(credentials:crate::crypto::Credentials,producer:crate::engine::model::CredentialVersion)->Self {
-        Self{credentials,producer,reads:None,taken:Default::default()}
+        Self{credentials,producer,reads:None,taken:Default::default(),okx_region:Default::default()}
     }
     pub(crate) fn with_reads(mut self,reads:Option<crate::venue::ibkr_account::Reads>)->Self { self.reads=reads; self }
     /// The login digest and read number of the last IBKR check (None: unnumbered, or no read was made).
@@ -32,6 +34,8 @@ impl ValidationHandle {
         self.reads.as_ref().zip(taken).map(|(r,t)|(r.digest.clone(),t))
     }
     pub(crate) fn credentials(&self)->&crate::crypto::Credentials { &self.credentials }
+    /// Where the last OKX check authenticated the key; None leaves a stored region as it is (PLAN-okx-eea R2.1).
+    pub(crate) fn okx_region(&self)->Option<crate::venue::okx::OkxRegion> { *self.okx_region.lock().unwrap_or_else(|p|p.into_inner()) }
     pub(crate) fn producer(&self)->&crate::engine::model::CredentialVersion { &self.producer }
     /// Alpaca's check on `url` (the key's own paper or live host), with its account read's identity (#710 slice 9: the
     /// check's own GET /v2/account, observed; no request more).
@@ -60,8 +64,12 @@ impl ValidationHandle {
                 let observed=match &value {Validity::Account(id)=>crate::identity::AccountId::ibkr(id).map(crate::identity::Observed::Read),_=>None};
                 (value,observed)
             }
-            Ok(client)=>super::key_check::check_identified_captured(venue,base,client,&self.credentials,kind,Some(&self.producer)).await,
-            Err(why)=>(Validity::Pending(Diagnostic{text:why,status:None,body:String::new(),refusal:false}),None),
+            Ok(client)=>{
+                let (value,observed,region)=super::key_check::check_identified_captured(venue,base,client,&self.credentials,kind,Some(&self.producer)).await;
+                *self.okx_region.lock().unwrap_or_else(|p|p.into_inner())=region;
+                (value,observed)
+            }
+            Err(why)=>(Validity::Pending(Diagnostic{text:why,status:None,body:String::new(),refusal:false, shown: None}),None),
         };
         (crate::engine::model::Produced::new(value,Some(self.producer.clone())),observed)
     }
@@ -70,7 +78,8 @@ impl ValidationHandle {
 pub(crate) type Checked=(crate::engine::model::Produced<Validity>,Option<crate::identity::Observed>);
 /// `refusal`: Rust's own refusal made before any request (KuCoin account mode). Its text is trusted and is the log line;
 /// a venue's text never is.
-pub struct Diagnostic { pub text: String, pub status: Option<u16>, pub body: String, pub refusal: bool }
+/// `shown`: Rust's own text for the user in place of the generic failure (a typed OKX cause, PLAN-okx-eea D5); trusted.
+pub struct Diagnostic { pub text: String, pub status: Option<u16>, pub body: String, pub refusal: bool, pub shown: Option<String> }
 impl Diagnostic {
     pub fn log_text(&self)->String { if self.refusal { return self.text.clone() } crate::venue::http::diagnostic(self.status,&self.body) }
 }
@@ -82,7 +91,7 @@ fn log_body(body:&str)->String{
     }
 }
 fn pending(status:Option<u16>,body:&str,text:impl Into<String>)->Validity {
-    Validity::Pending(Diagnostic{status,body:body.into(),text:text.into(),refusal:false})
+    Validity::Pending(Diagnostic{status,body:body.into(),text:text.into(),refusal:false, shown: None})
 }
 pub async fn check(url: &str, key: &crate::crypto::Credentials, kind: i64) -> Result<Validity, WebError> { Ok(check_identified(url, key, kind).await?.0) }
 /// `check`, with what its GET /v2/account stated of the key's account (`identity::alpaca_answer`, read from the raw answer

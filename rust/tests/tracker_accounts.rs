@@ -26,7 +26,7 @@ fn one<T: rusqlite::types::FromSql>(c: &Connection, sql: &str) -> T { c.query_ro
 /// The material each account's key was stored with (seed::seed_kraken, two_accounts).
 fn material(key: i64, two: &Two) -> Credentials {
     let (k, s) = if key == two.keys[0] { ("test-key", "dGVzdC1zZWNyZXQ=") } else { ("account-2-key", "account-2-secret") };
-    Credentials { ibkr: None, redaction_values: vec![], key: k.into(), secret: s.into(), passphrase: None }
+    Credentials { ibkr: None, okx_region: Default::default(), redaction_values: vec![], key: k.into(), secret: s.into(), passphrase: None }
 }
 
 /// Kraken with two accounts, BTC and EUR listed, and the second connection the syncs write through.
@@ -418,7 +418,7 @@ async fn a_balance_sync_on_an_unmigrated_install_writes_2xs_table() {
     drop(raw);
     let o = store::open(&Paths::from_env(&|_| None, dir.path())).unwrap();
     let db = Db::new(o.primary, seed::cipher());
-    let key = Credentials { ibkr: None, redaction_values: vec![], key: "test-key".into(), secret: "dGVzdC1zZWNyZXQ=".into(), passphrase: None };
+    let key = Credentials { ibkr: None, okx_region: Default::default(), redaction_values: vec![], key: "test-key".into(), secret: "dGVzdC1zZWNyZXQ=".into(), passphrase: None };
     balances::sync_kraken(&db, answer(json!({ "XBT": { "balance": "0.5", "hold_trade": "0" } })), &NoPrices, s.api_key_id, &key, &FixedClock(NOW.parse().unwrap())).await.unwrap().unwrap();
     let c = Connection::open(dir.path().join("production.sqlite3")).unwrap();
     let held: Vec<(i64, String)> = c.prepare("SELECT asset_id, CAST(free AS TEXT) FROM account_balances").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();

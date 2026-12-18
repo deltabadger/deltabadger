@@ -1645,7 +1645,7 @@ async fn r7_r8_late_captures_on_another_account_are_refused() {
     let cipher = seed::cipher();
     let two = Two::kraken(c, &cipher);
     let version = deltabadger::engine::model::credential_version_by_id(c, two.keys[1]).unwrap().unwrap();
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, redaction_values: vec![], key: "account-2-key".into(), secret: "account-2-secret".into(), passphrase: None };
+    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), redaction_values: vec![], key: "account-2-key".into(), secret: "account-2-secret".into(), passphrase: None };
     let due = identity::Due { api_key_id: two.keys[1], exchange_type: "Exchanges::Kraken".into(), credentials: credentials.clone(), version: version.clone() };
     move_key_to_one(c, two.keys[1]);
     assert!(!identity::publish(c, &cipher, &due, &identity::Observed::Failed("x".into()), chrono::Utc::now()).unwrap(), "discovery");
@@ -2970,7 +2970,7 @@ fn kucoin_pair(c: &Connection) -> Two {
 fn observe(c: &Connection, key: i64, observed: &identity::Observed) {
     let cipher = seed::cipher();
     let version = deltabadger::engine::model::credential_version_by_id(c, key).unwrap().unwrap();
-    let credentials = deltabadger::crypto::Credentials { key: "k".into(), secret: "s".into(), passphrase: None, redaction_values: vec![], ibkr: None };
+    let credentials = deltabadger::crypto::Credentials { key: "k".into(), secret: "s".into(), passphrase: None, redaction_values: vec![], ibkr: None, okx_region: Default::default() };
     identity::record(c, &cipher, key, &credentials, &version, observed, chrono::Utc::now()).unwrap();
 }
 

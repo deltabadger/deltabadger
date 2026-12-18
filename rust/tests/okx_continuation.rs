@@ -22,7 +22,7 @@ const DAY: i64 = 86_400_000;
 
 fn now_ms() -> i64 { NOW.parse::<DateTime<Utc>>().unwrap().timestamp_millis() }
 fn creds() -> Credentials {
-    Credentials { ibkr: None, redaction_values: vec![], key: "PKTEST".into(), secret: "paper-secret".into(), passphrase: Some("paper".into()) }
+    Credentials { ibkr: None, okx_region: Default::default(), redaction_values: vec![], key: "PKTEST".into(), secret: "paper-secret".into(), passphrase: Some("paper".into()) }
 }
 
 fn dep(id: &str, ccy: &str, amt: &str, ts: i64, state: &str) -> Value {

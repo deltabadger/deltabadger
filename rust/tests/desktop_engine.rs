@@ -788,8 +788,8 @@ fn the_refusal_page_serves_the_retiring_worker() {
 /// testing "an update brings a migration" the day one is added.
 type Undo = (&'static str, fn() -> String);
 const UNDO: [Undo; 2] = [
-    ("20261126000002", || undo_replacement("20261126000002")),
-    ("20261127000001", || undo_replacement("20261127000001"))];
+    ("20261127000001", || undo_replacement("20261127000001")),
+    ("20261218000001", || undo_replacement("20261218000001"))];
 
 /// A replacing migration undone on a desktop data dir (no takeover rows to rename back): its new tables dropped, each
 /// table it retired or rebuilt created again as the released migration that made it wrote it (names from the registry).

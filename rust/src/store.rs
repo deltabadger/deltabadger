@@ -279,6 +279,8 @@ const RUST_TABLES: &[(&str, TableContract)] = &[
     ("20261127000001", TableContract { name: "rust_bot_group_members", columns: &[("bot_id", "INTEGER", true), ("index_external_id", "TEXT", true),
         ("asset_id", "INTEGER", true), ("ticker_id", "INTEGER", true), ("composed", "INTEGER", true), ("weight", "REAL", true)],
         unique_indexes: &[&["bot_id", "index_external_id", "asset_id"]] }),
+    // PLAN-okx-eea D3: the OKX keys of OKX's EEA host.
+    ("20261218000001", TableContract { name: "okx_eea_keys", columns: &[("api_key_id", "INTEGER", false)], unique_indexes: &[] }),
 ];
 
 /// What this build migrates.

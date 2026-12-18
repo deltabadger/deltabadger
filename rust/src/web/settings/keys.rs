@@ -32,6 +32,8 @@ pub fn scrub(text: &str, values: &[Option<String>]) -> String {
 }
 /// K: no new tracking. Read the intent and the engine's actual polling rows under the write lock.
 pub const SETTLING: &str = "An order is still being settled. Please try again shortly.";
+/// A refusal whose text (after this mark) is Rust's own words for the user, shown as it is (a typed OKX cause, PLAN-okx-eea D5).
+pub const SHOWN: char = '\u{2}';
 /// #710 7a: an identity venue's account read failed or was masked, and the key could land on the wrong account.
 pub const UNCONFIRMED: &str = "\u{0}identity_unconfirmed";
 /// #710 7a rule Q1: the save would make the exchange's second account while another key of it has no account read yet;
@@ -202,6 +204,7 @@ pub(crate) fn settling(c: &Connection, cipher: &crate::crypto::Cipher, account: 
 }
 pub(crate) fn refusal_text(ctx: &Ctx, reason: &str) -> String {
     if reason == SETTLING { reason.to_string() }
+    else if let Some(text) = reason.strip_prefix(SHOWN) { text.to_string() }
     else if let Some((name, exchange)) = reason.strip_prefix('\u{0}').and_then(|r| r.split_once('\u{1}')) {
         i18n::t(ctx.locale, &format!("settings.accounts.{name}"), &[("exchange", i18n::Arg::Text(exchange))])
     }
@@ -342,7 +345,7 @@ async fn validate(app:&App,key:&Key,original:&Key,kind:i64,venue:&str)->Result<V
             signature_key:signature_key.clone(),encryption_key:encryption_key.clone(),dh_param:dh_param.clone(),realm:key.realm.clone().unwrap_or_default()})),
         _=>None,
     };
-    let handle=super::validator::ValidationHandle::stored(crate::crypto::Credentials{redaction_values:values,key:key.key.clone().unwrap_or_default(),secret:key.secret.clone().unwrap_or_default(),passphrase:key.passphrase.clone(),ibkr},producer);
+    let handle=super::validator::ValidationHandle::stored(crate::crypto::Credentials{redaction_values:values,key:key.key.clone().unwrap_or_default(),secret:key.secret.clone().unwrap_or_default(),passphrase:key.passphrase.clone(),ibkr,okx_region:Default::default()},producer);
     // #710 7b §2: an IBKR check's read numbered in its login's order.
     let handle=if venue==crate::venue::ibkr::IBKR {
         let (inner,credentials)=(app.clone(),handle.credentials().clone());
@@ -561,7 +564,7 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
                 "[{venue_name}] API key validation failed: {}",
                 scrub(&diagnostic.log_text(),&redaction_material)
             ));
-            Some(Submitted::Failed)
+            Some(diagnostic.shown.as_ref().map_or(Submitted::Failed,|text|Submitted::Refused(format!("{SHOWN}{text}"))))
         }
         Validity::Correct | Validity::Account(_) | Validity::PendingActivation => None,
     };
@@ -587,6 +590,7 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
     let user_id=original.account.user_id;
     let venue_s=venue.to_string();
     let read_verdict=validated.handle.taken();
+    let okx_region=validated.handle.okx_region();
     let outcome=app.db(move|c|{
   let tx=Transaction::new_unchecked(c,TransactionBehavior::Immediate)?;
   if !crate::engine::model::account_is_current(&tx,validated.handle.producer())? {return Ok(Some("credential changed during validation".into()));}
@@ -651,7 +655,9 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
   if named.is_some_and(|n|n.id==target.id)&&original.registration.is_none() {
    if !original.same(&current){return Ok(Some("credential changed during validation".into()));}
   } else if key_slot(&current)!=snapshot.iter().find(|(a,_)|Some(*a)==target.id).map(|(_,s)|s.clone()).unwrap_or(None)
-     && !current.id.is_some_and(|k|crate::identity::is_material(&tx,&inner.cipher,k,&venue_s,validated.handle.credentials())) {
+     && !current.id.map(|k|Ok::<_,WebError>(crate::identity::is_material(&tx,&inner.cipher,k,&venue_s,validated.handle.credentials())
+            // PLAN-okx-eea R2.2: and on the host this check found it on.
+            &&crate::venue::okx::key_region(&tx,k)?==okx_region.unwrap_or_default())).transpose()?.unwrap_or(false) {
    // A routed slot is as it was before validation (absent still absent), else the save is retried; a concurrent save of
    // this very material there is this one's (a no-op success).
    return Ok(Some("credential changed during validation".into()));
@@ -672,6 +678,8 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
    let columns=[key,validated.columns[1].clone(),validated.columns[2].clone(),validated.columns[3].clone(),validated.columns[4].clone(),validated.columns[5].clone(),validated.columns[6].clone()];
    write_slot(&tx,&inner.cipher,current.id,&target,stored,&columns,candidate.realm.as_deref(),status,&now,inner.now())?
   };
+  // PLAN-okx-eea D3: an OKX key's host, as its check found it (a correct OKX verdict is always an authenticated host).
+  if let Some(region)=okx_region {crate::venue::okx::set_key_region(&tx,id,region)?;}
   if let Err(refusal)=eligibility::guard(&tx,&inner.cipher,None){return Ok(Some(refusal.reason()));}
   // #710 7b rule 3: the registration became this key.
   if let Some((reg,_))=original.registration {tx.execute("DELETE FROM ibkr_registrations WHERE id=?1",[reg])?;}
@@ -1213,7 +1221,7 @@ pub async fn legacy(
     let same_host=|slot:&Option<String>|crate::identity::alpaca_mode(passphrase.as_deref())==crate::identity::alpaca_mode(slot.as_deref());
     let switch=snapshot.2.as_ref().is_some_and(|slot|passphrase.is_some()&&!same_host(slot));
     let passphrase=match &snapshot.2 { Some(slot) if passphrase.is_none()||same_host(slot)=>slot.clone(), _=>passphrase };
-    let material=crate::crypto::Credentials{redaction_values:vec![],key:key.clone().unwrap_or_default(),secret:secret.clone().unwrap_or_default(),passphrase:passphrase.clone(),ibkr:None};
+    let material=crate::crypto::Credentials{redaction_values:vec![],key:key.clone().unwrap_or_default(),secret:secret.clone().unwrap_or_default(),passphrase:passphrase.clone(),ibkr:None, okx_region: Default::default()};
     let observed=match venue_type.as_deref().filter(|t|crate::identity::VENUES.contains(t)) {
         Some(venue) if key.is_some() => json_identity(&app,venue,&material).await?,
         _ => None,
@@ -1260,6 +1268,9 @@ pub async fn legacy(
   let named=Key::read(&tx,&inner,account,kind)?;
   // An Alpaca repost is of the same mode too: a switch is new material, routed as any (#710 slice 9, r5).
   let same_mode=|k:&Key|venue!=crate::sync::ALPACA||crate::identity::alpaca_mode(k.passphrase.as_deref())==crate::identity::alpaca_mode(passphrase.as_deref());
+  // PLAN-okx-eea R2.1: an OKX passphrase is material too (an omitted one is the stored one): a change replaces the key,
+  // which clears its host (`identity::write_credential`); the woken validator finds it again.
+  let same_mode=|k:&Key|same_mode(k)&&(venue!=crate::venue::okx::OKX||passphrase.is_none()||same(&k.passphrase,&passphrase));
   let reposted=same(&named.key,&key)&&same(&named.secret,&secret)&&same_mode(&named);
   let mut read=None;
   let reading=match (crate::identity::VENUES.contains(&venue.as_str()),&observed) {
@@ -1421,6 +1432,8 @@ pub(crate) async fn revalidate(app:&App,id:i64)->Result<Option<String>,WebError>
         let generations=crate::identity::generations_of_key(&fenced,id).map_err(WebError::Config)?;
         let status=bound_status(&fenced,&inner.cipher,id,status.clone(),account.as_deref(),inner.now()).map_err(|e|WebError::Config(e.0))?;
         store_status(&fenced,&status,id,inner.now()).map_err(|_|WebError::Config("cannot store credential status".into()))?;
+        // PLAN-okx-eea R2.1: the host that authenticated the key; none (a timeout, 50110 on both) leaves it as it is.
+        if let Some(region)=handle.okx_region() {crate::venue::okx::set_key_region(&fenced,id,region)?;}
         if let Some(observed)=&identity{crate::identity::record(&fenced,&inner.cipher,id,handle.credentials(),handle.producer(),observed,inner.now()).map_err(WebError::Config)?;}
         if let Err(refusal)=eligibility::guard(&tx,&inner.cipher,None){return Ok(Some(refusal.reason()))}
         crate::sync::settle_readers_of_key(&tx,id).map_err(|e|WebError::Config(e.0))?;
@@ -1896,7 +1909,7 @@ mod validation_producer_tests {
     fn r4_validation_status_consumer_requires_bound_matching_reply(){
         use crate::engine::model::{self,Produced};
         let mut c=Connection::open_in_memory().unwrap();
-        c.execute_batch("CREATE TABLE api_keys(id INTEGER PRIMARY KEY,key TEXT,secret TEXT,passphrase TEXT,access_token TEXT,rsa_signature_key TEXT,rsa_encryption_key TEXT,dh_param TEXT,ibkr_realm TEXT,status INTEGER,updated_at TEXT); INSERT INTO api_keys VALUES(1,'key-a','secret-a','paper',NULL,NULL,NULL,NULL,NULL,0,'2026-10-01');").unwrap();
+        c.execute_batch("CREATE TABLE api_keys(id INTEGER PRIMARY KEY,key TEXT,secret TEXT,passphrase TEXT,access_token TEXT,rsa_signature_key TEXT,rsa_encryption_key TEXT,dh_param TEXT,ibkr_realm TEXT,status INTEGER,updated_at TEXT,exchange_id INTEGER); CREATE TABLE exchanges(id INTEGER PRIMARY KEY,type TEXT); INSERT INTO api_keys VALUES(1,'key-a','secret-a','paper',NULL,NULL,NULL,NULL,NULL,0,'2026-10-01',NULL);").unwrap();
         let current=model::credential_version_by_id(&c,1).unwrap().unwrap();
         let tx=c.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
         {

@@ -564,9 +564,10 @@ pub async fn sync_okx<T: Transport>(db: &Db, transport: T, prices: &dyn PriceSou
 pub(crate) async fn sync_okx_captured<T: Transport>(db: &Db, transport: T, prices: &dyn PriceSource, key_id: i64, credentials: &Credentials,
                                                     clock: &dyn Clock, version: &crate::engine::model::CredentialVersion)
                                                     -> Result<Result<Summary, Failure>, SyncError> {
-    use crate::venue::okx::{OkxVenue, BALANCE_PATH, FUNDING_BALANCE_PATH, FUNDING_BILLS_PATH, OKX, URL};
+    use crate::venue::okx::{OkxVenue, BALANCE_PATH, FUNDING_BALANCE_PATH, FUNDING_BILLS_PATH, OKX};
+    let base = crate::venue::okx::base(credentials.okx_region);
     let read = move |_: String| async move {
-        let venue = OkxVenue::new(transport, URL);
+        let venue = OkxVenue::new(transport, base);
         let read = |path: &'static str, query: Vec<(&'static str, String)>| venue.read_text(path, query, MAX_BINANCE_ACCOUNT_BYTES);
         // PLAN-okx B7: a transfer between the two accounts while they are read would count it twice or not at all. The
         // funding account is read on both sides of the trading one, and every transfer is a funding bill, so the snapshot is

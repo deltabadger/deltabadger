@@ -402,7 +402,7 @@ pub fn fee_key(c: &Connection, cipher: &crate::crypto::Cipher, account: &crate::
                                                                     [exchange_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
     if let Some((Some(key), Some(secret))) = row {
         if let (Ok(key), Ok(secret)) = (cipher.decrypt(&key), cipher.decrypt(&secret)) {
-            let credentials = crate::crypto::Credentials { redaction_values: vec![key.clone(), secret.clone()], key, secret, passphrase: None, ibkr: None };
+            let credentials = crate::crypto::Credentials { redaction_values: vec![key.clone(), secret.clone()], key, secret, passphrase: None, ibkr: None, okx_region: Default::default() };
             return Ok(Some(FeeKey::Fee(credentials)));
         }
     }

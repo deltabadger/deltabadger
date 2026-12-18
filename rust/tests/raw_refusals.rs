@@ -288,7 +288,7 @@ fn gemini(i: &Install, body: Value) -> GeminiVenue<ScriptedTransport> {
                                        { "type": "exchange", "currency": "EUR", "amount": "100000", "available": "100000", "availableForWithdrawal": "100000" }])),
         "POST /v1/order/new": [{ "status": 400, "body": body }],
     }));
-    let creds = deltabadger::crypto::Credentials { ibkr: None, key: "KEY-A".into(), secret: "s".into(), passphrase: None, redaction_values: vec![] };
+    let creds = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "KEY-A".into(), secret: "s".into(), passphrase: None, redaction_values: vec![] };
     GeminiVenue::new(t, deltabadger::venue::gemini::URL).with_pairs(Pairs::load(&i.o.primary, exchange_id(i)).unwrap()).with_identity(&creds)
 }
 /// A Binance buy refused with `body` (HTTP 400).
@@ -310,7 +310,7 @@ fn gemini_unreachable(i: &Install, message: &str) -> GeminiVenue<ScriptedTranspo
                                        { "type": "exchange", "currency": "EUR", "amount": "100000", "available": "100000", "availableForWithdrawal": "100000" }])),
         "POST /v1/order/new": [{ "network": "pre_send", "message": message }],
     }));
-    let creds = deltabadger::crypto::Credentials { ibkr: None, key: "KEY-A".into(), secret: "s".into(), passphrase: None, redaction_values: vec![] };
+    let creds = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: "KEY-A".into(), secret: "s".into(), passphrase: None, redaction_values: vec![] };
     GeminiVenue::new(t, deltabadger::venue::gemini::URL).with_pairs(Pairs::load(&i.o.primary, exchange_id(i)).unwrap()).with_identity(&creds)
 }
 
