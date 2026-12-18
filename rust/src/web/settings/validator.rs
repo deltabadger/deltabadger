@@ -78,7 +78,7 @@ impl ValidationHandle {
 pub(crate) type Checked=(crate::engine::model::Produced<Validity>,Option<crate::identity::Observed>);
 /// `refusal`: Rust's own refusal made before any request (KuCoin account mode). Its text is trusted and is the log line;
 /// a venue's text never is.
-/// `shown`: Rust's own text for the user in place of the generic failure (a typed OKX cause, PLAN-okx-eea D5); trusted.
+/// `shown`: the refusal reason the user reads in place of the generic failure (a typed OKX cause, `OkxCause::reason`).
 pub struct Diagnostic { pub text: String, pub status: Option<u16>, pub body: String, pub refusal: bool, pub shown: Option<String> }
 impl Diagnostic {
     pub fn log_text(&self)->String { if self.refusal { return self.text.clone() } crate::venue::http::diagnostic(self.status,&self.body) }

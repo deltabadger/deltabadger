@@ -750,6 +750,8 @@ fn stored_columns(r: &rusqlite::Row<'_>) -> rusqlite::Result<[Option<String>; 7]
 pub const CREDENTIALS_CHANGED: &str = "credentials changed; venue result discarded";
 
 pub fn credential_version_by_id(c: &Connection, id: i64) -> Result<Option<CredentialVersion>, EngineError> {
+    // The key's columns and its OKX host in one snapshot (PLAN-okx-eea D4).
+    if c.is_autocommit(){let tx=c.unchecked_transaction()?;let result=credential_version_by_id(&tx,id)?;tx.commit()?;return Ok(result);}
     let row = crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,{account},k.ibkr_realm,(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE id=?1"),
         [id], |r| Ok((ciphertext_version(id, &stored_columns(r)?).with_account(r.get(7)?).with_realm(r.get::<_, Option<String>>(8)?.as_deref()), r.get::<_, Option<String>>(9)?))).optional())?;
     row.map(|(version, ty)| Ok(version.with_okx_region(crate::venue::okx::stored_region(c, id, ty.as_deref())?))).transpose()
@@ -877,6 +879,7 @@ pub fn key_fenced(c: &Connection, bot: &Bot) -> Result<bool, EngineError> {
     Ok(row == Some(true))
 }
 pub fn credential_version(c: &Connection, bot: &Bot) -> Result<Option<CredentialVersion>, EngineError> {
+    if c.is_autocommit(){let tx=c.unchecked_transaction()?;let result=credential_version(&tx,bot)?;tx.commit()?;return Ok(result);}
     let keys = bot_keys(c, bot)?;
     let row = crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,id,{account},k.ibkr_realm,(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE {keys} AND key_type=0 ORDER BY id LIMIT 1"),
         [], |r| Ok((ciphertext_version(r.get(7)?, &stored_columns(r)?).with_account(r.get(8)?).with_realm(r.get::<_, Option<String>>(9)?.as_deref()), r.get::<_, Option<String>>(10)?))).optional())?;
@@ -894,6 +897,8 @@ pub fn credentials_with_version(c: &Connection, cipher: &Cipher, bot: &Bot) -> R
 /// Diagnostic material comes from the same row snapshot as the credential digest.
 pub type CredentialsWithRedaction=(Option<Credentials>,Option<CredentialVersion>,Vec<String>);
 pub fn credentials_with_redaction(c:&Connection,cipher:&Cipher,bot:&Bot)->Result<CredentialsWithRedaction,EngineError>{
+    // The columns and the OKX host in one snapshot: a key replaced between two reads never pairs one's secret with the other's host.
+    if c.is_autocommit(){let tx=c.unchecked_transaction()?;let result=credentials_with_redaction(&tx,cipher,bot)?;tx.commit()?;return Ok(result);}
     type KeyRow = ([Option<String>;7], Option<String>, i64, Option<i64>, Option<String>);
     let keys = bot_keys(c,bot)?;
     // The ciphertext and its owner in one statement (#710 §6.4).

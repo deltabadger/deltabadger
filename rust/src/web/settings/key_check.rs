@@ -24,7 +24,7 @@ impl Verdict {
             Verdict::Valid(false) => Validity::Incorrect,
             Verdict::Permissions { missing, forbidden } => Validity::Permissions { missing, forbidden },
             Verdict::Failure(text) => Validity::Pending(Diagnostic { text, status, body: body.into(), refusal: false, shown: None }),
-            Verdict::Okx(cause) => Validity::Pending(Diagnostic { text: cause.text(), status, body: body.into(), refusal: false, shown: Some(cause.text()) }),
+            Verdict::Okx(cause) => Validity::Pending(Diagnostic { text: cause.text(), status, body: body.into(), refusal: false, shown: Some(cause.reason()) }),
         }
     }
 }
@@ -910,7 +910,8 @@ pub(crate) async fn check_identified_captured(venue: &str, base: &str, client: r
         let transport = ReqwestTransport::okx(client, credentials.key.clone(), credentials.secret.clone(), passphrase).with_sensitive_values(redaction);
         // PLAN-okx-eea D2: the EEA host after the global one; a test's server stands in for both.
         let eea = if base == crate::venue::okx::URL { crate::venue::okx::EEA_URL } else { base };
-        let checked = okx_check(&transport, base, eea, kind).await;
+        // A stored key is asked on its own host first; new material (Global by default) is found global-first.
+        let checked = okx_check(&transport, base, eea, kind, credentials.okx_region).await;
         let said = match &checked.answer {
             _ if checked.authenticated => "authenticated".to_string(),
             Ok(r) => crate::venue::http::diagnostic(Some(r.status), &r.body),
@@ -1067,20 +1068,25 @@ pub enum OkxCause {
     Mode,
 }
 impl OkxCause {
-    pub fn text(&self) -> String {
-        match self {
-            Self::Region => OKX_REGION.into(),
-            Self::Demo => OKX_DEMO.into(),
-            Self::IpNotTrusted(ip) => format!("OKX refused this key from our IP address. Add {} to the key's Trusted IP addresses.",
-                                              ip.map_or_else(|| "the public IP address Deltabadger uses to reach OKX".to_string(), |ip| ip.to_string())),
-            Self::Mode => OKX_MODE.into(),
-        }
+    /// The refusal reason `keys::refusal_text` translates: `SHOWN`, the `errors.` key, and for an untrusted IP the parsed
+    /// address after `\u{1}`.
+    pub fn reason(&self) -> String {
+        let key = match self { Self::Region => "okx_region", Self::Demo => "okx_demo", Self::IpNotTrusted(_) => "okx_ip_not_trusted", Self::Mode => "okx_mode" };
+        let ip = match self { Self::IpNotTrusted(Some(ip)) => format!("\u{1}{ip}"), _ => String::new() };
+        format!("{}{key}{ip}", super::keys::SHOWN)
     }
+    /// The English sentence (logs and diagnostics); the user reads it in their language.
+    pub fn text(&self) -> String { okx_refusal("en", &self.reason()).unwrap_or_default() }
 }
-pub const OKX_REGION: &str = "OKX did not recognise this key on okx.com or my.okx.com. Check the key, or note that keys from app.okx.com (US, Australia) are not supported.";
-pub const OKX_DEMO: &str = "This is a demo-trading key. Create a key for your live OKX account.";
-/// OKX's account modes `tdMode=cash` trades in: 1 Spot, 2 Futures (PLAN-okx D11).
-pub const OKX_MODE: &str = "Switch your OKX account to Spot mode to trade with Deltabadger";
+/// An OKX refusal reason (`OkxCause::reason`) in `locale`; None for any other reason. Only an address that parses as one is
+/// shown.
+pub fn okx_refusal(locale: &str, reason: &str) -> Option<String> {
+    let cause = reason.strip_prefix(super::keys::SHOWN)?;
+    let (key, ip) = cause.split_once('\u{1}').map_or((cause, None), |(key, ip)| (key, ip.parse::<std::net::IpAddr>().ok()));
+    if !matches!(key, "okx_region" | "okx_demo" | "okx_ip_not_trusted" | "okx_mode") { return None; }
+    let ip = ip.map_or_else(|| i18n::text(locale, "errors.okx_ip_unknown_address", &[]), |ip| ip.to_string());
+    Some(i18n::text(locale, &format!("errors.{key}"), &[("ip", i18n::Arg::Text(&ip))]))
+}
 
 /// The first word of OKX's 50110 message that is an IP address: only the parsed address is ever shown.
 fn okx_ip(msg: &str) -> Option<std::net::IpAddr> {
@@ -1100,23 +1106,28 @@ impl OkxChecked {
 /// readable config; a trading key `trade` in `perm` and the account in Spot or Futures mode (`acctLv` 1/2; 3/4 is the mode
 /// message, anything else an unreadable config). 50111/50113/50105/50114 are an invalid key; 50119 neither host knows;
 /// 50101 a demo key; 50110 an untrusted IP; anything else (timestamp, throttle, 5xx, transport) no verdict.
-pub async fn okx_check<T: Transport>(transport: &T, base: &str, eea: &str, kind: i64) -> OkxChecked {
-    use crate::venue::okx::OkxRegion;
+/// `first`: the host asked first — a stored key's own region on revalidation (an EEA key asks EEA, then global on the same
+/// codes), Global for new material.
+pub async fn okx_check<T: Transport>(transport: &T, base: &str, eea: &str, kind: i64, first: crate::venue::okx::OkxRegion) -> OkxChecked {
+    use crate::venue::okx::OkxRegion::{Eea, Global};
+    let (first, then) = if first == Eea { ((eea, Eea), (base, Global)) } else { ((base, Global), (eea, Eea)) };
     let ask = |base: &str| HttpRequest { method: "GET", base: base.into(), path: crate::venue::okx::CONFIG_PATH.into(), query: vec![], body: None, not_after: None };
-    let request = ask(base);
+    let request = ask(first.0);
     let answer = transport.send(&request).await;
     let (verdict, authenticated, code) = okx_verdict(&answer, kind, request.url().as_str());
-    if authenticated || !matches!(code.as_str(), "50119" | "50111") { return OkxChecked { answer, verdict, host: OkxRegion::Global, authenticated }; }
-    let request = ask(eea);
+    if authenticated || !matches!(code.as_str(), "50119" | "50111") { return OkxChecked { answer, verdict, host: first.1, authenticated }; }
+    let request = ask(then.0);
     let answer = transport.send(&request).await;
     let (verdict, authenticated, _) = okx_verdict(&answer, kind, request.url().as_str());
-    OkxChecked { answer, verdict, host: OkxRegion::Eea, authenticated }
+    OkxChecked { answer, verdict, host: then.1, authenticated }
 }
 
 /// One host's answer to the config read: its verdict, whether it authenticated the key, and OKX's code ("" for none).
 fn okx_verdict(answer: &Result<HttpResponse, TransportError>, kind: i64, url: &str) -> (Verdict, bool, String) {
     let response = match answer { Ok(r) => r, Err(e) => return (Verdict::Failure(transport(e)), false, String::new()) };
     let ok = (200..300).contains(&response.status);
+    // A throttle or a server error is no verdict whatever its body says, and no reason to ask the other host.
+    if response.status == 429 || response.status >= 500 { return (Verdict::Failure(raised(response, "GET", url)), false, String::new()); }
     let Ok(body) = serde_json::from_str::<Value>(&response.body) else {
         return (Verdict::Failure(if ok { "OKX sent an unreadable answer to the key check".into() } else { raised(response, "GET", url) }), false, String::new());
     };
@@ -1138,12 +1149,12 @@ fn okx_verdict(answer: &Result<HttpResponse, TransportError>, kind: i64, url: &s
     if kind == 2 { return (Verdict::Valid(true), true, code); }
     let perm = config["perm"].as_str().unwrap_or_default();
     if !perm.split(',').any(|p| p.trim() == "trade") { return (Verdict::Permissions { missing: vec!["trade".into()], forbidden: vec![] }, true, code); }
-    let verdict = match config["acctLv"].as_str() {
-        Some("1" | "2") => Verdict::Valid(true),
-        Some("3" | "4") => Verdict::Okx(OkxCause::Mode),
-        _ => Verdict::Failure("OKX sent an unreadable account configuration".into()),
-    };
-    (verdict, true, code)
+    match config["acctLv"].as_str() {
+        Some("1" | "2") => (Verdict::Valid(true), true, code),
+        Some("3" | "4") => (Verdict::Okx(OkxCause::Mode), true, code),
+        // An unreadable config authenticates nothing: a stored host stays as it is.
+        _ => (Verdict::Failure("OKX sent an unreadable account configuration".into()), false, code),
+    }
 }
 
 /// BingX probes order 0 for trading and reads balances for withdrawal/read-only keys.

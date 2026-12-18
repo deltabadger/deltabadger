@@ -32,7 +32,7 @@ pub fn scrub(text: &str, values: &[Option<String>]) -> String {
 }
 /// K: no new tracking. Read the intent and the engine's actual polling rows under the write lock.
 pub const SETTLING: &str = "An order is still being settled. Please try again shortly.";
-/// A refusal whose text (after this mark) is Rust's own words for the user, shown as it is (a typed OKX cause, PLAN-okx-eea D5).
+/// A refusal naming a typed OKX cause (PLAN-okx-eea D5, `OkxCause::reason`): translated by `refusal_text`.
 pub const SHOWN: char = '\u{2}';
 /// #710 7a: an identity venue's account read failed or was masked, and the key could land on the wrong account.
 pub const UNCONFIRMED: &str = "\u{0}identity_unconfirmed";
@@ -204,7 +204,7 @@ pub(crate) fn settling(c: &Connection, cipher: &crate::crypto::Cipher, account: 
 }
 pub(crate) fn refusal_text(ctx: &Ctx, reason: &str) -> String {
     if reason == SETTLING { reason.to_string() }
-    else if let Some(text) = reason.strip_prefix(SHOWN) { text.to_string() }
+    else if let Some(text) = super::key_check::okx_refusal(ctx.locale, reason) { text }
     else if let Some((name, exchange)) = reason.strip_prefix('\u{0}').and_then(|r| r.split_once('\u{1}')) {
         i18n::t(ctx.locale, &format!("settings.accounts.{name}"), &[("exchange", i18n::Arg::Text(exchange))])
     }
@@ -564,7 +564,7 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
                 "[{venue_name}] API key validation failed: {}",
                 scrub(&diagnostic.log_text(),&redaction_material)
             ));
-            Some(diagnostic.shown.as_ref().map_or(Submitted::Failed,|text|Submitted::Refused(format!("{SHOWN}{text}"))))
+            Some(diagnostic.shown.as_ref().map_or(Submitted::Failed,|text|Submitted::Refused(text.clone())))
         }
         Validity::Correct | Validity::Account(_) | Validity::PendingActivation => None,
     };

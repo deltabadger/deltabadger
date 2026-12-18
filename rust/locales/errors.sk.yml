@@ -49,6 +49,11 @@ sk:
         invalid_api_keys: 'Neplatne tokeny'
         invalid_risk_free_rate_key: 'Neplatny kluc bezrizikovej sadzby.'
         api_key_permission_validation_failed: 'Nepodarilo sa overit opravnenia API kluca'
+        okx_region: "OKX tento kľúč nepozná na okx.com ani na my.okx.com. Skontrolujte kľúč. Kľúče z app.okx.com (USA, Austrália) nie sú podporované."
+        okx_demo: "Toto je kľúč na demo obchodovanie. Vytvorte kľúč pre svoj skutočný účet OKX."
+        okx_ip_not_trusted: "OKX tento kľúč z našej IP adresy odmietol. Pridajte %{ip} medzi dôveryhodné IP adresy kľúča."
+        okx_ip_unknown_address: "verejnú IP adresu Deltabadgera"
+        okx_mode: "Prepnite účet OKX do režimu Spot, aby ste mohli obchodovať s Deltabadgerom."
         api_key_already_exists: 'API kluc pre %{exchange_name} uz existuje'
         withdrawal_rule_already_exists: 'Pravidlo pre vyber %{asset_symbol} na %{exchange_name} uz existuje'
         withdrawal_address_not_listed: 'Táto adresa nie je na zozname povolených adries na výber na burze'

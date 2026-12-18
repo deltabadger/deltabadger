@@ -4751,16 +4751,19 @@ async fn an_okx_key_is_saved_with_its_host_and_its_refusals_are_named() {
     let refused=|code:&str,msg:&str|ResponseTemplate::new(401).set_body_json(serde_json::json!({"code":code,"msg":msg,"data":[]}));
     let config=|lv:&str|ResponseTemplate::new(200).set_body_json(serde_json::json!({"code":"0","msg":"","data":[{"uid":"1","acctLv":lv,"perm":"read_only,trade"}]}));
     let mismatch=||refused("50119","API key doesn't exist");
-    // (first answer, second answer, bot wizard?, what the sheet says, saved on EEA?)
+    // (first answer, second answer, bot wizard?, what the sheet says, saved on EEA?, the user's locale)
     let cases=[
-        (mismatch(),Some(config("1")),false,None,Some(true)),
-        (mismatch(),Some(mismatch()),false,Some("OKX did not recognise this key on okx.com or my.okx.com."),None),
-        (refused("50101","APIKey does not match current environment."),None,true,Some("This is a demo-trading key. Create a key for your live OKX account."),None),
-        (refused("50110","Your IP 203.0.113.7 is not included in your API key's IP whitelist."),None,true,Some("OKX refused this key from our IP address. Add 203.0.113.7 to the key"),None),
-        (config("3"),None,true,Some("Switch your OKX account to Spot mode to trade with Deltabadger"),None),
-        (config("1"),None,true,None,Some(false)),
+        (mismatch(),Some(config("1")),false,None,Some(true),"en"),
+        (mismatch(),Some(mismatch()),false,Some("recognize this key on okx.com or my.okx.com."),None,"en"),
+        (refused("50101","APIKey does not match current environment."),None,true,Some("This is a demo-trading key. Create a key for your live OKX account."),None,"en"),
+        (refused("50110","Your IP 203.0.113.7 is not included in your API key's IP whitelist."),None,true,Some("OKX refused this key from our IP address. Add 203.0.113.7 to the key"),None,"en"),
+        (config("3"),None,true,Some("Switch your OKX account to Spot mode to trade with Deltabadger"),None,"en"),
+        (config("1"),None,true,None,Some(false),"en"),
+        // The cause is translated where it is shown.
+        (refused("50101","APIKey does not match current environment."),None,false,Some("Das ist ein Schlüssel für Demo-Trading. Erstelle einen Schlüssel für dein echtes OKX-Konto."),None,"de"),
+        (refused("50110","Your IP 203.0.113.7 is not included in your API key's IP whitelist."),None,true,Some("Trage 203.0.113.7 bei den vertrauenswürdigen IP-Adressen des Schlüssels ein."),None,"de"),
     ];
-    for (n,(first,second,bot,says,eea)) in cases.into_iter().enumerate() {
+    for (n,(first,second,bot,says,eea,locale)) in cases.into_iter().enumerate() {
         let server=MockServer::start().await;
         let asked=if second.is_some() {2} else {1};
         Mock::given(method("GET")).and(path(CONFIG_PATH)).respond_with(first).up_to_n_times(1).with_priority(1).mount(&server).await;
@@ -4775,6 +4778,7 @@ async fn an_okx_key_is_saved_with_its_host_and_its_refusals_are_named() {
             .with_figure_source(deltabadger::web::figure::loading::Source::Disabled).unwrap().with_venue_key_url(OKX,&server.uri()).unwrap();
         let scheduler=deltabadger::jobs::Scheduler::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone(),vec![],None);
         h.app.attach_jobs(scheduler.wakers()).unwrap();
+        h.c.execute("UPDATE users SET locale=?1",[locale]).unwrap();
         let fields=[("api_key[key]","okx-key"),("api_key[secret]","okx-secret"),("api_key[passphrase]","okx-pass")];
         let response=if bot {
             h.browser.get(&h.app,"/bots/new").await;

@@ -56,6 +56,11 @@ de:
         invalid_api_keys: 'Ungültige Tokens'
         invalid_risk_free_rate_key: 'Ungültiger risikofreier Zinssatz-Schlüssel.'
         api_key_permission_validation_failed: 'Überprüfung der API-Schlüsselberechtigungen fehlgeschlagen'
+        okx_region: "OKX erkennt diesen Schlüssel weder auf okx.com noch auf my.okx.com. Prüfe den Schlüssel. Schlüssel von app.okx.com (USA, Australien) werden nicht unterstützt."
+        okx_demo: "Das ist ein Schlüssel für Demo-Trading. Erstelle einen Schlüssel für dein echtes OKX-Konto."
+        okx_ip_not_trusted: "OKX hat diesen Schlüssel von unserer IP-Adresse abgelehnt. Trage %{ip} bei den vertrauenswürdigen IP-Adressen des Schlüssels ein."
+        okx_ip_unknown_address: "die öffentliche IP-Adresse von Deltabadger"
+        okx_mode: "Stelle dein OKX-Konto auf den Spot-Modus um, um mit Deltabadger zu handeln."
         api_key_already_exists: 'Ein API-Schlüssel für %{exchange_name} existiert bereits'
         withdrawal_rule_already_exists: 'Eine Auszahlungsregel für %{asset_symbol} auf %{exchange_name} existiert bereits'
         withdrawal_address_not_listed: 'Diese Adresse steht nicht auf der Liste der freigegebenen Auszahlungsadressen der Börse'

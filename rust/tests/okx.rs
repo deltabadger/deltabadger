@@ -171,7 +171,7 @@ async fn the_key_check_reads_permissions_and_account_mode() {
     use deltabadger::web::settings::key_check::{okx_check, OkxCause, Verdict};
     let check = |body: Value, kind: i64| async move {
         let t = ScriptedTransport::from_script(&json!({ "GET /api/v5/account/config": ok(body) }));
-        okx_check(&t, URL, okx::EEA_URL, kind).await.verdict
+        okx_check(&t, URL, okx::EEA_URL, kind, okx::OkxRegion::Global).await.verdict
     };
     let config = |perm: &str, lv: &str| envelope(json!([{ "uid": "1", "acctLv": lv, "perm": perm, "posMode": "net_mode" }]));
     assert_eq!(check(config("read_only,trade", "1"), 0).await, Verdict::Valid(true));
@@ -191,12 +191,12 @@ async fn the_key_check_reads_permissions_and_account_mode() {
 #[tokio::test(flavor = "current_thread")]
 async fn the_key_check_finds_an_eea_key_on_the_eea_host() {
     use deltabadger::venue::okx::OkxRegion::{Eea, Global};
-    use deltabadger::web::settings::key_check::{okx_check, OkxCause, OkxChecked, Verdict, OKX_DEMO, OKX_REGION};
+    use deltabadger::web::settings::key_check::{okx_check, OkxCause, OkxChecked, Verdict};
     let refused = |code: &str, msg: &str| json!({ "status": 401, "body": { "code": code, "msg": msg, "data": [] } });
     let config = |perm: &str| json!({ "status": 200, "body": envelope(json!([{ "uid": "1", "acctLv": "1", "perm": perm }])) });
     let run = |replies: Vec<Value>, kind: i64| async move {
         let t = ScriptedTransport::from_script(&json!({ "GET /api/v5/account/config": replies }));
-        let checked: OkxChecked = okx_check(&t, URL, okx::EEA_URL, kind).await;
+        let checked: OkxChecked = okx_check(&t, URL, okx::EEA_URL, kind, Global).await;
         let hosts: Vec<String> = t.requests().iter().map(|r| r.base.clone()).collect();
         (checked.verdict.clone(), checked.region(), hosts)
     };
@@ -211,18 +211,56 @@ async fn the_key_check_finds_an_eea_key_on_the_eea_host() {
     assert!(matches!(timeout, Verdict::Failure(_)) && region.is_none() && hosts == both, "no verdict");
     assert_eq!(run(vec![refused("50111", "Invalid OK-ACCESS-KEY"), refused("50111", "Invalid OK-ACCESS-KEY")], 0).await, (Verdict::Valid(false), None, both.clone()));
     assert_eq!(run(vec![mismatch(), mismatch()], 0).await, (Verdict::Okx(OkxCause::Region), None, both.clone()));
-    assert_eq!(OkxCause::Region.text(), OKX_REGION);
+    assert_eq!(OkxCause::Region.text(), "OKX didn't recognize this key on okx.com or my.okx.com. Check the key. Keys from app.okx.com (US, Australia) aren't supported.");
     // 50110 and 50101 on the global host decide there: one request.
     assert_eq!(run(vec![refused("50110", "IP not trusted")], 0).await, (Verdict::Okx(OkxCause::IpNotTrusted(None)), None, vec![URL.to_string()]));
     let demo = run(vec![refused("50101", "APIKey does not match current environment.")], 0).await;
     assert_eq!(demo, (Verdict::Okx(OkxCause::Demo), None, vec![URL.to_string()]));
-    assert_eq!(OkxCause::Demo.text(), OKX_DEMO);
+    assert_eq!(OkxCause::Demo.text(), "This is a demo-trading key. Create a key for your live OKX account.");
     assert_eq!(run(vec![config("read_only")], 2).await, (Verdict::Valid(true), Some(Global), vec![URL.to_string()]));
     // R3.1: a host authenticates only with HTTP 2xx, code "0" and a readable config.
     let (v, region, _) = run(vec![json!({ "status": 401, "body": envelope(json!([{ "perm": "read_only", "acctLv": "1" }])) })], 2).await;
     assert!(matches!(v, Verdict::Failure(_)) && region.is_none(), "{v:?}");
     let (v, region, _) = run(vec![json!({ "status": 200, "body": envelope(json!([null])) })], 2).await;
     assert!(matches!(v, Verdict::Failure(_)) && region.is_none(), "{v:?}");
+    // A trading config with no (or an unknown) acctLv authenticates nothing.
+    for lv in [json!(null), json!("9")] {
+        let (v, region, _) = run(vec![json!({ "status": 200, "body": envelope(json!([{ "uid": "1", "acctLv": lv, "perm": "read_only,trade" }])) })], 0).await;
+        assert!(matches!(v, Verdict::Failure(_)) && region.is_none(), "{v:?}");
+    }
+    // A throttle or a server error is no verdict whatever code it carries, and asks no other host.
+    let status = |status: u16, code: &str| json!({ "status": status, "body": { "code": code, "msg": "x", "data": [] } });
+    let (v, region, hosts) = run(vec![status(429, "50119")], 0).await;
+    assert!(matches!(v, Verdict::Failure(_)) && region.is_none() && hosts == vec![URL.to_string()], "{v:?} {hosts:?}");
+    let (v, region, hosts) = run(vec![mismatch(), status(503, "50111")], 0).await;
+    assert!(matches!(v, Verdict::Failure(_)) && region.is_none() && hosts == both, "{v:?} {hosts:?}");
+}
+
+/// A stored EEA key is asked on the EEA host first: the global host timing out never takes it out of sync; EEA's 50119 or
+/// 50111 asks the global host as discovery asks EEA.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stored_eea_key_is_asked_on_its_own_host_first() {
+    use deltabadger::venue::okx::OkxRegion::{Eea, Global};
+    use deltabadger::venue::http::{HttpRequest, HttpResponse, Transport, TransportError};
+    use deltabadger::web::settings::key_check::{okx_check, Verdict};
+    #[derive(Clone, Default)]
+    struct GlobalTimesOut(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    impl Transport for GlobalTimesOut {
+        async fn send(&self, r: &HttpRequest) -> Result<HttpResponse, TransportError> {
+            self.0.borrow_mut().push(r.base.clone());
+            if r.base == URL { return Err(TransportError::MaybeSent("timeout".into())); }
+            Ok(HttpResponse { status: 200, body: envelope(json!([{ "uid": "1", "acctLv": "1", "perm": "read_only,trade" }])).to_string() })
+        }
+    }
+    let t = GlobalTimesOut::default();
+    let checked = okx_check(&t, URL, okx::EEA_URL, 0, Eea).await;
+    assert_eq!((checked.verdict.clone(), checked.region(), t.0.borrow().clone()), (Verdict::Valid(true), Some(Eea), vec![okx::EEA_URL.to_string()]));
+    let t = ScriptedTransport::from_script(&json!({ "GET /api/v5/account/config": [
+        { "status": 401, "body": { "code": "50119", "msg": "x", "data": [] } },
+        { "status": 200, "body": envelope(json!([{ "uid": "1", "acctLv": "1", "perm": "read_only,trade" }])) }] }));
+    let checked = okx_check(&t, URL, okx::EEA_URL, 0, Eea).await;
+    let hosts: Vec<String> = t.requests().iter().map(|r| r.base.clone()).collect();
+    assert_eq!((checked.verdict.clone(), checked.region(), hosts), (Verdict::Valid(true), Some(Global), vec![okx::EEA_URL.to_string(), URL.to_string()]));
 }
 
 /// R4.1: 50110 names the IP OKX saw when its message has one, else says which address to add; never other venue text.
@@ -475,4 +513,21 @@ async fn the_background_check_records_an_eea_keys_host() {
     Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(refused("50110")).mount(&server).await;
     run(Wakers::default()).await;
     assert_eq!(okx::key_region(c, key).unwrap(), okx::OkxRegion::Eea, "kept through a check with no host");
+    // The stored EEA key is asked on EEA first: one answer, and it stays correct and EEA.
+    server.reset().await;
+    Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(ResponseTemplate::new(200).set_body_json(
+        envelope(json!([{ "uid": "1", "acctLv": "1", "perm": "read_only,trade" }])))).mount(&server).await;
+    run(Wakers::default()).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(c.query_row("SELECT status FROM api_keys WHERE id = ?1", [key], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(okx::key_region(c, key).unwrap(), okx::OkxRegion::Eea, "a revalidation on its own host");
+    // A trading config without acctLv after the region hop authenticates nothing: a global key stays global.
+    okx::set_key_region(c, key, okx::OkxRegion::Global).unwrap();
+    server.reset().await;
+    Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(refused("50119")).up_to_n_times(1).with_priority(1).mount(&server).await;
+    Mock::given(method("GET")).and(path(okx::CONFIG_PATH)).respond_with(ResponseTemplate::new(200).set_body_json(
+        envelope(json!([{ "uid": "1", "perm": "read_only,trade" }])))).with_priority(2).mount(&server).await;
+    run(Wakers::default()).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(okx::key_region(c, key).unwrap(), okx::OkxRegion::Global, "an unreadable config moves no host");
 }
