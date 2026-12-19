@@ -76,6 +76,9 @@ async fn only_a_refusal_of_this_very_order_is_definitive() {
     }
     // An auth refusal in the envelope (no row) is definitive.
     assert!(matches!(place(ok(json!({ "code": "50111", "msg": "Invalid OK-ACCESS-KEY", "data": [] }))).await, Err(VenueError::Rejected(_))));
+    // So is an instrument the key may not trade (a Crypto list without it): OKX answers it in the envelope, with no row.
+    let restricted = json!({ "code": "50033", "msg": "Instrument restricted. Remove restrictions in your trading permission settings (web only). ", "data": [] });
+    assert!(matches!(place(ok(restricted)).await, Err(VenueError::Rejected(_))));
 }
 
 /// D6, A4, B4: an order's fill is read, never assumed.
@@ -187,7 +190,7 @@ async fn the_key_check_reads_permissions_and_account_mode() {
     assert!(matches!(check(json!({ "code": "50011", "msg": "Too Many Requests", "data": [] }), 0).await, Verdict::Failure(_)), "no verdict");
 }
 
-/// PLAN-okx-eea D2: the global host first; the EEA host only after 50119 (or, provisionally, 50111), and its answer decides.
+/// PLAN-okx-eea D2: the global host first; the EEA host only after 50119, and its answer decides.
 #[tokio::test(flavor = "current_thread")]
 async fn the_key_check_finds_an_eea_key_on_the_eea_host() {
     use deltabadger::venue::okx::OkxRegion::{Eea, Global};
@@ -209,7 +212,8 @@ async fn the_key_check_finds_an_eea_key_on_the_eea_host() {
     assert_eq!(run(vec![mismatch(), config("read_only")], 0).await, (Verdict::Permissions { missing: vec!["trade".into()], forbidden: vec![] }, Some(Eea), both.clone()));
     let (timeout, region, hosts) = run(vec![mismatch(), json!({ "network": "post_send", "message": "timeout" })], 0).await;
     assert!(matches!(timeout, Verdict::Failure(_)) && region.is_none() && hosts == both, "no verdict");
-    assert_eq!(run(vec![refused("50111", "Invalid OK-ACCESS-KEY"), refused("50111", "Invalid OK-ACCESS-KEY")], 0).await, (Verdict::Valid(false), None, both.clone()));
+    // An invalid key on the global host is invalid: an EEA key there answers 50119 (seen live), so no other host is asked.
+    assert_eq!(run(vec![refused("50111", "Invalid OK-ACCESS-KEY")], 0).await, (Verdict::Valid(false), None, vec![URL.to_string()]));
     assert_eq!(run(vec![mismatch(), mismatch()], 0).await, (Verdict::Okx(OkxCause::Region), None, both.clone()));
     assert_eq!(OkxCause::Region.text(), "OKX didn't recognize this key on okx.com or my.okx.com. Check the key. Keys from app.okx.com (US, Australia) aren't supported.");
     // 50110 and 50101 on the global host decide there: one request.
@@ -236,8 +240,8 @@ async fn the_key_check_finds_an_eea_key_on_the_eea_host() {
     assert!(matches!(v, Verdict::Failure(_)) && region.is_none() && hosts == both, "{v:?} {hosts:?}");
 }
 
-/// A stored EEA key is asked on the EEA host first: the global host timing out never takes it out of sync; EEA's 50119 or
-/// 50111 asks the global host as discovery asks EEA.
+/// A stored EEA key is asked on the EEA host first: the global host timing out never takes it out of sync; EEA's 50119
+/// asks the global host as discovery asks EEA.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stored_eea_key_is_asked_on_its_own_host_first() {
     use deltabadger::venue::okx::OkxRegion::{Eea, Global};
