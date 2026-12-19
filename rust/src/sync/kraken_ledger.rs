@@ -52,6 +52,8 @@ const SUFFIXES: [&str; 5] = [".S", ".M", ".P", ".B", ".F"];
 /// 4. A `.T` code: the tokenized resolver only, never the coin (D-KR-3).
 /// 5. The tokenized resolver on the code (NVDASPV is NVDAx).
 /// 6. An asset listed on Kraken whose symbol is the code (the canonical symbol a CSV row carries, r3).
+/// 7. A staking code no listing is spelt as (`staking`): `<COIN><unbonding days>.S` (SOL03.S, DOT28.S, ETH2.S) as the coin,
+///    `<CODE>.HOLD` (EUR.HOLD) as the code.
 pub struct KrakenIdentity {
     venue: crate::tracker::prices::Venue,
     spellings: HashMap<String, Vec<i64>>,
@@ -96,6 +98,27 @@ impl KrakenIdentity {
             .or_else(|| SUFFIXES.iter().find_map(|s| code.strip_suffix(s)).and_then(|head| self.mapped(head, on)))
             .or_else(|| self.tokenized(code))
             .or_else(|| only(self.symbols.get(code)))
+            .or_else(|| self.staking(code, on))
+    }
+
+    /// Step 7. Only when neither the full code nor (for `.S`) its head names any listing, so a listed or ambiguous
+    /// spelling is never read as another asset.
+    fn staking(&self, code: &str, on: Option<NaiveDate>) -> Option<i64> {
+        if self.known(code, on) { return None; }
+        if let Some(head) = code.strip_suffix(".HOLD") { return self.asset_id_on(head, on); }
+        let head = code.strip_suffix(".S")?;
+        if self.known(head, on) { return None; }
+        // The days are trailing digits, but a coin's own symbol may end in one (AI3): every split is tried, and only one
+        // that names an asset answers.
+        let digits = head.len() - head.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let named: HashSet<i64> = (1..=digits).filter(|&n| n < head.len()).filter_map(|n| self.asset_id_on(&head[..head.len() - n], on)).collect();
+        if named.len() == 1 { named.into_iter().next() } else { None }
+    }
+
+    /// Whether any listing (or dated alias) is spelt `name`, one or several.
+    fn known(&self, name: &str, on: Option<NaiveDate>) -> bool {
+        self.spellings.contains_key(&name.to_uppercase()) || self.symbols.contains_key(name)
+            || crate::tracker::prices::alias_coin(name, Some(&self.venue), on).is_some()
     }
 
     /// What a ledger row of `code` records: the asset's own symbol and id, else the mapped code (ASSET_MAP and the legacy
@@ -499,6 +522,82 @@ fn converge(c: &Connection, key: &Key, stamp: &Value, now: DateTime<Utc>) -> Res
     save_deferred(c, key.id, &[], stamp, now)
 }
 
+// ---- stored rows re-identified ---------------------------------------------------------------------------------------
+
+/// The identity rules' revision a key's all-history sweep last ran under (`rust_sync.kraken_identity:<key>`). Bump it when
+/// `asset_id_on` learns codes that rows already stored hold, so every key sweeps once more.
+const IDENTITY_REVISION: &str = "2026-12-18 staking codes";
+
+fn identity_key(key_id: i64) -> String { format!("rust_sync.kraken_identity:{key_id}") }
+
+/// Kraken's #resolve_recent_assets, with the currency: the user's Kraken rows with no asset that the identity now names
+/// get the asset and its symbol (base, and fee where it was the base's), as the import's repair writes them. Over the
+/// whole history once per IDENTITY_REVISION, else over the rows stored in the last ASSET_CATCH_UP_DAYS. A linked row
+/// (either end) is left as it is: its pair's currencies must stay equal. Pages are read without a commit; a page that
+/// found rows commits a transaction that loads the identity again and re-reads and re-resolves exactly those rows, so
+/// nothing chosen on what has since changed is written.
+pub(super) async fn reidentify_stored(db: &Db, version: &crate::engine::model::CredentialVersion, key: &std::sync::Arc<Key>, now: DateTime<Utc>) -> Result<(), SyncError> {
+    let key_id = key.id;
+    let swept = phase(db, move |c| Ok(crate::app_config::get_plain(c, &identity_key(key_id)).map_err(SyncError)?.as_deref() == Some(IDENTITY_REVISION))).await?;
+    let since = swept.then(|| now - chrono::Duration::days(super::ledger::ASSET_CATCH_UP_DAYS));
+    let mut after_id = 0;
+    loop {
+        let k = key.clone();
+        let (found, next) = phase(db, move |c| {
+            // The listings as they are now, not as the import began: a sweep stamped complete never skipped a row on an old map.
+            let identity = KrakenIdentity::load(c, k.exchange_id)?;
+            let rows = unidentified(c, &k, since, after_id, None)?;
+            let next = (rows.len() == super::ledger::BATCH).then(|| rows.last().map(|r| r.0)).flatten();
+            let found = rows.into_iter().filter(|(_, code, at, _)| identity.asset_id_on(code, at.map(|t| t.date_naive())).is_some()).map(|r| r.0).collect::<Vec<_>>();
+            Ok((found, next))
+        }).await?;
+        let stamp = next.is_none() && !swept;
+        if !found.is_empty() || stamp {
+            let k = key.clone();
+            super::commit_for(db, version, move |c| {
+                if !found.is_empty() { rewrite(c, &k, &found, now)?; }
+                if stamp { crate::app_config::set_plain(c, &identity_key(k.id), IDENTITY_REVISION, now).map_err(SyncError)?; }
+                Ok(())
+            }).await?;
+        }
+        match next { Some(id) => after_id = id, None => return Ok(()) }
+    }
+}
+
+/// A stored row to re-identify: (id, Kraken code, time, stored currency).
+type Candidate = (i64, String, Option<DateTime<Utc>>, String);
+
+/// The candidates: (id, the Kraken code — the raw entry's `asset`, else the stored currency —, time, stored currency), in id
+/// order after `after_id`, at most BATCH; `only` narrows them to those ids.
+fn unidentified(c: &Connection, key: &Key, since: Option<DateTime<Utc>>, after_id: i64, only: Option<&[i64]>) -> Result<Vec<Candidate>, SyncError> {
+    let ids = only.map_or(String::new(), |ids| format!(" AND t.id IN ({})", ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
+    let mut s = c.prepare(&format!(
+        "SELECT t.id, t.base_currency, t.raw_data, t.transacted_at FROM account_transactions t WHERE t.user_id = ?1 AND t.exchange_id = ?2 AND t.base_asset_id IS NULL          AND t.base_currency IS NOT NULL AND +t.linked_transaction_id IS NULL AND NOT EXISTS (SELECT 1 FROM account_transactions l WHERE l.linked_transaction_id = t.id)          AND (?3 IS NULL OR t.created_at >= ?3) AND t.id > ?4{ids} ORDER BY t.id LIMIT ?5"))?;
+    let rows = s.query_map(params![key.user_id, key.exchange_id, since.map(sql_time), after_id, super::ledger::BATCH as i64],
+                           |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter().map(|(id, currency, raw, at)| {
+        let raw: Value = raw.as_deref().and_then(|r| serde_json::from_str(r).ok()).unwrap_or(Value::Null);
+        let code = raw.get("asset").and_then(Value::as_str).map_or_else(|| currency.clone(), str::to_string);
+        let at = at.as_deref().map(crate::codec::parse_time).transpose().map_err(|e| SyncError(format!("stored row time: {e:?}")))?;
+        Ok((id, code, at, currency))
+    }).collect()
+}
+
+/// The write side, in the page's transaction: the identity loaded again, `ids` read again (still unlinked, still without an
+/// asset), each resolved again and written with the guards repeated in its UPDATE; the owner's asset revision moved.
+fn rewrite(c: &Connection, key: &Key, ids: &[i64], now: DateTime<Utc>) -> Result<(), SyncError> {
+    let identity = KrakenIdentity::load(c, key.exchange_id)?;
+    let mut written = 0;
+    for (id, code, at, old) in unidentified(c, key, None, 0, Some(ids))? {
+        let (name, Some(asset)) = identity.identify(&code, at.map(|t| t.date_naive())) else { continue };
+        written += c.execute("UPDATE account_transactions SET base_asset_id = ?1, base_currency = ?2,                               fee_currency = CASE WHEN fee_currency = ?3 THEN ?2 ELSE fee_currency END                               WHERE id = ?4 AND base_asset_id IS NULL AND base_currency = ?3 AND linked_transaction_id IS NULL                               AND NOT EXISTS (SELECT 1 FROM account_transactions l WHERE l.linked_transaction_id = ?4)",
+                             params![asset, name, old, id])?;
+    }
+    if written > 0 { crate::tracker::cache::assets_resolved(c, key.user_id, now).map_err(|e| SyncError(crate::tracker::jobs::message(e)))?; }
+    Ok(())
+}
+
 // ---- internal pairs (D-KR-4) -----------------------------------------------------------------------------------------
 
 /// The user's internal Kraken pairs to link: per (account, refid) (#710: a number 1 without its row yet, per venue), exactly one unlinked, unrejected internal withdrawal and
@@ -534,7 +633,10 @@ pub(super) fn internal_pairs(c: &Connection, user_id: i64) -> Result<Vec<(i64, i
 mod tests {
     use super::*;
 
-    fn identity() -> KrakenIdentity {
+    fn identity() -> KrakenIdentity { identity_with("") }
+
+    /// The fixture, plus `extra` SQL run after it (more assets and tickers).
+    fn identity_with(extra: &str) -> KrakenIdentity {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE assets(id INTEGER PRIMARY KEY, external_id TEXT, symbol TEXT, instrument_type TEXT);
             CREATE TABLE tickers(id INTEGER PRIMARY KEY, exchange_id INTEGER, base TEXT, quote TEXT, base_asset_id INTEGER, quote_asset_id INTEGER);
@@ -542,7 +644,10 @@ mod tests {
               (5,'nvidia-xstock','NVDAx','tokenized'),(6,'solana','SOL',NULL),(7,'matic-network','MATIC',NULL),(8,'twin-a','TWIN',NULL),(9,'twin-b','TWIN',NULL),
               (10,'terra-luna-2','LUNA',NULL),(11,'brk-xstock','BRK.Bx','tokenized');
             INSERT INTO tickers VALUES (1,1,'XBT','USD',2,1),(2,1,'LTC','USD',3,1),(3,1,'DOT','USD',4,1),(4,1,'NVDAx','USD',5,1),(5,1,'SOL','USD',6,1),
-              (6,1,'POL','USD',7,1),(7,1,'TWINA','USD',8,1),(8,1,'TWINB','USD',9,1),(9,1,'__stale_3_LUNA','USD',10,1),(10,1,'BRK.Bx','USD',11,1);").unwrap();
+              (6,1,'POL','USD',7,1),(7,1,'TWINA','USD',8,1),(8,1,'TWINB','USD',9,1),(9,1,'__stale_3_LUNA','USD',10,1),(10,1,'BRK.Bx','USD',11,1);
+            INSERT INTO assets VALUES (12,'ethereum','ETH',NULL),(13,'api3','API3',NULL);
+            INSERT INTO tickers VALUES (11,1,'ETH','USD',12,1),(12,1,'API3','USD',13,1);").unwrap();
+        c.execute_batch(extra).unwrap();
         KrakenIdentity::load(&c, 1).unwrap()
     }
 
@@ -560,6 +665,34 @@ mod tests {
         assert_eq!(k.identify("XXDG", None), ("XDG".into(), None));
         assert_eq!(k.identify("XBT.M", None), ("BTC".into(), Some(2)));
         assert_eq!(k.identify("ZZZ.S", None), ("ZZZ.S".into(), None));
+    }
+
+    /// Step 7: Kraken's bonded staking and hold codes name their coin, never over a listed or ambiguous spelling.
+    #[test]
+    fn staking_codes_name_their_coin() {
+        let k = identity();
+        for (code, want) in [("SOL03.S", Some(6)), ("DOT28.S", Some(4)), ("ETH2.S", Some(12)), ("USD.HOLD", Some(1)), ("XBT.HOLD", Some(2)),
+                             ("API3", Some(13)), ("API3.S", Some(13)), ("ETH2", None), ("DOT28", None), ("DOT28.M", None), ("ZZZ03.S", None),
+                             ("03.S", None), ("SOL.HOLD.S", None)] {
+            assert_eq!(k.asset_id(code), want, "{code}");
+        }
+        assert_eq!(k.identify("SOL03.S", None), ("SOL".into(), Some(6)));
+        // A listing spelt as the full code is that listing; two make it ambiguous, never the coin.
+        let listed = identity_with("INSERT INTO assets VALUES (20,'eth2-token','ETH2.S',NULL); INSERT INTO tickers VALUES (20,1,'ETH2S','USD',20,1);");
+        assert_eq!(listed.asset_id("ETH2.S"), Some(20));
+        let two = identity_with("INSERT INTO assets VALUES (20,'a','A',NULL),(21,'b','B',NULL); INSERT INTO tickers VALUES (20,1,'ETH2.S','USD',20,1),(21,1,'ETH2.S','EUR',21,1);");
+        assert_eq!(two.asset_id("ETH2.S"), None);
+        // An ambiguous head stays ambiguous.
+        let heads = identity_with("INSERT INTO assets VALUES (20,'a','A',NULL),(21,'b','B',NULL); INSERT INTO tickers VALUES (20,1,'SOL03','USD',20,1),(21,1,'SOL03','EUR',21,1);");
+        assert_eq!(heads.asset_id("SOL03.S"), None);
+        let hold = identity_with("INSERT INTO assets VALUES (20,'a','A',NULL),(21,'b','B',NULL); INSERT INTO tickers VALUES (20,1,'USD.HOLD','EUR',20,1),(21,1,'USD.HOLD','GBP',21,1);");
+        assert_eq!(hold.asset_id("USD.HOLD"), None);
+        // A coin whose symbol ends in a digit: the split that names one asset answers, two that do answer nothing.
+        let ai = identity_with("INSERT INTO assets VALUES (20,'ai3','AI3',NULL),(21,'ai','AI',NULL); INSERT INTO tickers VALUES (20,1,'AI3','USD',20,1),(21,1,'AI','USD',21,1);");
+        assert_eq!(ai.asset_id("AI303.S"), None, "AI3 + 03 or AI + 303: ambiguous");
+        assert_eq!(k.asset_id("API303.S"), Some(13), "API3 + 03; API + 303 names nothing");
+        // A held code is its head by every step, BTC included (Kraken's ticker is XBT).
+        assert_eq!(k.asset_id("BTC.HOLD"), Some(2));
     }
 
     fn entry(kind: &str, subtype: &str, amount: &str, fee: &str) -> (i64, String, Option<String>, Option<String>) {
