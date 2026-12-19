@@ -81,10 +81,11 @@ pub const CANDLE_PAGE: usize = 300;
 /// "Order does not exist" and "Instrument ID does not exist" (a delisted pair): a lookup that finds nothing.
 pub const NOT_FOUND: [&str; 2] = ["51603", "51001"];
 /// The spot pre-trade refusals (OKX's error-code reference): the order was refused before it could trade, so it is not open.
-/// 50036/50037 are `expTime` passed: OKX dropped the request unprocessed.
-pub const REFUSALS: [&str; 41] = ["51000", "51001", "51008", "51020", "51021", "51022", "51024", "51116", "51120", "51121", "51127", "51131",
+/// 50036/50037 are `expTime` passed: OKX dropped the request unprocessed. 50033: the key or account may not trade this
+/// instrument (a key whose Crypto list leaves it out).
+pub const REFUSALS: [&str; 42] = ["51000", "51001", "51008", "51020", "51021", "51022", "51024", "51116", "51120", "51121", "51127", "51131",
     "51137", "51138", "51150", "51155", "51006", "51005", "51201", "51202", "51203", "51185", "51010", "50014", "50052", "50100", "50101",
-    "50105", "50110", "50111", "50113", "50114", "50119", "50120", "50121", "50123", "50102", "50112", "50036", "50037", "50103"];
+    "50105", "50110", "50111", "50113", "50114", "50119", "50120", "50121", "50123", "50102", "50112", "50036", "50037", "50103", "50033"];
 /// A cancel OKX has already finished or is finishing (51400 cancel failed: filled or cancelled; 51410 already cancelling or
 /// settling; 51503 / 51603 the order is over or gone): the order is read for its final state.
 const CANCEL_DONE: [&str; 4] = ["51400", "51410", "51503", "51603"];

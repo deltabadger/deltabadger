@@ -1101,13 +1101,12 @@ impl OkxChecked {
 }
 
 /// PLAN-okx D11, PLAN-okx-eea D2: GET /api/v5/account/config on the global host `base`, then, only when it answers 50119
-/// (the key's region is another host) or 50111 (provisional: an EEA key there may read as invalid), the same on `eea`. The
+/// (the key's region is another host: what the global host answers an EEA key), the same on `eea`. The
 /// host that answered decides: the EEA host's failures are its own, never the global one's. A reading key needs only a
 /// readable config; a trading key `trade` in `perm` and the account in Spot or Futures mode (`acctLv` 1/2; 3/4 is the mode
 /// message, anything else an unreadable config). 50111/50113/50105/50114 are an invalid key; 50119 neither host knows;
 /// 50101 a demo key; 50110 an untrusted IP; anything else (timestamp, throttle, 5xx, transport) no verdict.
-/// `first`: the host asked first — a stored key's own region on revalidation (an EEA key asks EEA, then global on the same
-/// codes), Global for new material.
+/// `first`: the host asked first — a stored key's own region on revalidation (an EEA key asks EEA, then global on 50119), Global for new material.
 pub async fn okx_check<T: Transport>(transport: &T, base: &str, eea: &str, kind: i64, first: crate::venue::okx::OkxRegion) -> OkxChecked {
     use crate::venue::okx::OkxRegion::{Eea, Global};
     let (first, then) = if first == Eea { ((eea, Eea), (base, Global)) } else { ((base, Global), (eea, Eea)) };
@@ -1115,7 +1114,7 @@ pub async fn okx_check<T: Transport>(transport: &T, base: &str, eea: &str, kind:
     let request = ask(first.0);
     let answer = transport.send(&request).await;
     let (verdict, authenticated, code) = okx_verdict(&answer, kind, request.url().as_str());
-    if authenticated || !matches!(code.as_str(), "50119" | "50111") { return OkxChecked { answer, verdict, host: first.1, authenticated }; }
+    if authenticated || code != "50119" { return OkxChecked { answer, verdict, host: first.1, authenticated }; }
     let request = ask(then.0);
     let answer = transport.send(&request).await;
     let (verdict, authenticated, _) = okx_verdict(&answer, kind, request.url().as_str());
