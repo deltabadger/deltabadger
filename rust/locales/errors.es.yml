@@ -61,6 +61,10 @@ es:
         okx_ip_not_trusted: "OKX ha rechazado esta clave desde nuestra dirección IP. Añade %{ip} a las direcciones IP de confianza de la clave."
         okx_ip_unknown_address: "la dirección IP pública de Deltabadger"
         okx_mode: "Cambia tu cuenta de OKX al modo Spot para operar con Deltabadger."
+        kraken_refused: "Kraken ha rechazado esta clave. Si la limitaste a ciertas direcciones IP, asegúrate de que la lista incluya la dirección IP indicada en los pasos y de que la clave tenga los permisos que allí se indican."
+        kraken_nonce: "Kraken no ha podido aceptar la comprobación esta vez. Inténtalo de nuevo. Si sigue pasando, puede que otra aplicación use la misma clave: crea una clave nueva solo para Deltabadger."
+        kraken_lockout: "Kraken ha pausado esta clave durante un rato tras demasiados intentos. Espera unos 20 minutos y vuelve a intentarlo."
+        kraken_busy: "Kraken está saturado o en mantenimiento ahora mismo. Inténtalo de nuevo dentro de unos minutos."
         api_key_already_exists: 'Ya existe una clave API para %{exchange_name}'
         withdrawal_rule_already_exists: 'Ya existe una regla de retiro para %{asset_symbol} en %{exchange_name}'
         withdrawal_address_not_listed: 'Esa dirección no está en la lista de direcciones de retiro autorizadas del exchange'

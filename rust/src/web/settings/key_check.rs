@@ -34,6 +34,8 @@ pub const KRAKEN_INVALID_KEY: [&str; 2] = ["EAPI:Invalid key", "EAPI:Invalid sig
 /// Exchanges::Binance::ERROR_CODES[:invalid_key].
 pub const BINANCE_INVALID_KEY: [i64; 3] = [-2008, -2014, -2015];
 pub const KRAKEN_PATH: &str = "/0/private/GetApiKeyInfo";
+/// `kraken_verdict`'s reading of an answer with no permission list.
+pub const KRAKEN_NO_PERMISSIONS: &str = "Kraken returned no permission list for this key";
 pub const BINANCE_PATH: &str = "/sapi/v1/account/apiRestrictions";
 
 /// Exchanges::Kraken::KEY_PERMISSIONS[key_type]: (required, forbidden). key_type as stored: 0 trading, 1 withdrawal, 2 read_only.
@@ -76,7 +78,7 @@ pub fn kraken_verdict(kind: i64, answer: &Result<HttpResponse, TransportError>) 
     }
     // ponytail: a `result` that is not an object makes 2.x's `dig` raise (a 500); here it is no permission list.
     let Some(Value::Array(held)) = data.get("result").and_then(|result| result.get("permissions")) else {
-        return Verdict::Failure("Kraken returned no permission list for this key".into());
+        return Verdict::Failure(KRAKEN_NO_PERMISSIONS.into());
     };
     let holds = |flag: &str| held.iter().any(|value| value.as_str() == Some(flag));
     let (required, forbidden) = kraken_permissions(kind);
@@ -921,7 +923,7 @@ pub(crate) async fn check_identified_captured(venue: &str, base: &str, client: r
             Ok(r) => crate::venue::http::diagnostic(Some(r.status), &r.body),
             Err(_) => crate::venue::http::diagnostic(None, ""),
         };
-        crate::engine::log(&format!("[OKX] API key check on host {}: {said}", checked.host.label()));
+        crate::engine::log(&format!("[OKX] API key check on host {}: {}", checked.host.label(), crate::venue::http::logged(transport.redact_diagnostic(&said),||match &checked.answer { Ok(r) => transport.redact_diagnostic(&crate::venue::http::summary(Some(r.status), &r.body)), Err(_) => crate::venue::http::summary(None, "") })));
         okx_region = checked.region();
         (checked.answer, checked.verdict)
     } else if scheme == Some(KeyCheck::Bingx) {
@@ -943,7 +945,25 @@ pub(crate) async fn check_identified_captured(venue: &str, base: &str, client: r
         Verdict::Failure(text) => Verdict::Failure(credentials.venue_text(&text)),
         other => other,
     }.validity(status, &body);
+    let validity = match validity {
+        Validity::Pending(mut d) if scheme == Some(KeyCheck::Kraken) && d.shown.is_none() => { d.shown = kraken_cause(&d.text); Validity::Pending(d) }
+        other => other,
+    };
     (validity, observed, okx_region)
+}
+
+/// What the user reads for a Kraken key check with no verdict, in plain words, when its answer names a known cause (the
+/// errors `kraken_verdict` joins, or its own reading of an answer with no permission list); None leaves the generic line.
+/// https://docs.kraken.com/exchange/guides/general/errors
+pub fn kraken_cause(text: &str) -> Option<String> {
+    // The errors as `kraken_verdict` joins them, or a non-2xx answer's body that carries them (`"error":["…"]`).
+    let has = |code: &str| text.split(", ").any(|e| e == code) || text.contains(&format!("\"{code}\""));
+    let key = if has("EGeneral:Permission denied") { "kraken_refused" }
+        else if has("EAPI:Invalid nonce") { "kraken_nonce" }
+        else if has("EGeneral:Temporary lockout") { "kraken_lockout" }
+        else if has("EService:Unavailable") || has("EService:Busy") { "kraken_busy" }
+        else { return None };
+    Some(format!("{}{key}", super::keys::SHOWN))
 }
 
 /// Whether the locale has `key` itself or a list under it, no fallback (`I18n.exists?(key, locale:, fallback: false)`).
@@ -1082,11 +1102,12 @@ impl OkxCause {
     /// The English sentence (logs and diagnostics); the user reads it in their language.
     pub fn text(&self) -> String { okx_refusal("en", &self.reason()).unwrap_or_default() }
 }
-/// An OKX refusal reason (`OkxCause::reason`) in `locale`; None for any other reason. Only an address that parses as one is
+/// An OKX refusal reason (`OkxCause::reason`) or a Kraken cause (`kraken_cause`) in `locale`; None for any other reason. Only an address that parses as one is
 /// shown.
 pub fn okx_refusal(locale: &str, reason: &str) -> Option<String> {
     let cause = reason.strip_prefix(super::keys::SHOWN)?;
     let (key, ip) = cause.split_once('\u{1}').map_or((cause, None), |(key, ip)| (key, ip.parse::<std::net::IpAddr>().ok()));
+    if matches!(key, "kraken_refused" | "kraken_nonce" | "kraken_lockout" | "kraken_busy") { return Some(i18n::text(locale, &format!("errors.{key}"), &[])); }
     if !matches!(key, "okx_region" | "okx_demo" | "okx_ip_not_trusted" | "okx_mode") { return None; }
     let ip = ip.map_or_else(|| i18n::text(locale, "errors.okx_ip_unknown_address", &[]), |ip| ip.to_string());
     Some(i18n::text(locale, &format!("errors.{key}"), &[("ip", i18n::Arg::Text(&ip))]))

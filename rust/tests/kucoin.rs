@@ -661,7 +661,7 @@ async fn the_factory_builds_kucoin_through_its_proxy_with_the_keys_passphrase_pe
 #[test]
 fn the_kucoin_log_line_is_labelled_kucoin() {
     let t = http::ReqwestTransport::kucoin(http::client(), "KEY".into(), "SECRET".into(), "PASS".into());
-    assert_eq!(t.failure_line(&http::HttpResponse { status: 400, body: r#"{"code":"400100","msg":"x"}"#.into() }), "[KuCoin] HTTP 400; code 400100; venue response diagnostic omitted");
+    assert_eq!(t.failure_line(&http::HttpResponse { status: 400, body: r#"{"code":"400100","msg":"x"}"#.into() }), r#"[KuCoin] HTTP 400; {"code":"400100","msg":"x"}"#);
 }
 
 /// The engine reads the stored passphrase of a KuCoin key, as 2.x's ApiKey#passphrase gives it to the KuCoin client: an

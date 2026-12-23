@@ -54,6 +54,10 @@ da:
         okx_ip_not_trusted: "OKX afviste denne nøgle fra vores IP-adresse. Tilføj %{ip} til nøglens betroede IP-adresser."
         okx_ip_unknown_address: "Deltabadgers offentlige IP-adresse"
         okx_mode: "Skift din OKX-konto til Spot-tilstand for at handle med Deltabadger."
+        kraken_refused: "Kraken afviste denne nøgle. Hvis du har begrænset den til bestemte IP-adresser, så sørg for, at listen indeholder den IP-adresse, der står i trinene, og at nøglen har de tilladelser, der står der."
+        kraken_nonce: "Kraken kunne ikke tage imod tjekket denne gang. Prøv igen. Hvis det bliver ved, bruger en anden app måske den samme nøgle: opret en ny nøgle kun til Deltabadger."
+        kraken_lockout: "Kraken har sat denne nøgle på pause et stykke tid efter for mange forsøg. Vent omkring 20 minutter, og prøv så igen."
+        kraken_busy: "Kraken er overbelastet eller under vedligeholdelse lige nu. Prøv igen om et par minutter."
         api_key_already_exists: 'En API-nøgle for %{exchange_name} findes allerede'
         withdrawal_rule_already_exists: 'En udbetalingsregel for %{asset_symbol} på %{exchange_name} findes allerede'
         withdrawal_address_not_listed: 'Adressen står ikke på børsens liste over godkendte udbetalingsadresser'

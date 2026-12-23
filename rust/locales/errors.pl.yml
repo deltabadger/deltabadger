@@ -61,6 +61,10 @@ pl:
         okx_ip_not_trusted: "OKX odrzucił ten klucz z naszego adresu IP. Dodaj %{ip} do zaufanych adresów IP klucza."
         okx_ip_unknown_address: "publiczny adres IP Deltabadgera"
         okx_mode: "Przełącz konto OKX w tryb Spot, aby handlować z Deltabadgerem."
+        kraken_refused: "Kraken odrzucił ten klucz. Jeśli klucz jest ograniczony do wybranych adresów IP, upewnij się, że lista zawiera adres IP podany w krokach, a klucz ma wymienione tam uprawnienia."
+        kraken_nonce: "Kraken nie przyjął tym razem sprawdzenia. Spróbuj ponownie. Jeśli to się powtarza, być może inna aplikacja używa tego samego klucza: utwórz nowy klucz tylko dla Deltabadgera."
+        kraken_lockout: "Kraken wstrzymał ten klucz na jakiś czas po zbyt wielu próbach. Odczekaj około 20 minut i spróbuj ponownie."
+        kraken_busy: "Kraken jest teraz przeciążony albo trwa przerwa techniczna. Spróbuj ponownie za kilka minut."
         api_key_already_exists: 'Klucz API dla %{exchange_name} już istnieje'
         withdrawal_rule_already_exists: 'Reguła wypłaty dla %{asset_symbol} na %{exchange_name} już istnieje'
         withdrawal_address_not_listed: 'Tego adresu nie ma na liście dozwolonych adresów wypłat na giełdzie'

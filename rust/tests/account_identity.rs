@@ -488,7 +488,8 @@ fn kucoins_uid_is_its_exports_uid_and_binances_is_its_exports_user_id() {
 fn kucoin_credentials() -> Credentials { Credentials { ibkr: None, okx_region: Default::default(), key: "kc-identity-key".into(), secret: "kc-secret".into(), passphrase: Some("kc-phrase".into()), redaction_values: vec![] } }
 
 /// The production transport: KuCoin's answer echoes the key, which the transport scrubs from the whole body, and the id is
-/// still read; error and malformed answers come to a failure that holds no id, and the logged line holds none either.
+/// still read; error and malformed answers come to a failure that holds no id. The logged line is the raw answer (log
+/// files carry it whole, Jan 2026-12-23), never a credential.
 #[tokio::test(flavor = "current_thread")]
 async fn the_production_transport_reads_the_id_before_it_scrubs_and_failures_carry_no_id() {
     use wiremock::{matchers::{header, method, path}, Mock, MockServer, ResponseTemplate};
@@ -509,7 +510,7 @@ async fn the_production_transport_reads_the_id_before_it_scrubs_and_failures_car
         let observed = identity::read_live(KUCOIN, &server.uri(), deltabadger::venue::http::client(), &creds).await.unwrap();
         assert!(matches!(&observed, Observed::Failed(code) if !code.contains(A)), "{status}: {observed:?}");
         let line = transport.failure_line(&deltabadger::venue::http::HttpResponse { status, body });
-        assert!(!line.contains(A), "{line}");
+        assert!(line.contains(&format!("HTTP {status}")) && !line.contains(&creds.key) && !line.contains(&creds.secret), "{line}");
     }
 }
 

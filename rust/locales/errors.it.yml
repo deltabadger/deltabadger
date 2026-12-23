@@ -61,6 +61,10 @@ it:
         okx_ip_not_trusted: "OKX ha rifiutato questa chiave dal nostro indirizzo IP. Aggiungi %{ip} agli indirizzi IP attendibili della chiave."
         okx_ip_unknown_address: "l'indirizzo IP pubblico di Deltabadger"
         okx_mode: "Passa il tuo conto OKX alla modalità Spot per fare trading con Deltabadger."
+        kraken_refused: "Kraken ha rifiutato questa chiave. Se l'hai limitata a determinati indirizzi IP, assicurati che l'elenco includa l'indirizzo IP indicato nei passaggi e che la chiave abbia i permessi elencati lì."
+        kraken_nonce: "Kraken non è riuscito ad accettare la verifica questa volta. Riprova. Se continua a succedere, forse un'altra app usa la stessa chiave: crea una nuova chiave solo per Deltabadger."
+        kraken_lockout: "Kraken ha sospeso questa chiave per un po' dopo troppi tentativi. Aspetta circa 20 minuti, poi riprova."
+        kraken_busy: "Kraken è sovraccarico o in manutenzione in questo momento. Riprova tra qualche minuto."
         api_key_already_exists: 'Una chiave API per %{exchange_name} esiste già'
         withdrawal_rule_already_exists: 'Una regola di prelievo per %{asset_symbol} su %{exchange_name} esiste già'
         withdrawal_address_not_listed: 'Questo indirizzo non è nell''elenco degli indirizzi di prelievo autorizzati dell''exchange'

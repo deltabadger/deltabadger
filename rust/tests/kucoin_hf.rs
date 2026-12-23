@@ -669,7 +669,7 @@ fn kucoin_hf_independent_hmac_vectors_include_delete_query_and_exact_body() {
 }
 
 /// An account-mode refusal is Rust's own text: it is the key check's log line (and the validator job's stored reason),
-/// while a venue's diagnostic keeps omitting its body.
+/// while a venue's diagnostic logs its whole body (and Rust's own reading of it), and stores only its status and code.
 #[test]
 fn an_account_mode_refusal_is_the_key_checks_log_line() {
     use deltabadger::web::settings::validator::Diagnostic;
@@ -677,9 +677,9 @@ fn an_account_mode_refusal_is_the_key_checks_log_line() {
     let refusal = Diagnostic { text: text.clone(), status: None, body: String::new(), refusal: true, shown: None };
     assert_eq!(refusal.log_text(), text);
     let venue = Diagnostic { text: "venue text".into(), status: Some(500), body: r#"{"code":7}"#.into(), refusal: false, shown: None };
-    assert!(!venue.log_text().contains("venue text"));
     // No venue label of its own: the key check's line names the venue (a KuCoin or IBKR check never says "[Alpaca]").
-    assert_eq!(venue.log_text(), "HTTP 500; code 7; venue response diagnostic omitted");
+    assert_eq!(venue.log_text(), r#"HTTP 500; {"code":7}; venue text"#);
+    assert_eq!(venue.summary(), "HTTP 500; code 7; venue response diagnostic omitted");
 }
 
 /// O03: every HF signing vector through the real transport. The sent URL (form-encoded, in the given order), the exact

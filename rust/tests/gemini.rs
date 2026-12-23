@@ -91,7 +91,7 @@ async fn the_transport_sends_an_empty_body_with_the_params_signed_in_the_payload
 #[test]
 fn the_gemini_log_line_is_labelled_gemini() {
     let t = http::ReqwestTransport::gemini(http::client(), "KEY".into(), "SECRET".into());
-    assert_eq!(t.failure_line(&http::HttpResponse { status: 400, body: r#"{"result":"error"}"#.into() }), "[Gemini] HTTP 400; venue response diagnostic omitted");
+    assert_eq!(t.failure_line(&http::HttpResponse { status: 400, body: r#"{"result":"error"}"#.into() }), r#"[Gemini] HTTP 400; {"result":"error"}"#);
 }
 
 // ---- reads (Exchanges::Gemini#get_bid_ask_price / #get_last_price / #get_balances / #get_tickers_prices)
