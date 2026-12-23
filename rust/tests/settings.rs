@@ -4459,6 +4459,26 @@ async fn validator_job_sends_a_venue_key_check_through_its_stored_proxy(){
     proxy.verify().await;
 }
 
+/// Kraken's GetApiKeyInfo answers with the key itself (`result.apiKey`), and its account's IBAN: the transport scrubs that
+/// answer whole, so the verdict is read from it as it came. A correct key echoed back is correct (a 200 with the key in it
+/// used to fail every check: "HTTP 200; venue response diagnostic omitted").
+#[tokio::test(flavor="current_thread")]
+async fn a_kraken_key_check_that_echoes_the_key_reads_its_permissions(){
+    use deltabadger::{jobs::{Job,Cx,Db,Outcome},sync::jobs::Validator};
+    let (venue,proxy)=(MockServer::start().await,MockServer::start().await);
+    Mock::given(method("POST")).and(path("/0/private/GetApiKeyInfo")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"error":[],"result":{
+        "apiKeyName":"deltabadger","apiKey":"test-key","nonce":"1798031481000","nonceWindow":0,"iban":"AA11 N84G WWDB 3PKD","validUntil":"0",
+        "permissions":["query-funds","query-open-trades","query-closed-trades","modify-trades","close-trades","query-ledger"]}}))).expect(1).mount(&proxy).await;
+    let h=Harness::new(venue.uri()).await;
+    h.c.execute("UPDATE exchanges SET type='Exchanges::Kraken',name='Kraken' WHERE id=?1",[h.seed.exchange_id]).unwrap();
+    h.c.execute("UPDATE api_keys SET status=0,key=?1,secret=?2 WHERE id=?3",(h.app.cipher.encrypt("test-key"),h.app.cipher.encrypt("dGVzdC1zZWNyZXQ="),h.seed.api_key_id)).unwrap();
+    deltabadger::app_config::set(&h.c,&h.app.cipher,"proxy_kraken",&proxy.uri(),h.app.now()).unwrap();
+    let cx=Cx{db:Db::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone()),clock:h.clock.as_ref(),wakers:h.app.job_wakers().unwrap()};
+    assert_eq!(Validator{venues:LocalVenues(venue.uri()),key_id:h.seed.api_key_id}.run(cx,vec![]).await,Outcome::Done);
+    assert_eq!(h.c.query_row("SELECT status FROM api_keys WHERE id=?1",[h.seed.api_key_id],|r|r.get::<_,i64>(0)).unwrap(),1,"the echoed key is correct");
+    proxy.verify().await;
+}
+
 /// D-KUCOIN-HF-MODE: on an HF account a trading key needs KuCoin's Spot permission, and on a Unified Trading Account
 /// (UTA U4) its Unified permission, read from one GET /api/v1/user/api-key (the identity read): without it the owner
 /// reads the existing missing-permission line; an answer that cannot be read is the existing failure. On UTA the classic
