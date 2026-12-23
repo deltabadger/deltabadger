@@ -61,6 +61,10 @@ en:
         okx_ip_not_trusted: "OKX refused this key from our IP address. Add %{ip} to the key's Trusted IP addresses."
         okx_ip_unknown_address: "the public IP address Deltabadger uses to reach OKX"
         okx_mode: "Switch your OKX account to Spot mode to trade with Deltabadger."
+        kraken_refused: "Kraken refused this key. If you limited it to certain IP addresses, make sure the list includes the IP address shown in the steps, and that the key has the permissions listed there."
+        kraken_nonce: "Kraken couldn't accept the check this time. Try again. If it keeps happening, another app may be using the same key: create a new key just for Deltabadger."
+        kraken_lockout: "Kraken has paused this key for a while after too many attempts. Wait about 20 minutes, then try again."
+        kraken_busy: "Kraken is busy or under maintenance right now. Try again in a few minutes."
         api_key_already_exists: 'An API key for %{exchange_name} already exists'
         withdrawal_rule_already_exists: 'A withdrawal rule for %{asset_symbol} on %{exchange_name} already exists'
         withdrawal_address_not_listed: 'That address is not on the exchange''s withdrawal allowlist'

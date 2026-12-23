@@ -4479,6 +4479,46 @@ async fn a_kraken_key_check_that_echoes_the_key_reads_its_permissions(){
     proxy.verify().await;
 }
 
+/// A Kraken key check with no verdict: the log line carries Kraken's whole answer (Jan 2026-12-23: log files carry the
+/// raw information), and the page names a cause Kraken stated in plain words, in the user's language; any other answer
+/// keeps the generic line.
+#[tokio::test(flavor="current_thread")]
+async fn a_kraken_key_check_logs_the_answer_and_names_a_known_cause(){
+    let generic="Failed to validate API key permissions";
+    let cases=[
+        (200,r#"{"error":["EGeneral:Permission denied"]}"#,"en","Kraken refused this key","EGeneral:Permission denied"),
+        (200,r#"{"error":["EAPI:Invalid nonce"]}"#,"en","another app may be using the same key","EAPI:Invalid nonce"),
+        (200,r#"{"error":["EGeneral:Temporary lockout"]}"#,"en","about 20 minutes","EGeneral:Temporary lockout"),
+        (200,r#"{"error":["EService:Unavailable"]}"#,"en","Try again in a few minutes","EService:Unavailable"),
+        (200,r#"{"error":["EGeneral:Temporary lockout"]}"#,"de","etwa 20 Minuten","EGeneral:Temporary lockout"),
+        (200,r#"{"error":["EGeneral:Something new"]}"#,"en",generic,"EGeneral:Something new"),
+        (503,"","en",generic,"HTTP 503; empty body"),
+    ];
+    for (n,(status,body,locale,says,logged)) in cases.into_iter().enumerate() {
+        let server=MockServer::start().await;
+        Mock::given(method("POST")).and(path("/0/private/GetApiKeyInfo")).respond_with(ResponseTemplate::new(status).set_body_string(body)).expect(1).mount(&server).await;
+        let mut h=Harness::new(server.uri()).await;
+        h.c.execute("INSERT INTO exchanges(name,type,available,created_at,updated_at) VALUES('Kraken','Exchanges::Kraken',1,'2026-01-01','2026-01-01')",[]).unwrap();
+        let kraken=h.c.last_insert_rowid();
+        let env=web::env(web::SECRET);
+        h.app=App::new(Config::from_env(&env).unwrap(),&env,rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.clock.clone()).unwrap()
+            .with_figure_source(deltabadger::web::figure::loading::Source::Disabled).unwrap().with_venue_key_url("Exchanges::Kraken",&server.uri()).unwrap()
+            .with_settings_key_boundary(deltabadger::venue::alpaca::Hosts::all(&server.uri()),h.logs.clone()).unwrap();
+        let scheduler=deltabadger::jobs::Scheduler::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone(),vec![],None);
+        h.app.attach_jobs(scheduler.wakers()).unwrap();
+        h.c.execute("UPDATE users SET locale=?1",[locale]).unwrap();
+        h.browser.get(&h.app,&format!("/tracker/add_api_key/new?exchange_id={kraken}&key_type=read_only")).await;
+        let posted=[("exchange_id",kraken.to_string()),("key_type","read_only".into()),("api_key[key]","kraken-key".into()),("api_key[secret]","a3Jha2VuLXNlY3JldA==".into())];
+        let posted:Vec<(&str,&str)>=posted.iter().map(|(k,v)|(*k,v.as_str())).collect();
+        let response=h.submit("POST",&format!("/tracker/add_api_key?exchange_id={kraken}&key_type=read_only"),&posted,Csrf::Header).await;
+        assert!(response.body.contains(says),"case {n}: {}",response.body);
+        if says!=generic {assert!(!response.body.contains(generic)&&!response.body.contains(logged),"case {n}: never Kraken's own code on the page");}
+        let logs=h.logs.0.lock().unwrap().join("\n");
+        assert!(logs.contains(logged)&&!logs.contains("kraken-key")&&!logs.contains("a3Jha2VuLXNlY3JldA=="),"case {n}: {logs}");
+        server.verify().await;
+    }
+}
+
 /// D-KUCOIN-HF-MODE: on an HF account a trading key needs KuCoin's Spot permission, and on a Unified Trading Account
 /// (UTA U4) its Unified permission, read from one GET /api/v1/user/api-key (the identity read): without it the owner
 /// reads the existing missing-permission line; an answer that cannot be read is the existing failure. On UTA the classic

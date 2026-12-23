@@ -333,7 +333,38 @@ fn the_relabelled_log_line_is_redacted_as_a_whole() {
     assert!(!line.contains("[Kraken] HTTP 500"), "{line}");
     assert_eq!(line, deltabadger::crypto::VENUE_TEXT_REDACTED);
     let plain = ReqwestTransport::new(http::client(), "KEY".into(), "SECRET".into()).kraken();
-    assert_eq!(plain.failure_line(&http::HttpResponse { status: 500, body: String::new() }), "[Kraken] HTTP 500; venue response diagnostic omitted");
+    assert_eq!(plain.failure_line(&http::HttpResponse { status: 500, body: String::new() }), "[Kraken] HTTP 500; empty body");
+}
+
+/// Log files carry the venue's whole answer, scrubbed first and only then escaped and cut: a credential across the cut
+/// is still found (the line falls back to status and code), one answer stays one line, and echoed request signatures and
+/// bearer tokens are blanked.
+#[test]
+fn a_failure_line_carries_the_whole_answer_scrubbed_before_it_is_cut() {
+    let t = ReqwestTransport::new(http::client(), "KEY-1".into(), "SECRET-1".into()).kraken();
+    let line = t.failure_line(&http::HttpResponse { status: 502, body: "{\"error\":[\"EService:Busy\"]}\n<html>\u{1b}</html>".into() });
+    assert_eq!(line, r#"[Kraken] HTTP 502; {"error":["EService:Busy"]}\n<html>\u{1b}</html>"#);
+    let long = format!("{{\"code\":7,\"pad\":\"{}SECRET-1\"}}", "x".repeat(http::LOG_LINE_LIMIT - 20));
+    let line = t.failure_line(&http::HttpResponse { status: 500, body: long });
+    assert_eq!(line, "[Kraken] HTTP 500; code 7; venue response diagnostic omitted", "a secret past the cut is still scrubbed");
+    let line = t.failure_line(&http::HttpResponse { status: 500, body: "y".repeat(http::LOG_LINE_LIMIT * 2) });
+    assert!(line.len() <= http::LOG_LINE_LIMIT && line.ends_with("bytes more)"), "{line}");
+    assert_eq!(http::log_line("GET /api/v3/order?symbol=X&signature=abc123&recvWindow=5000 Authorization: Bearer eyJ.a.b, design=x"),
+               "GET /api/v3/order?symbol=X&signature=[omitted]&recvWindow=5000 Authorization: Bearer [omitted], design=x");
+    assert_eq!(http::log_line(r#"{"auth":"bearer   eyJ.c.d","q":"Signature=\"s1 s2\"; next"}"#), r#"{"auth":"bearer [omitted]","q":"Signature=[omitted]; next"}"#);
+}
+
+/// Kraken's errors that name a cause the user can act on; any other answer is the generic line.
+#[test]
+fn kraken_causes_are_read_from_its_error_codes_only() {
+    use deltabadger::web::settings::key_check::{kraken_cause, okx_refusal};
+    for (text, shown) in [("EGeneral:Permission denied", true), ("EAPI:Invalid nonce", true), ("EGeneral:Temporary lockout", true),
+                          ("EService:Unavailable", true), ("EService:Busy", true), ("EGeneral:Invalid arguments, EService:Busy", true),
+                          (r#"{"error":["EService:Unavailable"]}"#, true), ("EGeneral:Permission denied:extra", false), ("EAPI:Invalid key", false), ("Kraken returned no permission list for this key", false), ("", false)] {
+        let cause = kraken_cause(text);
+        assert_eq!(cause.is_some(), shown, "{text}");
+        if let Some(cause) = cause { assert!(okx_refusal("en", &cause).is_some_and(|t| t.starts_with("Kraken")), "{text}"); }
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

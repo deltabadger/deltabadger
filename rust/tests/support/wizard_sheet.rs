@@ -41,6 +41,17 @@ fn opens(line: &Value, tag: &str) -> bool { let l = text(line).trim_start(); l.s
 fn has_class(line: &Value, tag: &str, class: &str) -> bool { opens(line, tag) && attr(text(line), "class").is_some_and(|c| c.split(' ').any(|c| c == class)) }
 fn depth(line: &Value) -> usize { let l = text(line); (l.len() - l.trim_start().len()) / 2 }
 /// A text node's text (html::normalize writes it quoted).
+/// A Kraken key check's reason in plain words (`key_check::kraken_cause`) where 2.x flashed its generic failure: the same
+/// refusal, said better (Jan 2026-12-23). True when `reason` is one of those reasons and `flashed` holds 2.x's generic line,
+/// both in one locale.
+fn kraken_cause_for_generic(reason: &str, flashed: &str) -> bool {
+    use deltabadger::web::i18n;
+    deltabadger::web::locale::LOCALES.iter().any(|locale| {
+        ["kraken_refused", "kraken_nonce", "kraken_lockout", "kraken_busy"].iter().any(|key| i18n::text(locale, &format!("errors.{key}"), &[]) == reason)
+            && flashed.contains(&i18n::text(locale, "errors.api_key_permission_validation_failed", &[]))
+    })
+}
+
 fn words(line: &Value) -> Option<String> {
     let l = text(line).trim();
     l.starts_with('"').then(|| serde_json::from_str::<String>(l).unwrap_or_else(|_| l.trim_matches('"').to_string()).trim().to_string()).filter(|t| !t.is_empty())
@@ -609,7 +620,8 @@ pub fn wizard_sheet(path: &str, flow: Option<&str>, v2: &mut Value, rust: &mut V
     if let Some(reason) = refused {
         let flash = positions(theirs, 0, theirs.len(), |l| opens(l, "turbo-stream") && attr(text(l), "target").as_deref() == Some("flash")).first().copied()
             .ok_or("a refusal under the fields where 2.x flashed nothing")?;
-        if !(flash..subtree_end(theirs, flash)).any(|i| words(&theirs[i]).as_deref() == Some(reason.as_str())) {
+        let flashed = (flash..subtree_end(theirs, flash)).filter_map(|i| words(&theirs[i])).collect::<Vec<_>>().join(" ");
+        if !(flash..subtree_end(theirs, flash)).any(|i| words(&theirs[i]).as_deref() == Some(reason.as_str())) && !kraken_cause_for_generic(&reason, &flashed) {
             return Err(format!("the refusal under the fields, {reason:?}, is not 2.x's flash"));
         }
         cut(theirs, flash);
@@ -843,7 +855,8 @@ fn refused(theirs: &mut Vec<Value>, ours: &mut Vec<Value>, at: usize) -> Result<
     let end = subtree_end(ours, at);
     let error = positions(ours, at, end, |l| has_class(l, "p", "sform__error")).first().copied().ok_or("a sheet refusal with no reason under its fields")?;
     let reason = (error + 1..subtree_end(ours, error)).filter_map(|i| words(&ours[i])).collect::<Vec<_>>().join(" ");
-    if reason.is_empty() || !theirs.iter().filter_map(words).collect::<Vec<_>>().join(" ").contains(&reason) { return Err(format!("the sheet's reason \"{reason}\" is not 2.x's flash")) }
+    let flashed = theirs.iter().filter_map(words).collect::<Vec<_>>().join(" ");
+    if reason.is_empty() || !(flashed.contains(&reason) || kraken_cause_for_generic(&reason, &flashed)) { return Err(format!("the sheet's reason \"{reason}\" is not 2.x's flash")) }
     *theirs = vec![json!("<x-sheet-refusal></x-sheet-refusal>")];
     *ours = vec![json!("<x-sheet-refusal></x-sheet-refusal>")];
     Ok(1)

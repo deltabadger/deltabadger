@@ -912,9 +912,9 @@ fn sync_by_hand(env: &dyn Fn(&str) -> Option<String>) -> i32 {
             Outcome::Done => println!("{name}: done"),
             // An import larger than one run reads: what was read is stored, and the next run continues.
             Outcome::NothingNew => println!("{name}: not complete yet: run it again to continue"),
-            Outcome::Failed(_) | Outcome::Transient(_) | Outcome::RateLimited(_) => {
-                // Fixed text only; never a venue body.
-                deltabadger::eline!("deltabadger: {name} failed: venue diagnostic omitted");code=EXIT_ENGINE_ERROR;
+            Outcome::Failed(m) | Outcome::Transient(m) | Outcome::RateLimited(m) => {
+                // The job's stored error, scrubbed when it was recorded: operator output, as a log line.
+                deltabadger::eline!("deltabadger: {name} failed: {}",deltabadger::venue::http::log_line(&m));code=EXIT_ENGINE_ERROR;
             }
         }
     }

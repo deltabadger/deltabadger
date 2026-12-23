@@ -54,6 +54,10 @@ sk:
         okx_ip_not_trusted: "OKX tento kľúč z našej IP adresy odmietol. Pridajte %{ip} medzi dôveryhodné IP adresy kľúča."
         okx_ip_unknown_address: "verejnú IP adresu Deltabadgera"
         okx_mode: "Prepnite účet OKX do režimu Spot, aby ste mohli obchodovať s Deltabadgerom."
+        kraken_refused: "Kraken tento kľúč odmietol. Ak ste ho obmedzili na určité IP adresy, skontrolujte, či zoznam obsahuje IP adresu uvedenú v krokoch a či má kľúč oprávnenia, ktoré sú tam uvedené."
+        kraken_nonce: "Kraken tentoraz kontrolu neprijal. Skúste to znova. Ak sa to opakuje, možno rovnaký kľúč používa iná aplikácia: vytvorte nový kľúč len pre Deltabadger."
+        kraken_lockout: "Kraken po príliš veľa pokusoch tento kľúč na chvíľu pozastavil. Počkajte asi 20 minút a skúste to znova."
+        kraken_busy: "Kraken je teraz preťažený alebo prebieha údržba. Skúste to o pár minút znova."
         api_key_already_exists: 'API kluc pre %{exchange_name} uz existuje'
         withdrawal_rule_already_exists: 'Pravidlo pre vyber %{asset_symbol} na %{exchange_name} uz existuje'
         withdrawal_address_not_listed: 'Táto adresa nie je na zozname povolených adries na výber na burze'

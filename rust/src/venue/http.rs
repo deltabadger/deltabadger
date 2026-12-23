@@ -267,7 +267,8 @@ impl ReqwestTransport {
     /// could rebuild a credential). `diagnostic` is shadowed by the labelling closure so the pinned sink line stays verbatim.
     pub fn failure_line(&self, response: &HttpResponse) -> String {
         let diagnostic = |status: Option<u16>, body: &str| format!("[{}] {}", self.wire.label(), diagnostic(status, body));
-        self.redact_diagnostic(&diagnostic(Some(response.status),&response.body))
+        logged(self.redact_diagnostic(&diagnostic(Some(response.status),&response.body)),
+               ||self.redact_diagnostic(&format!("[{}] {}",self.wire.label(),summary(Some(response.status),&response.body))))
     }
     /// Answers every request with NotSent and sends nothing (a venue this build must not reach).
     pub fn refused(reason: &str) -> Self { Self { client: client(), key: String::new(), secret: String::new(), passphrase: String::new(), refused: Some(reason.into()),sensitive:Vec::new(), clock: std::sync::Arc::new(crate::engine::SystemClock), wire: Wire::Alpaca, ibkr: None } }
@@ -553,14 +554,69 @@ impl Transport for ScriptedTransport {
 }
 
 
-/// R1: free-text venue bodies never enter a log, regardless of their encoding. No venue label: the caller's line names
-/// the venue (a key check's line said "[Interactive Brokers] … [Alpaca] HTTP unavailable").
+/// A log line's account of a venue answer: the status and the whole reply as it came (Jan, 2026-12-23: log files carry the
+/// raw information; the user reads plain language elsewhere). Every sink scrubs the finished line of known credentials,
+/// then passes it through `log_line`. No venue label: the caller's line names the venue.
 pub fn diagnostic(status: Option<u16>, body: &str) -> String {
-    // A numeric code, or one sent as a string of 1-8 ASCII digits (OKX, KuCoin): logged as the number; any other text is
-    // the venue's and is never logged.
+    let status=match status{Some(v)=>v.to_string(),None=>"unavailable".into()};
+    if body.trim().is_empty() { format!("HTTP {status}; empty body") } else { format!("HTTP {status}; {body}") }
+}
+
+/// The short account of an answer that is stored (a key's or a job's last error) and so can reach a page: its status and
+/// a numeric code (1-8 ASCII digits sent as a string count: OKX, KuCoin), never the venue's text.
+pub fn summary(status: Option<u16>, body: &str) -> String {
     let digits=|c:&str|(1..=8).contains(&c.len())&&c.bytes().all(|b|b.is_ascii_digit());
     let code=match serde_json::from_str::<Value>(body){
         Ok(v)=>v.get("code").and_then(|c|c.as_u64().or_else(||c.as_str().filter(|c|digits(c)).and_then(|c|c.parse().ok()))),Err(_)=>None};
     let status=match status{Some(v)=>v.to_string(),None=>"unavailable".into()};
     match code { Some(code)=>format!("HTTP {status}; code {code}; venue response diagnostic omitted"), None=>format!("HTTP {status}; venue response diagnostic omitted") }
+}
+
+/// A log line of `full` (already scrubbed): when the scrub found a credential in it and replaced it whole, the line is the
+/// scrubbed `summary` instead (the status and code still say something); then `log_line`.
+pub fn logged(full: String, summary: impl FnOnce() -> String) -> String {
+    log_line(&if full == crate::crypto::VENUE_TEXT_REDACTED { summary() } else { full })
+}
+
+/// The longest venue account one log line carries, in bytes.
+pub const LOG_LINE_LIMIT: usize = 4096;
+
+/// A scrubbed line made fit for a log, after the scrub (a cut before it could leave a credential's prefix the scrub cannot
+/// match): request signatures a reply echoes (`signature=`, `sign=`, `signed=` values, `Bearer` tokens) blanked, control
+/// characters escaped so one answer stays one line, and the line cut at `LOG_LINE_LIMIT` bytes.
+pub fn log_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(LOG_LINE_LIMIT + 32));
+    let mut rest = text;
+    'scan: while !rest.is_empty() {
+        for marker in ["signature=", "sign=", "signed=", "bearer "] {
+            let word = marker != "bearer ";
+            if rest.get(..marker.len()).is_some_and(|head| head.eq_ignore_ascii_case(marker))
+                && !(word && out.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')) {
+                out.push_str(&rest[..marker.len()]);
+                out.push_str("[omitted]");
+                let value = rest[marker.len()..].trim_start_matches(' ');
+                // A quoted value runs to its closing quote; a bare one to the first delimiter.
+                let end = match value.chars().next() {
+                    // Quoted inside JSON text: `\"…\"`.
+                    Some('\\') if value[1..].starts_with('"') => value[2..].find("\\\"").map_or(value.len(), |i| i + 4),
+                    Some(q @ ('"' | '\'')) => value[1..].find(q).map_or(value.len(), |i| i + 2),
+                    _ => value.find(|c: char| matches!(c, '&' | '"' | '\'' | ',' | ')' | '}' | ';') || c.is_whitespace()).unwrap_or(value.len()),
+                };
+                rest = &value[end..];
+                continue 'scan;
+            }
+        }
+        let c = rest.chars().next().expect("not empty");
+        match c { '\n' => out.push_str("\\n"), '\r' => out.push_str("\\r"), '\t' => out.push_str("\\t"),
+                  c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)), c => out.push(c) }
+        rest = &rest[c.len_utf8()..];
+    }
+    if out.len() <= LOG_LINE_LIMIT { return out; }
+    // The suffix counts towards the limit: at most 20 bytes ("… (" + a usize + " bytes more)" ≤ 4 + 20 + 12).
+    let mut cut = LOG_LINE_LIMIT - 36;
+    while !out.is_char_boundary(cut) { cut -= 1; }
+    let more = out.len() - cut;
+    out.truncate(cut);
+    out.push_str(&format!("… ({more} bytes more)"));
+    out
 }

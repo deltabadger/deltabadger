@@ -1376,7 +1376,7 @@ fn sync_by_hand_takes_the_engine_lock_and_refuses_while_v2_or_an_engine_holds_it
         let out = cli(dir.path(), &["sync", kind]).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{kind}: {}", stderr(&out));
         let job = if kind == "ledger" { "ledger_sync:1" } else { "balance_sync:1" };
-        assert!(stderr(&out).contains(&format!("{job} failed: venue diagnostic omitted")), "{kind}: {}", stderr(&out));
+        assert!(stderr(&out).contains(&format!("{job} failed: api key 1 is unreadable")), "{kind}: {}", stderr(&out));
     }
     let c = Connection::open(dir.path().join("production.sqlite3")).unwrap();
     assert_eq!(c.query_row("SELECT last_sync_error FROM api_keys", [], |r| r.get::<_, Option<String>>(0)).unwrap(), None, "an unreadable key is this install's fault, not the key's");
@@ -1388,7 +1388,7 @@ fn sync_by_hand_takes_the_engine_lock_and_refuses_while_v2_or_an_engine_holds_it
     let out = cli(dir.path(), &["sync", "balances"]).output().unwrap();
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string()), (Some(0), "no Alpaca key to sync".to_string()), "{}", stderr(&out));
     let out = cli(dir.path(), &["sync", "ledger", "1"]).output().unwrap();
-    assert!(out.status.code() == Some(2) && stderr(&out).contains("ledger_sync:1 failed: venue diagnostic omitted"), "{}", stderr(&out));
+    assert!(out.status.code() == Some(2) && stderr(&out).contains("ledger_sync:1 failed: api key 1 is unreadable"), "{}", stderr(&out));
 }
 
 /// On an install the engine refuses (here a working bot with no quote amount), a ledger sync still writes what is not the

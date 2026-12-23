@@ -844,7 +844,7 @@ impl<C:Connect> Job for Validator<C>{
         let status=result.map(|result|match result{Validity::Correct|Validity::Account(_)=>(1,None),Validity::PendingActivation=>(3,None),
             Validity::Incorrect=>{crate::engine::log(&format!("[{name}] API key validation: incorrect key"));(2,Some("incorrect key".to_string()))},
             Validity::Permissions{..}=>(2,Some("incorrect key".to_string())),
-            Validity::Pending(e)=>{let safe=crate::web::settings::keys::scrub(&e.log_text(),&values);crate::engine::log(&format!("[{name}] API key validation failed: {safe}"));(0,Some(safe))}});
+            Validity::Pending(e)=>{let stored=crate::web::settings::keys::scrub(&e.summary(),&values);let logged=crate::venue::http::logged(crate::web::settings::keys::scrub(&e.log_text(),&values),||stored.clone());crate::engine::log(&format!("[{name}] API key validation failed: {logged}"));(0,Some(stored))}});
         // D-IBKR-INCONCLUSIVE: an IBKR check with no verdict (IBKR down, a timeout, a busy login) writes nothing. 2.x writes
         // pending_validation, and nothing would validate the key again: it would leave every sync and the startup validation.
         if exchange==crate::venue::ibkr::IBKR && status.value.0==0 { return crate::engine::model::Produced::new(Outcome::Failed(status.value.1.clone().unwrap_or_default()),status.origin().clone()); }
@@ -966,7 +966,7 @@ impl<C: Connect> Job for IbkrActivation<C> {
                     Validity::Account(_) | Validity::Correct => 1,
                     Validity::Incorrect | Validity::Permissions { .. } => 2,
                     Validity::PendingActivation => continue,
-                    Validity::Pending(e) => { log(&format!("activation check failed: {}", crate::web::settings::keys::scrub(&e.log_text(), &values))); continue }
+                    Validity::Pending(e) => { log(&format!("activation check failed: {}", crate::venue::http::logged(crate::web::settings::keys::scrub(&e.log_text(), &values), || crate::web::settings::keys::scrub(&e.summary(), &values)))); continue }
                 };
                 let account = match &result.value { Validity::Account(a) => Some(a.clone()), _ => None };
                 // A key whose state the check would not change is left as it is (a waiting or refused key stays unlogged).
@@ -1022,7 +1022,7 @@ impl<C: Connect> Job for IbkrActivation<C> {
                 let account = match &result.value {
                     Validity::Account(a) => a.clone(),
                     Validity::PendingActivation => continue,
-                    Validity::Pending(e) => { log(&format!("activation check failed: {}", crate::web::settings::keys::scrub(&e.log_text(), &values))); continue }
+                    Validity::Pending(e) => { log(&format!("activation check failed: {}", crate::venue::http::logged(crate::web::settings::keys::scrub(&e.log_text(), &values), || crate::web::settings::keys::scrub(&e.summary(), &values)))); continue }
                     _ => { log("is incorrect: IBKR names no single account this connection can use"); continue }
                 };
                 let (verdict, revision, at) = (handle.taken(), r.revision, cx.clock.now());

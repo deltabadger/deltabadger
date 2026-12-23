@@ -562,7 +562,7 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
             let redaction_material = values;
             app.settings_key_logger.warn(&format!(
                 "[{venue_name}] API key validation failed: {}",
-                scrub(&diagnostic.log_text(),&redaction_material)
+                crate::venue::http::logged(scrub(&diagnostic.log_text(),&redaction_material),||scrub(&diagnostic.summary(),&redaction_material))
             ));
             Some(diagnostic.shown.as_ref().map_or(Submitted::Failed,|text|Submitted::Refused(text.clone())))
         }
@@ -1417,7 +1417,7 @@ pub(crate) async fn revalidate(app:&App,id:i64)->Result<Option<String>,WebError>
     let status=result.map(|result|match result {Validity::Correct|Validity::Account(_)=>1,Validity::PendingActivation=>3,Validity::Incorrect=>2,Validity::Permissions{..}=>{
         app.settings_key_logger.warn(&format!("[{name}] API key validation: permissions do not match the steps"));2
     },Validity::Pending(ref e)=>{
-        app.settings_key_logger.warn(&format!("[{name}] API key validation failed: {}",scrub(&e.log_text(),&values)));0
+        app.settings_key_logger.warn(&format!("[{name}] API key validation failed: {}",crate::venue::http::logged(scrub(&e.log_text(),&values),||scrub(&e.summary(),&values))));0
     }});
     // D-IBKR-INCONCLUSIVE (as the validator job): an IBKR check with no verdict leaves the key as it is.
     if venue==crate::venue::ibkr::IBKR && status.value==0 {return Ok(None)}

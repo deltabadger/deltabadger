@@ -374,7 +374,7 @@ async fn the_factory_builds_binance_through_its_proxy_with_the_exchanges_tickers
 #[test]
 fn the_binance_log_line_is_labelled_binance() {
     let t = http::ReqwestTransport::binance(http::client(), "KEY".into(), "SECRET".into());
-    assert_eq!(t.failure_line(&http::HttpResponse { status: 400, body: r#"{"code":-2010,"msg":"x"}"#.into() }), "[Binance] HTTP 400; venue response diagnostic omitted");
+    assert_eq!(t.failure_line(&http::HttpResponse { status: 400, body: r#"{"code":-2010,"msg":"x"}"#.into() }), r#"[Binance] HTTP 400; {"code":-2010,"msg":"x"}"#);
 }
 
 // ---- 6a: the sell side (Exchanges::Binance#get_bid_price, #market_sell / #limit_sell: `side.to_s.upcase`)

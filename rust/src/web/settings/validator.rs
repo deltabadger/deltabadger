@@ -81,14 +81,15 @@ pub(crate) type Checked=(crate::engine::model::Produced<Validity>,Option<crate::
 /// `shown`: the refusal reason the user reads in place of the generic failure (a typed OKX cause, `OkxCause::reason`).
 pub struct Diagnostic { pub text: String, pub status: Option<u16>, pub body: String, pub refusal: bool, pub shown: Option<String> }
 impl Diagnostic {
-    pub fn log_text(&self)->String { if self.refusal { return self.text.clone() } crate::venue::http::diagnostic(self.status,&self.body) }
-}
-// Retain numeric metadata only before the whole-text decision can discard a secret-bearing body.
-fn log_body(body:&str)->String{
-    match serde_json::from_str::<serde_json::Value>(body){
-        Ok(value)=>match value.get("code").and_then(serde_json::Value::as_u64){Some(code)=>serde_json::json!({"code":code}).to_string(),None=>String::new()},
-        Err(_)=>String::new(),
+    /// The log line's account: the venue's whole answer, and Rust's own reading of it where that adds something (a
+    /// transport failure, "Kraken returned no permission list"). Its callers scrub it, then `http::log_line`.
+    pub fn log_text(&self)->String {
+        if self.refusal { return self.text.clone() }
+        let answer=crate::venue::http::diagnostic(self.status,&self.body);
+        if self.text.trim().is_empty()||self.body.contains(self.text.as_str()) {answer} else {format!("{answer}; {}",self.text)}
     }
+    /// What is stored of it (a key's last error, a job's), which can reach a page: never the venue's text.
+    pub fn summary(&self)->String { if self.refusal { return self.text.clone() } crate::venue::http::summary(self.status,&self.body) }
 }
 fn pending(status:Option<u16>,body:&str,text:impl Into<String>)->Validity {
     Validity::Pending(Diagnostic{status,body:body.into(),text:text.into(),refusal:false, shown: None})
@@ -121,7 +122,8 @@ async fn check_observed(url: &str, key: &crate::crypto::Credentials, kind: i64, 
     // An answer whose body cannot be read is a transient non-verdict (Alpaca branch review r1 #4).
     let Ok(body) = response.text().await else { return Ok(pending(Some(status),"","validation request failed")) };
     *observed = crate::identity::alpaca_answer(status, &body);
-    let metadata=log_body(&body);
+    // The raw answer is the diagnostic's: every sink scrubs it, and a scrub that finds a credential falls back to its status and code.
+    let metadata=body.clone();
     let body=key.venue_text(&body);
     // D-ALPACA-STATUS-VERDICT (#710 slice 9, review r1 #3): the verdict is the status, never the text. Only a 401 on the key's
     // own host refuses it; a 5xx or a 429 saying "unauthorized" is the venue's trouble (2.x matched a read-only key's text).
@@ -152,7 +154,7 @@ async fn check_observed(url: &str, key: &crate::crypto::Credentials, kind: i64, 
         let status=response.status().as_u16();let successful=response.status().is_success();
         // A positions body that cannot be read keeps the account read before it: a transient verdict (review r1 #4).
         let Ok(text) = response.text().await else { return Ok(pending(Some(status),"","validation request failed")) };
-        let metadata=log_body(&text);
+        let metadata=text.clone();
         let text=key.venue_text(&text);
         if !successful {
             let value=serde_json::from_str::<serde_json::Value>(&text).ok();
