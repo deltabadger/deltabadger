@@ -799,9 +799,13 @@ pub(crate) async fn check_identified_captured(venue: &str, base: &str, client: r
     if scheme == Some(KeyCheck::Ibkr) { return (Validity::Pending(Diagnostic { text: "IBKR keys are checked through their handle".into(), status: None, body: String::new(), refusal: false, shown: None }), None, None); }
     let (answer, verdict) = if scheme == Some(KeyCheck::Kraken) {
         let transport = ReqwestTransport::new(client, credentials.key.clone(), credentials.secret.clone()).kraken().with_sensitive_values(redaction);
-        let answer = transport.send(&kraken_request(base)).await;
-        let verdict = kraken_verdict(kind, &answer);
-        (answer, verdict)
+        // GetApiKeyInfo's `result.apiKey` is the key itself, so `settle` replaces the whole answer: the verdict is read from
+        // the answer as it came, before that scrub. A failure's text, read from the raw answer, is scrubbed the same way.
+        let read = |status: u16, body: &str| kraken_verdict(kind, &Ok(HttpResponse { status, body: body.into() }));
+        match transport.send_observed(&kraken_request(base), &read).await {
+            Ok((answer, verdict)) => (Ok(answer), match verdict { Verdict::Failure(text) => Verdict::Failure(transport.redact_diagnostic(&text)), other => other }),
+            Err(error) => { let verdict = kraken_verdict(kind, &Err(error.clone())); (Err(error), verdict) }
+        }
     } else if scheme == Some(KeyCheck::Kucoin) {
         let passphrase = credentials.passphrase.clone().unwrap_or_default();
         let transport = ReqwestTransport::kucoin(client, credentials.key.clone(), credentials.secret.clone(), passphrase).with_sensitive_values(redaction);
