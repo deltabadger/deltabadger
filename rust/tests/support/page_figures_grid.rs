@@ -36,6 +36,8 @@ use std::time::Duration;
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// 3.0's headlines for the Active, Inactive and Archived filters, which every publication carries beside 2.x's targets.
+const FILTER_HEADLINES: usize = 3;
 /// A page's `/cable` connection, as turbo-rails opens it: the page's streams subscribed, the app served on a port of its own.
 /// `early`: what arrived before every subscription was confirmed, which `next` gives first.
 struct Cable { socket: Socket, streams: HashMap<String, String>, server: tokio::task::JoinHandle<()>, frames: usize, early: std::collections::VecDeque<Value> }
@@ -395,9 +397,9 @@ async fn figures_fragments_match_the_v2_page_partials() {
             let rendered=loading::render(&c,user,&failed,"en","token","",&*app.clock).unwrap().unwrap();
             // The reason stays with the failure; the page shows nothing for it: no widget, no dash, no message.
             assert_eq!(rendered,serde_json::json!({"bots":{"1":{"tile":"<div id=\"pnl_bots_dca_multi_asset_1\"></div>","metrics":"<div id=\"metrics\"></div>","chart":"<div id=\"chart\" hidden=\"hidden\">\n</div>\n"}},
-                "account":"<div id=\"global-pnl\"></div>"}));
+                "account":"<div id=\"global-pnl\"></div>","scopes":common::absent_scopes()}));
             let streams=deltabadger::web::figure::streams(&c,sc["user_id"].as_i64().unwrap(),&rendered).unwrap();
-            assert_eq!(streams.len(),4);
+            assert_eq!(streams.len(),7);
             for (_,payload) in streams {no_widget(&payload,None);assert!(!payload.contains("Figures unavailable"));}
             continue; // Exact unavailable output above replaces the named 2.x money defect.
         }
@@ -706,7 +708,7 @@ async fn figures_fragments_match_the_v2_page_partials() {
                 delivered(name,"a burst of orders",&cable.until(&wanted).await,&v2);
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 cable.drain(&app,&user_stream).await;
-                assert_eq!(cable.frames-before,wanted.len(),"{name}: sixty orders published more than once");
+                assert_eq!(cable.frames-before,wanted.len()+FILTER_HEADLINES,"{name}: sixty orders published more than once");
                 // Orders keep coming while a publication is held up (the web connection busy for 1.5 s): they are
                 // marked as they come, one mark per bot, and the account publishes once more afterwards.
                 let before=cable.frames;
@@ -724,7 +726,7 @@ async fn figures_fragments_match_the_v2_page_partials() {
                 delivered(name,"orders during a publication",&cable.until(&wanted).await,&v2);
                 tokio::time::sleep(Duration::from_millis(1500)).await;
                 cable.drain(&app,&user_stream).await;
-                assert_eq!(cable.frames-before,2*wanted.len(),"{name}: the held publication and one more for the orders behind it");
+                assert_eq!(cable.frames-before,2*(wanted.len()+FILTER_HEADLINES),"{name}: the held publication and one more for the orders behind it");
                 // A publication that fails on a transient database error keeps its demand: here the bots table is away
                 // while the order's mark is published, and back a moment later. The page receives the figures with no
                 // other trigger, once a retry finds the database whole again.
@@ -1043,6 +1045,11 @@ async fn figures_fragments_match_the_v2_page_partials() {
                 // D-REB-DRIFT-LATE: 2.x never broadcasts the drift readout; it renders it with the page, cold or warm.
                 if target == "settings-rebalance-info" {
                     rebalance_broadcast(name, &payload, &expected, scratch.path());
+                    continue;
+                }
+                // 3.0's headline per filter of the bot list, each on its own target: 2.x broadcasts one.
+                if target.starts_with("global-pnl-") {
+                    assert!(payload.contains(&format!("<div id=\"{target}\"")), "{name}: the replacement keeps its target: {payload}");
                     continue;
                 }
                 let wanted=expected["broadcasts"].as_array().unwrap().iter().find(|entry| {
@@ -1431,12 +1438,19 @@ async fn display_currency(name: &str, dir: &Path, sc: &Value, expected: &Value) 
     let app = App::new(Config::from_env(&env).unwrap(), &env, rusqlite::Connection::open(dir.join("production.sqlite3")).unwrap(), common::web::TestClock::at(at)).unwrap()
         .with_figure_source(Source::Script(sc["script"].clone())).unwrap();
     let user = sc["user_id"].as_i64().unwrap();
-    let snapshot = tokio::time::timeout(Duration::from_secs(20), async { loop {
-        match loading::prepare(&app, user).await.unwrap() { Snapshot::Ready(..) => break loading::prepare(&app, user).await.unwrap(), Snapshot::Failed(why) => panic!("{name}: the fill failed: {why:?}"), _ => tokio::time::sleep(Duration::from_millis(20)).await }
-    }}).await.unwrap_or_else(|_| panic!("{name}: the figures never became ready"));
     let (locale, prefix) = if name == "fx_de" { ("de", "/de") } else { ("en", "") };
-    let clock = app.clock.clone();
-    let actual = app.db(move |c| loading::render(c, user, &snapshot, locale, "token", prefix, &*clock)).await.unwrap().unwrap_or_else(|| panic!("{name}: nothing kept for the account's own key"));
+    let filled = async || {
+        let snapshot = tokio::time::timeout(Duration::from_secs(20), async { loop {
+            match loading::prepare(&app, user).await.unwrap() { Snapshot::Ready(..) => break loading::prepare(&app, user).await.unwrap(), Snapshot::Failed(why) => panic!("{name}: the fill failed: {why:?}"), _ => tokio::time::sleep(Duration::from_millis(20)).await }
+        }}).await.unwrap_or_else(|_| panic!("{name}: the figures never became ready"));
+        let clock = app.clock.clone();
+        app.db(move |c| loading::render(c, user, &snapshot, locale, "token", prefix, &*clock)).await.unwrap().unwrap_or_else(|| panic!("{name}: nothing kept for the account's own key"))
+    };
+    let mut actual = filled().await;
+    // 2.x's headline counts archived bots; 3.0's is of the bots the list shows. The headline is compared with the archived
+    // basket stopped, so the total still answers to 2.x's.
+    let archived = app.db(|c| Ok(c.execute("UPDATE bots SET status=2 WHERE status=7", [])?)).await.unwrap();
+    if archived > 0 { actual["account"] = filled().await["account"].take(); }
     // The panels 2.x renders in the user's locale only where a broadcast does; the fragments are in English.
     let parts: &[&str] = if name == "fx_de" { &["tile"] } else { &["tile", "metrics", "chart"] };
     let ours = actual["bots"].as_object().unwrap();

@@ -4,7 +4,8 @@ use super::bot::{self, status, Bot, Kind};
 use super::layout::{self, Ctx, Page};
 use super::shell::{self, Shell};
 use super::{colors, i18n, App, WebError};
-use crate::enums::{BotStatus, BOT_WORKING};
+use super::figure::Scope;
+use crate::enums::BotStatus;
 use askama::Template;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
@@ -122,11 +123,8 @@ struct IndexView<'a> {
     v: &'a Ctx,
     preferences: &'a str,
     bot_updates: &'a str,
-    /// No total yet and some bot has traded, so the account's total is on its way: the page asks for it.
-    pnl_pass: bool,
-    /// @global_pnl_loading: the headline itself still waits (the ask retries while its loading mark stands).
-    pnl_loading: bool,
-    headline: Option<String>,
+    /// The headline's section (`Headline`), rendered.
+    headline: String,
     filters: Option<String>,
     can_merge: bool,
     can_split: bool,
@@ -140,8 +138,20 @@ struct IndexView<'a> {
     grid: bool,
     /// `{"bot_ids":[…]}`: the tiles whose figures the page asks for once it is connected.
     refresh: Option<String>,
-    /// A load of the scope frame alone: the head's actions again, as a stream (they stand outside the frame).
+    /// A load of the scope frame alone: the headline and the head's actions again, as streams (they stand outside the frame).
     stream: String,
+}
+
+/// The headline above the list: the total of the bots the filter shows.
+#[derive(Template)]
+#[template(path = "bots/_headline.html")]
+struct Headline {
+    /// No total yet and some listed bot has traded, so the total is on its way: the page asks for it.
+    pnl_pass: bool,
+    /// @global_pnl_loading: the headline itself still waits (the ask retries while its loading mark stands).
+    pnl_loading: bool,
+    target: &'static str,
+    figure: Option<String>,
 }
 
 /// The page head's actions: New, and Merge/Split when the listed bots allow them (`bots_actions`).
@@ -340,17 +350,17 @@ pub async fn index(State(app): State<App>, Extension(ctx): Extension<Ctx>, heade
                 }
             }
         }
-        let bots: Vec<&Bot> = entries.iter().filter_map(|entry| entry.as_ref().ok()).collect();
         // From here on a page is rendered, and its forms carry the session's token.
         let csrf = ctx.csrf_token();
         let csrf = csrf.as_str();
         let status = |entry: &Result<Bot, Refused>| match entry { Ok(bot) => bot.status, Err(refused) => refused.status };
-        let working = |entry: &Result<Bot, Refused>| BOT_WORKING.contains(&status(entry));
-        let idle = |entry: &Result<Bot, Refused>| matches!(status(entry), BotStatus::Created | BotStatus::Stopped);
-        let archived = |entry: &Result<Bot, Refused>| status(entry) == BotStatus::Archived;
+        let working = |entry: &Result<Bot, Refused>| Scope::Active.holds(status(entry));
+        let idle = |entry: &Result<Bot, Refused>| Scope::Inactive.holds(status(entry));
+        let archived = |entry: &Result<Bot, Refused>| Scope::Archived.holds(status(entry));
         let (total, has_active, has_inactive, has_archived) = (entries.iter().filter(|e| !archived(e)).count(), entries.iter().any(working), entries.iter().any(idle), entries.iter().any(archived));
         let filter = ctx.params.query("filter").unwrap_or("all");
-        let shown: Vec<&Result<Bot, Refused>> = entries.iter().filter(|entry| match filter { "active" => working(entry), "inactive" => idle(entry), "archived" => archived(entry), _ => !archived(entry) }).collect();
+        let scope = Scope::named(filter);
+        let shown: Vec<&Result<Bot, Refused>> = entries.iter().filter(|entry| scope.holds(status(entry))).collect();
         let filters = if (total > 1 && has_active && has_inactive) || has_archived {
             let names: &[&'static str] = if has_archived { &["all", "active", "inactive", "archived"] } else { &["all", "active", "inactive"] };
             let options = names.iter().map(|name| SegmentedOption {
@@ -371,9 +381,13 @@ pub async fn index(State(app): State<App>, Extension(ctx): Extension<Ctx>, heade
         }
         let literal = |key: &str, name: &str| i18n::text(ctx.locale, key, &[(name, i18n::Arg::Text(&format!("%{{{name}}}")))]);
         let figures = crate::web::figure::loading::render_page(&inner,c,user.id,&snapshot,ctx.locale,csrf,&ctx.path(""))?;
-        let history_loading=figures.as_ref().is_some_and(|v|v["history_loading"]==true);
-        let pnl_loading=figures.as_ref().is_none_or(|v|!v["account"].is_string()) && bots.iter().any(|bot| bot.has_submitted_orders);
-        let headline=figures.as_ref().and_then(|v|v["account_page"].as_str().or_else(||v["account"].as_str())).map(str::to_string);
+        let total=figures.as_ref().map(|v|scope.of(v));
+        let history_loading=total.is_some_and(|v|v["history_loading"]==true);
+        let pnl_loading=total.is_none_or(|v|!v["account"].is_string()) && shown.iter().any(|entry| entry.as_ref().is_ok_and(|bot| bot.has_submitted_orders));
+        // User#global_pnl_snapshot with nothing computed: waiting as soon as any listed bot has an accepted order.
+        // And while their history waits on a bot's marked chart (@global_pnl_history_loading).
+        let headline=Headline { pnl_pass: pnl_loading || history_loading, pnl_loading, target: scope.target(),
+            figure: total.and_then(|v|v["account_page"].as_str().or_else(||v["account"].as_str())).map(str::to_string) }.render()?;
         let mut tiles = vec![];
         let mut cold = vec![];
         for entry in &shown {
@@ -400,12 +414,10 @@ pub async fn index(State(app): State<App>, Extension(ctx): Extension<Ctx>, heade
         let (preferences, bot_updates) = (format!("user_{}:preferences", user.id), format!("user_{}:bot_updates", user.id));
         let stream = if ctx.turbo_frame.as_deref() == Some(SCOPE_FRAME) {
             crate::web::turbo::stream("replace", "bots_actions", &Actions { v: ctx, can_merge, can_split, grid }.render()?)
+                + &crate::web::turbo::replace_all(".dash-intro", &headline)
         } else { String::new() };
         let body = IndexView {
             v: ctx, preferences: &preferences, bot_updates: &bot_updates,
-            // User#global_pnl_snapshot with nothing computed: waiting as soon as any bot has an accepted order.
-            // And while the account's history waits on a bot's marked chart (@global_pnl_history_loading).
-            pnl_pass: pnl_loading || history_loading, pnl_loading,
             filters, can_merge, can_split, stream, connected: json(&serde_json::json!(connected)), names: json(&Value::Object(names)),
             no_partner: literal("bot.merge.no_partner", "quote"), no_shared_exchange: literal("bot.merge.no_shared_exchange", "quote"),
             other_exchange: literal("bot.merge.other_exchange", "exchange"),

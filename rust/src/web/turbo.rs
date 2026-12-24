@@ -12,6 +12,12 @@ pub fn stream(action: &str, target: &str, content: &str) -> String {
     format!("<turbo-stream action=\"{}\" target=\"{}\"><template>{content}</template></turbo-stream>", escape(action), escape(target))
 }
 
+/// `replace` of whatever matches a CSS selector, for an element without an id. A response's only: the cable's mailbox
+/// reads one target.
+pub fn replace_all(targets: &str, content: &str) -> String {
+    format!("<turbo-stream action=\"replace\" targets=\"{}\"><template>{content}</template></turbo-stream>", escape(targets))
+}
+
 /// `replace` with `method="morph"`: the target is morphed into `content`, so a controller on it stays connected. Written
 /// after the target, so the mailbox still reads it as a `replace` of that target (`cable::replaced_target`).
 pub fn morph(target: &str, content: &str) -> String {

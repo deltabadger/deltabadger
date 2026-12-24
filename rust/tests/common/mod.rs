@@ -335,3 +335,10 @@ pub fn whole_database(c: &rusqlite::Connection) -> Vec<(String, Vec<String>)> {
         (name, rows)
     }).collect()
 }
+
+/// The filtered headlines of an account with none to state (`figure::Scope`): their targets alone.
+#[allow(dead_code)]
+pub fn absent_scopes() -> serde_json::Value {
+    let absent = |name: &str| serde_json::json!({"account": format!("<div id=\"global-pnl-{name}\"></div>")});
+    serde_json::json!({"active": absent("active"), "inactive": absent("inactive"), "archived": absent("archived")})
+}

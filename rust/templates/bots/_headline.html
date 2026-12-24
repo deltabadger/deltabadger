@@ -1,0 +1,11 @@
+{#- bots/_global_pnl.html.erb: the figures of the bots the filter shows, or in their two states without them, waiting
+    for them (some listed bot has traded: the page asks) and nothing to show. -#}
+  <section class="dash-intro{% if pnl_pass || figure.is_some() %} dash-intro--plotted{% endif %}"{% if pnl_pass %} data-controller="broadcast--on-connect" data-broadcast--on-connect-method-value="global_pnl_update"{% if pnl_loading %} data-broadcast--on-connect-retry-while-value="#{{ target }} .dash-intro__loading"{% endif %}{% endif %}>
+{% if let Some(figure) = figure %}
+{{ figure|safe }}
+{% else %}
+    <div id="{{ target }}">{% if pnl_pass %}
+    <div class="dash-intro__loading"></div>
+{% endif %}</div>
+{% endif %}
+</section>

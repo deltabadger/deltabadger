@@ -11,6 +11,7 @@ mod headline;
 pub mod service;
 pub mod loading;
 pub mod warm;
+use crate::enums::{BotStatus, BOT_WORKING};
 use crate::figures::{basis, totals};
 use crate::tracker::cache::Sales;
 
@@ -296,6 +297,32 @@ fn received_chart(sell: Option<&basis::SellOnly>, m: &Metrics) -> Result<Option<
     Ok(Some((m, sell.cost.is_some())))
 }
 
+/// A filter of the bot list (`/bots?filter=`): the bots it shows, and the headline above them. An account's figures carry
+/// All's headline at the top (`account`, `account_page`, `history_loading`) and the others' under `scopes`, by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope { All, Active, Inactive, Archived }
+impl Scope {
+    pub const ALL: [Self; 4] = [Self::All, Self::Active, Self::Inactive, Self::Archived];
+    const FILTERED: [Self; 3] = [Self::Active, Self::Inactive, Self::Archived];
+    pub fn name(self) -> &'static str { match self { Self::All => "all", Self::Active => "active", Self::Inactive => "inactive", Self::Archived => "archived" } }
+    /// The scope a request's `filter` names; anything else is All.
+    pub fn named(name: &str) -> Self { Self::ALL.into_iter().find(|scope| scope.name() == name).unwrap_or(Self::All) }
+    pub fn holds(self, status: BotStatus) -> bool {
+        match self {
+            Self::All => !matches!(status, BotStatus::Archived | BotStatus::Deleted), Self::Active => BOT_WORKING.contains(&status),
+            Self::Inactive => matches!(status, BotStatus::Created | BotStatus::Stopped), Self::Archived => status == BotStatus::Archived,
+        }
+    }
+    /// The headline's element. One per scope: the account's stream carries them all, and a page replaces only its own.
+    pub fn target(self) -> &'static str { match self { Self::All => "global-pnl", Self::Active => "global-pnl-active", Self::Inactive => "global-pnl-inactive", Self::Archived => "global-pnl-archived" } }
+    /// Its part of an account's figures.
+    pub fn of(self, figures: &Value) -> &Value { if self == Self::All { figures } else { &figures["scopes"][self.name()] } }
+    /// Its part with no headline to state: the target alone.
+    fn absent(self) -> Map<String, Value> { Map::from_iter([("account".to_string(), Value::String(format!("<div id=\"{}\"></div>", self.target())))]) }
+    /// Every filtered scope with no headline to state (`scopes`).
+    fn all_absent() -> Value { Value::Object(Self::FILTERED.into_iter().map(|scope| (scope.name().to_string(), Value::Object(scope.absent()))).collect()) }
+}
+
 /// One bot's figures as the account's totals read them: `marked` None is no track in the history (its chart raised), and
 /// `read` false none in a page's read of it.
 struct Done { subject: Subject, live: Metrics, marked: Option<Metrics>, missing: Vec<String>, read: bool }
@@ -359,12 +386,13 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
         // A bot whose live prices raised (a transient read) is left out, as 2.x's metrics job for that bot raises and is
         // retried: its panels stay loading while every other bot's figures stand. The headline is held back while such a
         // bot has orders (User#global_pnl_snapshot: loading while a traded bot has no figures).
-        let mut withheld = false;
+        let mut withheld = vec![];
         let mut raised = vec![];
-        let mut history_cold = false;
+        let mut history_cold = vec![];
         // A pair bot's marked chart that raised (2.x: its live figures cached and broadcast, the chart retried): the
         // headline is shown without history.
-        let mut marked_raised = false;
+        let mut marked_raised = vec![];
+        let statuses = db::bot_statuses(c, user_id)?;
         // D-CHART-REV: the revision of this record's charts, which their shells carry and their data requests answer with.
         let rev = now.0.div_euclid(1_000_000);
         for (id, class) in db::account_bots(c, user_id)? {
@@ -375,13 +403,13 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
                 let live = match pair::metrics(c, id, now).and_then(|walked| pair::live(c, &walked, market, now)) {
                     Err(FiguresError::Raised(_)) => {
                         bots.insert(id.to_string(), raised_targets(c, id, kind, locale)?);
-                        withheld |= !db::orders(c, id)?.is_empty(); raised.push(id); continue;
+                        if !db::orders(c, id)?.is_empty() { withheld.push(id); } raised.push(id); continue;
                     }
                     other => other?,
                 };
                 let (live, cached) = live;
                 let marked = match pair::marked_at(&live, market, now) { Err(FiguresError::Raised(_)) => None, other => Some(other?) };
-                marked_raised |= marked.is_none();
+                if marked.is_none() { marked_raised.push(id); }
                 let chart_cache = marked.as_ref().is_some_and(|(_, gridded)| *gridded);
                 let metrics = holdings::render_pair(c, &live, &sales, user.hide_balances, locale, prefix, now)?;
                 let sell = basis::sell_only(&live.subject, true, &sales)?;
@@ -405,7 +433,7 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
                     "cached": cached,
                     // The page draws a chart only beside cached figures (@chart_metrics is read only unless @metrics_loading).
                     "chart_cached": cached && chart_cache }));
-                history_cold |= cached && !chart_cache;
+                if cached && !chart_cache { history_cold.push(id); }
                 // User::PnlHistory#marked_metrics (a page's read) takes the candles cache first, and nothing when the prices
                 // cache has no labels either: a bot with neither cached is no track there. The live pass reads its chart.
                 computed.push(Done { subject: live.subject, live: live.metrics, marked: marked.map(|(m, _)| m.metrics), missing: vec![], read: cached || chart_cache });
@@ -416,7 +444,7 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
             let marked_live = match live::live(c, &subject, &walked, market, now) {
                 Err(FiguresError::Raised(_)) => {
                     bots.insert(id.to_string(), raised_targets(c, id, kind, locale)?);
-                    withheld |= !subject.orders.is_empty(); raised.push(id); continue;
+                    if !subject.orders.is_empty() { withheld.push(id); } raised.push(id); continue;
                 }
                 other => other?,
             };
@@ -451,38 +479,63 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
             if let (Some(info), Some(entry)) = (rebalance_info, bots.get_mut(&id.to_string())) { entry["rebalance_info"] = Value::String(info); }
             // User::PnlHistory#marked_metrics: figures cached without a marked chart are a cold track, and one cold track
             // is the whole account's history waiting.
-            history_cold |= !marked_live.prices_stale && !marked_live.chart.labels.is_empty() && !gridded;
+            if !marked_live.prices_stale && !marked_live.chart.labels.is_empty() && !gridded { history_cold.push(id); }
             computed.push(Done { subject, live: marked_live, marked: Some(marked), missing, read: true });
         }
-        let unavailable = computed.iter().any(|d| d.live.prices_stale || !d.missing.is_empty() || d.marked.as_ref().is_some_and(|m| !m.chart_omitted.is_empty()));
-        // (marked, as a page reads them)
-        let parts = |marked: bool, page: bool| computed.iter().map(|d| {
-            let figures = if !marked { Some(&d.live) } else if page && !d.read { None } else { d.marked.as_ref() };
-            // No marked track: no part of the history, as 2.x skips it.
-            totals::Part { bot_id: d.subject.bot.id, quote: d.subject.quote.as_deref(), traded: figures.is_some() && !d.subject.orders.is_empty(), figures: Ok(figures) }
-        }).collect::<Vec<_>>();
-        let pnl = without_fx(totals::global_pnl(c,market,&mut totals::Rates::default(),&parts(false,false)))?;
-        let history = |page: bool| -> Result<_, FiguresError> { if marked_raised { Ok(None) } else { without_fx(totals::pnl_history(c,market,&mut totals::Rates::default(),&parts(true,page)).map(|h|h.result)) } };
-        let (history, page_history) = (history(false)?, if computed.iter().all(|d| d.read) { None } else { Some(history(true)?) });
-        let mut out = json!({"bots": bots});
-        if !raised.is_empty() { out["raised"] = json!(raised); }
-        // A pair's chart that raised is retried, as 2.x retries its metrics job: these figures last the price's minute.
-        if marked_raised { out["retry"] = Value::Bool(true); }
-        // A traded bot without figures: no total without it (User#global_pnl_snapshot), and its target stays empty for the
-        // next fill's publication.
-        if withheld { out["account"] = Value::String("<div id=\"global-pnl\"></div>".into()); }
-        if !withheld {
+        // One headline per filter of the bot list, over the bots it shows.
+        let headline = |scope: Scope| -> Result<Map<String, Value>, FiguresError> {
+            let holds = |id: i64| statuses.get(&id).is_some_and(|status| scope.holds(*status));
+            let any = |ids: &[i64]| ids.iter().any(|id| holds(*id));
+            // A traded bot without figures: no total without it (User#global_pnl_snapshot), and its target stays empty for the
+            // next fill's publication.
+            if any(&withheld) { return Ok(scope.absent()); }
+            let done: Vec<&Done> = computed.iter().filter(|d| holds(d.subject.bot.id)).collect();
+            let unavailable = done.iter().any(|d| d.live.prices_stale || !d.missing.is_empty() || d.marked.as_ref().is_some_and(|m| !m.chart_omitted.is_empty()));
+            // (marked, as a page reads them)
+            let parts = |marked: bool, page: bool| done.iter().map(|d| {
+                let figures = if !marked { Some(&d.live) } else if page && !d.read { None } else { d.marked.as_ref() };
+                // No marked track: no part of the history, as 2.x skips it.
+                totals::Part { bot_id: d.subject.bot.id, quote: d.subject.quote.as_deref(), traded: figures.is_some() && !d.subject.orders.is_empty(), figures: Ok(figures) }
+            }).collect::<Vec<_>>();
+            let marked_raised = any(&marked_raised);
+            let pnl = without_fx(totals::global_pnl(c,market,&mut totals::Rates::default(),&parts(false,false)))?;
+            let history = |page: bool| -> Result<_, FiguresError> { if marked_raised { Ok(None) } else { without_fx(totals::pnl_history(c,market,&mut totals::Rates::default(),&parts(true,page)).map(|h|h.result)) } };
+            let (history, page_history) = (history(false)?, if done.iter().all(|d| d.read) { None } else { Some(history(true)?) });
+            let render = |history: Option<&totals::History>| headline::render(scope.target(),pnl.as_ref(),history,unavailable,user.hide_balances).map(Value::String);
             // The publication is 2.x's live pass (PnlHistory.snapshot(live: true)): its history reads every bot's chart as
             // computed, marked or not. A page reads 2.x's caches: while a bot's marked chart is cold, its headline has no
             // history yet, and the page asks for the live pass (@global_pnl_history_loading).
-            out["account"] = Value::String(headline::render(pnl.as_ref(),history.as_ref(),unavailable,user.hide_balances)?);
-            if history_cold && !marked_raised {
-                out["account_page"] = Value::String(headline::render(pnl.as_ref(),None,unavailable,user.hide_balances)?);
-                out["history_loading"] = Value::Bool(true);
+            let mut out = Map::from_iter([("account".to_string(), render(history.as_ref())?)]);
+            if any(&history_cold) && !marked_raised {
+                out.insert("account_page".into(), render(None)?);
+                out.insert("history_loading".into(), Value::Bool(true));
             }
             // A track the page's read does not have (a pair with nothing cached): its history is the others'.
-            else if let Some(page) = page_history.filter(|page| *page != history) { out["account_page"] = Value::String(headline::render(pnl.as_ref(),page.as_ref(),unavailable,user.hide_balances)?); }
+            else if let Some(page) = page_history.filter(|page| *page != history) { out.insert("account_page".into(), render(page.as_ref())?); }
+            Ok(out)
+        };
+        let all = headline(Scope::All)?;
+        let shown = |scope: Scope| statuses.iter().filter(|(_, status)| scope.holds(**status)).map(|(id, _)| *id).collect::<Vec<_>>();
+        let mut scopes = Map::new();
+        for scope in Scope::FILTERED {
+            let ids = shown(scope);
+            let entry = if ids.is_empty() { scope.absent() }
+                // The same bots as All: its headline, under this scope's target (the first attribute of each).
+                else if ids == shown(Scope::All) {
+                    all.iter().map(|(key, value)| (key.clone(), value.as_str().map_or_else(|| value.clone(), |html| Value::String(html.replacen(Scope::All.target(), scope.target(), 1))))).collect()
+                }
+                // Some of the bots just summed again: a budget of its own, so the filters never cost an account its figures.
+                else { budget::apart(|| headline(scope))? };
+            scopes.insert(scope.name().into(), Value::Object(entry));
         }
+        let mut out = json!({"bots": bots});
+        if !raised.is_empty() { out["raised"] = json!(raised); }
+        // A pair's chart that raised is retried, as 2.x retries its metrics job: these figures last the price's minute.
+        if !marked_raised.is_empty() { out["retry"] = Value::Bool(true); }
+        // A traded bot without figures: no total without it (User#global_pnl_snapshot), and its target stays empty for the
+        // next fill's publication.
+        out.as_object_mut().expect("an object").extend(all);
+        out["scopes"] = Value::Object(scopes);
         budget::charge(admitted(&out)? as u64,0)?;
         budget::check()?;
         Ok((out, slots, read))
@@ -512,7 +565,10 @@ pub fn streams(c:&Connection,user:i64,rendered:&Value)->Result<Vec<(String,Strin
             if let Some(html)=rendered["bots"][id.to_string()][part].as_str(){out.push((stream,if part=="chart" { crate::web::turbo::morph(&target,html) } else { crate::web::turbo::stream("replace",&target,html) }));}
         }
     }
-    if let Some(html)=rendered["account"].as_str(){out.push((format!("user_{user}:bot_updates"),crate::web::turbo::stream("replace","global-pnl",html)));}
+    // Every filter's headline, each on its own target: a page has the one of the filter it shows.
+    for scope in Scope::ALL {
+        if let Some(html)=scope.of(rendered)["account"].as_str(){out.push((format!("user_{user}:bot_updates"),crate::web::turbo::stream("replace",scope.target(),html)));}
+    }
     Ok(out)
 }
 

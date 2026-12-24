@@ -125,7 +125,7 @@ fn stale_shown(mut shown:Value,then:&Value,now:&Value)->Option<Value> {
     // would not cache them) holds the headline back, as 2.x's snapshot is loading.
     if after.iter().any(|(id,v)|v[1]==true && v[2]!=true && shown["bots"][id.as_str()]["cached"]!=true) { headline=false; }
     if let Some(bots)=shown.get_mut("bots").and_then(Value::as_object_mut) { bots.retain(|id,_|!moved(id)); }
-    if !headline { if let Some(figures)=shown.as_object_mut() { figures.remove("account"); figures.remove("account_page"); figures.remove("history_loading"); } }
+    if !headline { if let Some(figures)=shown.as_object_mut() { for key in ["account","account_page","history_loading","scopes"] { figures.remove(key); } } }
     Some(shown)
 }
 
@@ -844,7 +844,7 @@ fn render_kept(c:&Connection,user:i64,snapshot:&Snapshot,locale:&str,csrf:&str,p
         if let Some(note)=super::rebalance_note(c,id,locale).map_err(|e|WebError::Task(format!("{e:?}")))? { absent["rebalance_info"]=Value::String(note); }
         bots.insert(id.to_string(),absent);
     }
-    Ok(Some(serde_json::json!({"bots":bots,"account":absent("global-pnl")})))
+    Ok(Some(serde_json::json!({"bots":bots,"account":absent(super::Scope::All.target()),"scopes":super::Scope::all_absent()})))
 }
 /// What a page shows: the kept figures, or None (2.x's loading state) while they are not kept, and then the queue makes
 /// and publishes them in the page's locale and paths.

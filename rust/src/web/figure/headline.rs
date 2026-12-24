@@ -33,9 +33,9 @@ pub(super) fn spark(history: &History) -> (String, String, f64, f64, f64, bool) 
     let area=format!("{path} L100,100 L0,100 Z");
     (path,area,scale,float_round(points.last().map_or(100.0,|p|p.1)/2.0,3),float_round((history.days/30.0).min(1.0)*100.0,2),history.percent.last().is_none_or(|n|*n>=0.0))
 }
-pub(super) fn render(pnl: Option<&GlobalPnl>, history: Option<&History>, unavailable: bool, hidden: bool) -> Result<String, FiguresError> {
+pub(super) fn render(target: &str, pnl: Option<&GlobalPnl>, history: Option<&History>, unavailable: bool, hidden: bool) -> Result<String, FiguresError> {
     // Figures that cannot be stated show no headline: no widget, no dash.
-    let Some(pnl)=pnl.filter(|_|!unavailable) else { return Ok("<div id=\"global-pnl\"></div>".into()); };
+    let Some(pnl)=pnl.filter(|_|!unavailable) else { return Ok(format!("<div id=\"{target}\"></div>")); };
     let history=history.filter(|h|h.percent.len()>1);
     let mut attrs=String::new();let mut curve=String::new();
     if let Some(h)=history {
@@ -54,5 +54,5 @@ pub(super) fn render(pnl: Option<&GlobalPnl>, history: Option<&History>, unavail
     let percent=format!("{}{}",if pnl.percent.is_positive(){"+"}else{""},percent(&pnl.percent,2)?);
     let controller=if hidden{""}else{" data-controller=\"pnl-format\" data-action=\"click->pnl-format#toggle\" style=\"cursor: pointer;\""};
     let amount=if hidden{String::new()}else{format!("<span class=\"pnl-amount\" data-pnl-spark-target=\"amount\" data-money>{}{}</span>\n",if pnl.profit_usd.is_positive(){"+"}else{""},marked(&pnl.profit_usd,0)?)};
-    Ok(format!("<div id=\"global-pnl\"{attrs}>\n{curve}<div class=\"dash-intro__figure\" data-pnl-spark-target=\"figure\">\n<h1 class=\"header header--1\"{controller}>\n<span class=\"pnl-percent\" data-pnl-spark-target=\"percent\">{percent}</span>\n{amount}</h1>\n</div>\n</div>"))
+    Ok(format!("<div id=\"{target}\"{attrs}>\n{curve}<div class=\"dash-intro__figure\" data-pnl-spark-target=\"figure\">\n<h1 class=\"header header--1\"{controller}>\n<span class=\"pnl-percent\" data-pnl-spark-target=\"percent\">{percent}</span>\n{amount}</h1>\n</div>\n</div>"))
 }

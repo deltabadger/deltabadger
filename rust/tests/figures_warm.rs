@@ -758,11 +758,11 @@ async fn a_failed_fill_shows_no_widget_no_dash_and_no_message() {
             Ok((page, streams))
         }).await.unwrap();
         assert_eq!(page, json!({"bots": {"1": {"tile": "<div id=\"pnl_bots_dca_multi_asset_1\"></div>", "metrics": "<div id=\"metrics\"></div>",
-            "chart": "<div id=\"chart\" hidden=\"hidden\">\n</div>\n"}}, "account": "<div id=\"global-pnl\"></div>"}), "{reason:?}");
-        assert_eq!(streams.len(), 4);
+            "chart": "<div id=\"chart\" hidden=\"hidden\">\n</div>\n"}}, "account": "<div id=\"global-pnl\"></div>", "scopes": common::absent_scopes()}), "{reason:?}");
+        assert_eq!(streams.len(), 7);
         for (_, payload) in streams {
             assert!(!payload.contains('—') && !payload.contains("no-value") && !payload.contains("widget") && !payload.contains("unavailable"), "{reason:?}: {payload}");
-            let target = ["pnl_bots_dca_multi_asset_1", "metrics", "chart", "global-pnl"].into_iter().find(|t| payload.contains(&format!("target=\"{t}\""))).expect("a known target");
+            let target = ["pnl_bots_dca_multi_asset_1", "metrics", "chart", "global-pnl", "global-pnl-active", "global-pnl-inactive", "global-pnl-archived"].into_iter().find(|t| payload.contains(&format!("target=\"{t}\""))).expect("a known target");
             assert!(payload.contains(&format!("id=\"{target}\"")), "the replacement keeps its target: {payload}");
         }
     }
@@ -791,7 +791,7 @@ async fn an_account_without_an_alpaca_key_reads_a_precomputed_reason() {
     let page = shown(snapshot).await.expect("the account's absent figures");
     assert_eq!(walks.finish(&install.app).await, 0, "a page view walked the orders");
     // The reason is the queue's: the page shows no figure, no dash and no message, only the targets.
-    assert_eq!(page, json!({"bots": {"1": {"tile": "<div id=\"pnl_bots_dca_multi_asset_1\"></div>", "metrics": "<div id=\"metrics\"></div>", "chart": "<div id=\"chart\" hidden=\"hidden\">\n</div>\n"}}, "account": "<div id=\"global-pnl\"></div>"}));
+    assert_eq!(page, json!({"bots": {"1": {"tile": "<div id=\"pnl_bots_dca_multi_asset_1\"></div>", "metrics": "<div id=\"metrics\"></div>", "chart": "<div id=\"chart\" hidden=\"hidden\">\n</div>\n"}}, "account": "<div id=\"global-pnl\"></div>", "scopes": common::absent_scopes()}));
 }
 
 /// Statements on the page's connection that read the orders' values the way a walk does (`db::orders`: price and amounts,

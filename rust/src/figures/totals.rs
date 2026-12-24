@@ -186,7 +186,7 @@ impl<'a> Part<'a> {
     fn metrics(&self) -> Option<&'a Metrics> { self.figures.ok().flatten() }
 }
 
-/// No total is of fewer bots than the account has. A bot this library does not compute (another type, a number
+/// No total is of fewer bots than its caller names (the account's, or those a filter of the bot list shows). A bot this library does not compute (another type, a number
 /// out of range, a history beyond the budget) makes every total not computed, with its reason, wherever it stands
 /// among the parts: a number that left it out would be another account's.
 fn complete(parts: &[Part<'_>]) -> Result<(), FiguresError> {

@@ -13,7 +13,7 @@ import { fetch as turboFetch, morphElements, renderStreamMessage, cache } from "
 // a write cannot be undone by aborting it. A refused pick (422) puts the chips back and shows the server's toast; a lost
 // answer is asked again, the save being the same whichever time it lands.
 
-const REGIONS = "#global-pnl, [id^='pnl_bots_'], #tracker_scope"
+const REGIONS = "[id^='global-pnl'], [id^='pnl_bots_'], #tracker_scope"
 const LOADER = ".loader, .loader--small, [class*='__loading']"
 const PULSE = "is-converting"
 const TRIES = 5
@@ -116,12 +116,23 @@ async function redraw(asked, currency) {
   }
   // Another pick or another page since: what was asked for is not what is on screen.
   if (asked !== generation) return true
-  if (url !== location.href) { drawn = currency; return true }
+  if (url !== location.href) {
+    // The same page under another scope (its frame advanced the URL): asked for again, as what the frame brought may be
+    // drawn in the old currency.
+    if (new URL(url).pathname === location.pathname) return redraw(asked, currency)
+    drawn = currency
+    return true
+  }
   if (html === undefined) { location.reload(); return false }
   const next = new DOMParser().parseFromString(html, "text/html")
   for (const region of document.querySelectorAll(REGIONS)) {
     const incoming = next.getElementById(region.id)
-    if (!incoming) continue
+    if (!incoming) {
+      // The headline of the filter chosen before: its replacement came drawn in the old currency and was not applied.
+      const section = region.closest(".dash-intro"), other = next.querySelector(".dash-intro")
+      if (section && other) section.replaceWith(document.adoptNode(other))
+      continue
+    }
     morphing = true
     try { morphElements(region, incoming, { callbacks: { beforeNodeMorphed: hold } }) } finally { morphing = false }
     keepFilters(region)
