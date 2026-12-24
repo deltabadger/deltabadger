@@ -35,7 +35,7 @@ const GAP_FLOOR: i64 = 10;
 const MAX_ROW: usize = 64 * 1024;
 const MAX_DECIMAL: usize = 64;
 const MAX_NOTES: usize = 20;
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 pub fn key(owner: i64) -> String { format!("rust_tracker_gaps.{owner}") }
 
@@ -153,35 +153,42 @@ fn data(what: &str) -> FiguresError { FiguresError::Data(format!("history gap: {
 /// The step: judge every venue against the entry just published and write the row (`[]` included), guarded on that
 /// publication. Ok(true) when the row written has a gap to show; Ok(false) when it has none, when the entry was not
 /// warm, or when another publication landed first. Nothing is written on an error.
-pub fn derive(c: &Connection, owner: i64, now: DateTime<Utc>) -> Result<bool, FiguresError> {
+pub fn derive(c: &Connection, owner: i64, now: DateTime<Utc>) -> Result<bool, FiguresError> { derive_waking(c, owner, now).map(|(changed, _)| changed) }
+
+/// `derive`, and the keys to read once more (D-GAP-LEDGER-FIRST, `catch_up`), from this judgment only.
+pub fn derive_waking(c: &Connection, owner: i64, now: DateTime<Utc>) -> Result<(bool, Vec<i64>), FiguresError> {
     seam::DERIVED.fetch_add(1, SeqCst);
     let _cap = Cap::on(c, seam::SQL.load(SeqCst));
     let limits = budget::Limits { steps: seam::STEPS.load(SeqCst), held: GAPS.held };
     let (found, _) = budget::scope(limits, || judged(c, owner, now));
-    let Some((from, gaps)) = found? else { return Ok(false) };
+    let Some((from, gaps)) = found? else { return Ok((false, vec![])) };
     if let Some(hook) = seam::AFTER_READ.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() { hook(); }
     let row = encode(&from, &gaps)?;
     // A late write (the job's deadline passed: this blocking unit runs on) or one that lost a race is a no-op.
     let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
-    if cache::fingerprint(&tx, owner)?.as_ref() != Some(&from) { return Ok(false); }
+    if cache::fingerprint(&tx, owner)?.as_ref() != Some(&from) { return Ok((false, vec![])); }
     // What the page showed after the publication's own refresh: the row it replaces, when that was judged against the same
     // inputs (`decode`), else no line.
     let before: Value = crate::app_config::get_plain(&tx, &key(owner)).map_err(FiguresError::Data)?.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or(Value::Null);
     let shown = (before["v"].as_i64() == Some(VERSION) && before["from"].is_object() && Fingerprint::from_json(&before["from"]).same_inputs(&from)).then(|| before["gaps"].clone());
     crate::app_config::set_plain(&tx, &key(owner), &row, now).map_err(FiguresError::Data)?;
+    let mut waiting: Vec<i64> = gaps.iter().filter(|g| g.waiting).map(|g| g.key).collect();
+    waiting.sort_unstable();
+    waiting.dedup();
+    let wake = catch_up(&tx, &waiting, now)?;
     tx.commit()?;
     // The page is refreshed again only when what it shows changes: a `[]` after none shown, or the same lines, change
     // nothing, so a history with no gap completes exactly as it always has.
     let now_shown = serde_json::from_str::<Value>(&row).map(|v| v["gaps"].clone()).unwrap_or(Value::Null);
-    Ok(match shown { Some(shown) => shown != now_shown, None => !gaps.is_empty() })
+    Ok((match shown { Some(shown) => shown != now_shown, None => now_shown.as_array().is_some_and(|a| !a.is_empty()) }, wake))
 }
 
 /// `derive` on the job's connection: whether the lines a page shows changed (the job then refreshes the page again). An error is one
 /// log line and no row; it never fails the run.
-pub async fn derive_logged(db: &crate::jobs::Db, owner: i64, wall: super::jobs::Wall) -> bool {
-    match db.run(move |c, _| derive(c, owner, wall()).map_err(super::jobs::message)).await {
-        Ok(wrote) => wrote,
-        Err(e) => { crate::engine::log(&format!("[tracker] history gap for user {owner} not judged: {e}")); false }
+pub async fn derive_logged(db: &crate::jobs::Db, owner: i64, wall: super::jobs::Wall) -> (bool, Vec<i64>) {
+    match db.run(move |c, _| derive_waking(c, owner, wall()).map_err(super::jobs::message)).await {
+        Ok(out) => out,
+        Err(e) => { crate::engine::log(&format!("[tracker] history gap for user {owner} not judged: {e}")); (false, vec![]) }
     }
 }
 
@@ -237,27 +244,26 @@ fn venue(c: &Connection, owner: i64, origin: &crate::sync::cache::ReadOrigin, k:
     Ok(Some(Gap { exchange: k.exchange_id, account: *account, key: k.id, origin: stamp, rows, newest, arrived, notes, waiting }))
 }
 
-/// D-GAP-LEDGER-FIRST: key `key`'s balance read (`balances_synced_at`), when it is later than what its ledger's last
-/// complete read covers (`ledger_sync_wide`'s success: for Binance the read's start, else its end); None when the
-/// ledger covers it or there is no balance read.
+/// D-GAP-LEDGER-FIRST: key `key`'s balance read (`balances_synced_at`), when it is later than the moment its ledger's
+/// last complete read began (`sync::jobs::LEDGER_READ`); None when the ledger covers it or there is no balance read.
 pub fn ledger_behind(c: &Connection, key: i64) -> Result<Option<DateTime<Utc>>, FiguresError> {
     let mark: Option<String> = c.query_row("SELECT balances_synced_at FROM api_keys WHERE id = ?1", [key], |r| r.get(0)).optional()?.flatten();
     let Some(mark) = mark.as_deref().map(crate::codec::parse_time).transpose().map_err(|_| data("a balance read time does not parse"))? else { return Ok(None) };
-    let covered = crate::jobs::state::read(c, crate::sync::jobs::LEDGER_SYNC_WIDE, Some(&key.to_string())).map_err(FiguresError::Data)?.last_success_at;
+    let covered = crate::jobs::state::read(c, crate::sync::jobs::LEDGER_READ, Some(&key.to_string())).map_err(FiguresError::Data)?.last_success_at;
     Ok(covered.is_none_or(|at| at < mark).then_some(mark))
 }
 
-/// D-GAP-LEDGER-FIRST: the keys the stored row says wait for a ledger read, less any whose ledger has caught up since, or
-/// ran or failed at or after its balance read: one catch-up per balance read (a narrow Binance read never moves the wide
-/// mark; its line waits for the next wide read, and a failure for the schedule's retry).
-pub fn catch_up(c: &Connection, owner: i64) -> Result<Vec<i64>, FiguresError> {
-    let row: Option<String> = crate::app_config::get_plain(c, &key(owner)).map_err(FiguresError::Data)?;
-    let waiting: Vec<i64> = row.and_then(|r| serde_json::from_str::<Value>(&r).ok()).and_then(|v| v["waiting"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect())).unwrap_or_default();
+/// D-GAP-LEDGER-FIRST: of the keys a judgment found waiting, those to read once more now: one ledger read per balance
+/// read (`rust_sync.gap_catch_up:<key>` holds the balance read last asked for), whatever that read's outcome (a failure
+/// waits for the schedule's retry, a read that still leaves the balances ahead waits for the next balance read).
+fn catch_up(c: &Connection, waiting: &[i64], now: DateTime<Utc>) -> Result<Vec<i64>, FiguresError> {
     let mut out = vec![];
-    for k in waiting {
+    for &k in waiting {
         let Some(mark) = ledger_behind(c, k)? else { continue };
-        let ledger = crate::jobs::state::read(c, crate::sync::jobs::LEDGER_SYNC, Some(&k.to_string())).map_err(FiguresError::Data)?;
-        if [ledger.last_run_at, ledger.last_error_at].into_iter().flatten().any(|at| at >= mark) { continue; }
+        let asked = format!("rust_sync.gap_catch_up:{k}");
+        let mark = mark.to_rfc3339();
+        if crate::app_config::get_plain(c, &asked).map_err(FiguresError::Data)?.as_deref() == Some(mark.as_str()) { continue; }
+        crate::app_config::set_plain(c, &asked, &mark, now).map_err(FiguresError::Data)?;
         out.push(k);
     }
     Ok(out)
@@ -317,9 +323,9 @@ fn encode(from: &Fingerprint, gaps: &[Gap]) -> Result<String, FiguresError> {
     let money = |d: &Dec| decimal(d, 8);
     let optional = |d: &Option<Dec>| d.as_ref().map_or(Ok(Value::Null), |d| decimal(d, 16));
     let mut out = vec![];
-    let mut waiting: Vec<i64> = vec![];
     for g in gaps {
-        if g.waiting { if !waiting.contains(&g.key) { waiting.push(g.key); } continue; }
+        // D-GAP-LEDGER-FIRST: not judged until the ledger has read past the balances.
+        if g.waiting { continue; }
         let mut notes: Vec<&Note> = g.notes.iter().collect();
         // What opened the line (arrived, opened) first, so no number of `left` notes pushes it out of the twenty.
         notes.sort_by(|a, b| (a.kind == "left").cmp(&(b.kind == "left")).then_with(|| b.amount.cmp(&a.amount)));
@@ -331,9 +337,7 @@ fn encode(from: &Fingerprint, gaps: &[Gap]) -> Result<String, FiguresError> {
         if g.account.number != 1 { gap["account"] = json!(g.account.id); }
         out.push(gap);
     }
-    let mut row = json!({"v": VERSION, "from": from.to_json(), "gaps": out});
-    if !waiting.is_empty() { row["waiting"] = json!(waiting); }
-    let row = row.to_string();
+    let row = json!({"v": VERSION, "from": from.to_json(), "gaps": out}).to_string();
     if row.len() > MAX_ROW { return Err(data("the row exceeds 65536 bytes")); }
     Ok(row)
 }

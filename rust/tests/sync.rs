@@ -793,8 +793,12 @@ async fn an_import_longer_than_one_run_continues_where_it_stopped_and_ends_as_on
     }
     assert_eq!(one::<String>(&db, "SELECT json_extract(value, '$.cursor') || ' ' || json_extract(value, '$.stored') FROM app_configs WHERE key = 'rust_sync.ledger:1'").await, "a-0897 896",
                "plain JSON under the key's own name: where the import stopped");
-    // The run that reaches the end writes the watermark, removes its record, and is the job's first success.
-    assert_eq!(job.run(cx(&db, &clock), vec![Wake::Schedule]).await, Outcome::Done);
+    // The run that reaches the end, an hour on, writes the watermark, removes its record, and is the job's first success.
+    let later = FixedClock(clock.now() + chrono::Duration::hours(1));
+    assert_eq!(job.run(cx(&db, &later), vec![Wake::Schedule]).await, Outcome::Done);
+    // D-GAP-LEDGER-FIRST: it covers what happened up to the import's first run, not its last.
+    let read = db.run(|c, _| deltabadger::jobs::state::read(c, jobs::LEDGER_READ, Some("1"))).await.unwrap();
+    assert_eq!(read.last_success_at, Some(clock.now()), "the import's start");
     assert_eq!((one::<String>(&db, rows).await, one::<String>(&db, key).await), (whole_rows.clone(), whole_key.clone()), "the rows and the watermark one read stores");
     let asked = server.asked();
     assert_eq!(asked.iter().map(|(token, _)| token.clone()).collect::<Vec<_>>(),
@@ -1669,7 +1673,7 @@ async fn a_restart_repairs_balances_a_stopped_run_left_half_written_after_a_same
     // The ledger read covers the restart's balance read: no history-gap catch-up read (D-GAP-LEDGER-FIRST), which this
     // venue has no answer for.
     let key = s.api_key_id.to_string();
-    db.run(move |c, _| deltabadger::jobs::state::record_success(c, jobs::LEDGER_SYNC_WIDE, Some(&key), "2026-09-20T16:00:00Z".parse().unwrap())).await.unwrap();
+    db.run(move |c, _| deltabadger::jobs::state::record_success(c, jobs::LEDGER_READ, Some(&key), "2026-09-20T16:00:00Z".parse().unwrap())).await.unwrap();
     schedule(dir.path(), vec![Box::new(BalanceSync::new(venue.clone(), Rc::new(NoPrices), s.api_key_id))], &clock, vec![], 10 * MINUTE).await;
     let p = |path: &str, at: &str| (path.to_string(), at.to_string());
     assert_eq!(venue.sent(), vec![p("/v2/account", "15:00"), p("/v2/positions", "15:00"), p("/v2/stocks/snapshots", "15:00")], "repaired at the start");

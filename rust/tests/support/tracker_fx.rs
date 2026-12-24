@@ -64,8 +64,8 @@ impl Fx {
 pub fn stamp_ledger(c: &Connection, key: i64) {
     let v = deltabadger::engine::model::credential_version_by_id(c, key).unwrap().unwrap();
     deltabadger::engine::model::credential_write(c, &Some(v.clone()), |f| deltabadger::sync::cache::record_ledger(f, key, &v, at())).unwrap();
-    // A complete import records its wide read too (what the history-gap step reads as the ledger's coverage).
-    deltabadger::jobs::state::record_success(c, deltabadger::sync::jobs::LEDGER_SYNC_WIDE, Some(&key.to_string()), at()).unwrap();
+    // A complete import records what it read up to (the history-gap step's ledger coverage).
+    deltabadger::jobs::state::record_success(c, deltabadger::sync::jobs::LEDGER_READ, Some(&key.to_string()), at()).unwrap();
 }
 #[allow(clippy::too_many_arguments)] // a row's columns
 pub fn insert_row(c: &Connection, user: i64, exchange: i64, kind: i64, base: &str, amount: &str, quote: Option<(&str, &str)>, when: &str) {

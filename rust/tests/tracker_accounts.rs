@@ -309,7 +309,7 @@ fn each_accounts_history_gap_retires_on_its_own_balances() {
         "arrived_usd": "20.0", "notes": [{"kind": "arrived", "symbol": "ETH", "exchange": "Kraken", "history": "0.0", "held": "1.0", "amount": "20.0"}]});
     let mut second = line(two.keys[1], &origins[1], "2026-09-20 12:00:00");
     second["account"] = json!(b.id);
-    let row = json!({"v": 1, "from": from.to_json(), "gaps": [line(two.keys[0], &origins[0], "2026-09-20 10:00:00"), second]});
+    let row = json!({"v": 2, "from": from.to_json(), "gaps": [line(two.keys[0], &origins[0], "2026-09-20 10:00:00"), second]});
     deltabadger::app_config::set_plain(c, &gaps::key(user), &row.to_string(), chrono::Utc::now()).unwrap();
     let reading = deltabadger::tracker::import::run::reading(c, user).unwrap();
     let read = || gaps::read(c, user, &Scope::All, Some(&from), Some(&reading)).unwrap();
