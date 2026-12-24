@@ -196,10 +196,11 @@ pub const ORDER_WAITS: &str = "\u{0}key_order_waits";
 pub const WITHDRAWAL_WAITS: &str = "\u{0}key_withdrawal_waits";
 /// The refusal while the account has anything in flight, as Merge asks it (`merge::in_flight`, #710 7a §1.1): its key is
 /// neither replaced nor removed meanwhile, so no settlement or cancel runs through another key.
-pub(crate) fn settling(c: &Connection, cipher: &crate::crypto::Cipher, account: &Account) -> Result<Option<&'static str>, WebError> {
+/// `polled`: whether a bot's order still polled waits too (a removal); a save passes false (`merge::settling`).
+pub(crate) fn settling(c: &Connection, cipher: &crate::crypto::Cipher, account: &Account, polled: bool) -> Result<Option<&'static str>, WebError> {
     use crate::merge::Waiting;
     let Some(row) = crate::identity::AccountRow::of(c, account)? else { return Ok(None) };
-    let waiting = crate::merge::in_flight(c, cipher, account.user_id, &[row]).map_err(|e| match e { crate::merge::Refusal::Db(e) => e.into(), other => WebError::Config(format!("{other:?}")) })?;
+    let waiting = crate::merge::in_flight_with(c, cipher, account.user_id, &[row], polled).map_err(|e| match e { crate::merge::Refusal::Db(e) => e.into(), other => WebError::Config(format!("{other:?}")) })?;
     Ok(waiting.map(|w| match w { Waiting::Settling => SETTLING, Waiting::Order => ORDER_WAITS, Waiting::Withdrawal => WITHDRAWAL_WAITS }))
 }
 pub(crate) fn refusal_text(ctx: &Ctx, reason: &str) -> String {
@@ -671,7 +672,7 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
   let status=if pending {3} else {1};
   // A submission awaiting activation always moves updated_at (activation_stalled? reads it as the last submission).
   let changed=pending||!(same(&candidate.key,&current.key)&&same(&candidate.secret,&current.secret)&&same(&candidate.passphrase,&current.passphrase)&&candidate.extras.iter().zip(&current.extras).all(|(a,b)|same(a,b))&&candidate.realm==current.realm&&current.status==1&&current.last_error.is_none());
-  if current.id.is_some() { if let Some(r)=settling(&tx,&inner.cipher,&target)? { return Ok(Some(r.into())); } }
+  if current.id.is_some() { if let Some(r)=settling(&tx,&inner.cipher,&target,false)? { return Ok(Some(r.into())); } }
   let id={
    let now=if changed {now} else {current.updated_at.clone().unwrap_or(now)};
    let key=validated.columns[0].clone();
@@ -710,6 +711,7 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
   let balances=crate::sync::balance_reading_keys(&tx).map_err(|e|WebError::Config(e.0))?.contains(&id);
   let named=match &validated.identity {Some(crate::identity::Observed::Read(read))=>Some(read),_=>None};
   crate::venue::ibkr_account::commit_verdict(&tx,&inner.cipher,&verdict,named)?;
+  if stored==0 {crate::merge::refresh_polled(&tx,&target)?;}
   tx.commit()?;
   if stored==0 {inner.wake_engine();}
   if ledger {jobs.wake(crate::sync::jobs::LEDGER_SYNC,Some(&id.to_string()),None);}
@@ -873,7 +875,7 @@ pub fn finish_registration(c: &Connection, cipher: &crate::crypto::Cipher, reg: 
         tx.commit()?;
         return Ok(Finished::Closed("the connection was replaced since it was submitted"));
     }
-    if current.is_some() { if let Some(r) = settling(&tx, cipher, &account)? { return Ok(Finished::Waits(r)) } }
+    if current.is_some() { if let Some(r) = settling(&tx, cipher, &account, false)? { return Ok(Finished::Waits(r)) } }
     let id = write_slot(&tx, cipher, current, &account, 0, &pending.columns, pending.realm.as_deref(), 1, &format_time(now), now)?;
     if let Err(refusal) = eligibility::guard(&tx, cipher, None) { crate::engine::log(&format!("[IBKR] registration {reg}: {}", refusal.reason())); return Ok(Finished::Waits("refused")) }
     tx.execute("DELETE FROM ibkr_registrations WHERE id = ?1", [reg])?;
@@ -884,6 +886,7 @@ pub fn finish_registration(c: &Connection, cipher: &crate::crypto::Cipher, reg: 
     crate::identity::write_digest(&tx, cipher, id, exchange, &pending.credentials).map_err(WebError::Config)?;
     crate::sync::settle_readers(&tx, user, exchange).map_err(|e| WebError::Config(e.0))?;
     crate::venue::ibkr_account::commit_verdict(&tx, cipher, verdict, Some(&id_read))?;
+    crate::merge::refresh_polled(&tx, &account)?;
     tx.commit()?;
     Ok(Finished::Key(id))
 }
@@ -1098,7 +1101,7 @@ pub(crate) fn remove<T>(c: &Connection, inner: &App, user: i64, id: i64, expecte
   }
   // Before the delete: the key's account is read through its row.
   let Some(account)=Account::of_key(&tx,id)? else{return Ok(None);};
-  if let Some(r)=settling(&tx,&inner.cipher,&account)? { return Ok(Some(Err(r.into()))); }
+  if let Some(r)=settling(&tx,&inner.cipher,&account,true)? { return Ok(Some(Err(r.into()))); }
   let now=format_time(inner.now());
   if kind==0{
    let mut s=tx.prepare(&format!("SELECT b.id FROM bots b WHERE {} AND b.status IN(1,4,5,6) ORDER BY b.id",account.bots("b")))?;let ids=s.query_map([],|r|r.get::<_,i64>(0))?.collect::<Result<Vec<_>,_>>()?;drop(s);
@@ -1318,7 +1321,7 @@ pub async fn legacy(
    let name:String=tx.query_row("SELECT coalesce(name,'') FROM exchanges WHERE id=?1",[exchange],|r|r.get(0))?;
    return Ok(Err(Some(other_key_checking(&name))));
   }
-  if current.id.is_some() { if let Some(r)=settling(&tx,&inner.cipher,&account)? { return Ok(Err(Some(r.to_string()))); } }
+  if current.id.is_some() { if let Some(r)=settling(&tx,&inner.cipher,&account,false)? { return Ok(Err(Some(r.to_string()))); } }
   let same_keys=same(&current.key,&key)&&same(&current.secret,&secret)&&same_mode(&current);
   if venue=="Exchanges::Hyperliquid"{
    let address=crate::v2::validation_regex(r"\A0x[0-9a-fA-F]{40}\z").map_err(|_|WebError::Config("invalid wallet pattern".into()))?;
@@ -1362,6 +1365,7 @@ pub async fn legacy(
   if let Err(refusal)=eligibility::guard(&tx,&inner.cipher,None){return Ok(Err(Some(refusal.reason())));}
   crate::sync::settle_readers(&tx,user.id,exchange).map_err(|e|WebError::Config(e.0))?;
   let readers=readers_of(&tx,user.id,exchange)?;
+  if kind==0 {crate::merge::refresh_polled(&tx,&account)?;}
   tx.commit()?;inner.wake_engine();jobs.wake(crate::sync::jobs::API_KEY_VALIDATOR,Some(&id.to_string()),None);if !same_keys{jobs.wake(crate::sync::jobs::LEDGER_SYNC,Some(&id.to_string()),None);}
   for k in readers.iter().filter(|k|**k!=id) {for job in [crate::sync::jobs::LEDGER_SYNC,crate::sync::jobs::BALANCE_SYNC] {jobs.wake(job,Some(&k.to_string()),None);}}
   Ok(Ok(()))

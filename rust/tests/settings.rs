@@ -1148,7 +1148,8 @@ async fn credential_fence_covers_every_writer_intents_and_tracked_open_orders() 
         h.c.execute("UPDATE bots SET transient_data='{}' WHERE id=?1",[bot]).unwrap();
         match unresolved {
             "intent"=>{h.c.execute("UPDATE bots SET transient_data='{\"rust_placement\":{}}' WHERE id=?1",[bot]).unwrap();},
-            _=>{h.c.execute("INSERT INTO transactions(bot_id,exchange_id,external_id,status,external_status,created_at,updated_at)VALUES(?1,?2,'order-a',0,?3,'2026-09-10 00:00:00','2026-09-10 00:00:00')",(bot,h.seed.exchange_id,if unresolved=="pending"{0}else{1})).unwrap();}
+            _=>{common::seed::insert_tx(&h.c,&h.seed,bot,&common::seed::TxSpec{status:0,external_status:Some(if unresolved=="pending"{0}else{1}),external_id:Some("order-a".into()),order_type:1,amount:Some("0.001"),quote_amount:None,price:Some("50000"),
+                quote_amount_exec:Some("0"),amount_exec:Some("0"),created_at:"2026-09-10 00:00:00".into()});}
         }
         for writer in ["modern","legacy","delete"] {
             let before=h.snapshot();
@@ -1157,10 +1158,23 @@ async fn credential_fence_covers_every_writer_intents_and_tracked_open_orders() 
                 "legacy"=>h.submit("POST","/api/api_keys",&[("api_key[exchange_id]","1"),("api_key[key_type]","trading"),("api_key[key]","new-key"),("api_key[secret]","new-secret"),("api_key[passphrase]","paper")],Csrf::Header).await,
                 _=>h.submit("DELETE","/settings/destroy_api_key/1",&[],Csrf::Header).await,
             };
-            assert_eq!(r.status,422,"{writer} with {unresolved}");
-            assert!(r.body.contains("An order is still being settled. Please try again shortly."),"{writer} with {unresolved}");
-            assert_eq!(h.snapshot(),before,"{writer} must preserve rows with {unresolved}");
-            assert!(tokio::time::timeout(std::time::Duration::ZERO,wake.notified()).await.is_err());
+            // A placement intent (no venue id yet) and a removal still wait. A save never waits on an order still
+            // polled: the new key reads it, so the bot asks for a refresh (a deleted key's orders can be read by no other).
+            if unresolved=="intent"||writer=="delete" {
+                assert_eq!(r.status,422,"{writer} with {unresolved}");
+                assert!(r.body.contains("An order is still being settled. Please try again shortly."),"{writer} with {unresolved}");
+                assert_eq!(h.snapshot(),before,"{writer} must preserve rows with {unresolved}");
+                assert!(tokio::time::timeout(std::time::Duration::ZERO,wake.notified()).await.is_err());
+            } else {
+                assert_eq!(r.status,if writer=="legacy"{201}else{200},"{writer} with {unresolved}: {}",r.body);
+                let current=deltabadger::engine::model::load_bot(&h.c,bot).unwrap();
+                assert_eq!(deltabadger::engine::model::credentials_for(&h.c,&h.app.cipher,&current).unwrap().unwrap().key,"new-key","{writer} with {unresolved}");
+                let wanted:Option<i64>=h.c.query_row("SELECT json_extract(transient_data,'$.rust_open_orders_wanted') FROM bots WHERE id=?1",[bot],|r|r.get(0)).unwrap();
+                assert!(wanted.is_some(),"{writer} with {unresolved}: the new key reads the waiting order");
+                assert!(tokio::time::timeout(std::time::Duration::ZERO,wake.notified()).await.is_ok(),"{writer} with {unresolved}");
+                let status:(i64,i64)=h.c.query_row("SELECT status,external_status FROM transactions",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+                assert_eq!(status,(0,if unresolved=="pending"{0}else{1}),"the order keeps waiting, untouched");
+            }
         }
     }
     // Match the existing polling predicate exactly: imported, terminal and failed rows do not fence.

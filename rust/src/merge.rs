@@ -37,16 +37,31 @@ pub const KUCOIN_IMPORT: &str = "\u{0}kucoin_import:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Merged { pub duplicate: i64, pub survivor: i64, pub deleted_keys: Vec<i64>, pub kept_keys: Vec<i64> }
 
-/// Whether a bot of `account` settles an order: a placement intent (an ambiguous placement's marker included) or an
-/// order still polled (the key delete's check, #710 §4.2).
-pub fn settling(c: &Connection, account: &Account) -> Result<bool, crate::engine::EngineError> {
+/// Whether a bot of `account` settles an order: a placement intent (an ambiguous placement's marker included) or, when
+/// `polled`, an order still polled (the key delete's check, #710 §4.2). A key SAVE passes `polled` false: an order still
+/// polled is read by whatever trading key the account holds, so a new key takes it over (the one a deleted key's orders
+/// can only be read with) instead of waiting on it for ever.
+pub fn settling(c: &Connection, account: &Account, polled: bool) -> Result<bool, crate::engine::EngineError> {
     let mut stmt = c.prepare(&format!("SELECT b.id FROM bots b WHERE {} ORDER BY b.id", account.bots("b")))?;
     let ids = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
     for id in ids {
         let bot = crate::engine::model::load_bot(c, id)?;
-        if bot.rust_placement().is_some() || !crate::engine::polling::waiting_ids(c, &bot)?.is_empty() { return Ok(true); }
+        if bot.rust_placement().is_some() || (polled && !crate::engine::polling::waiting_ids(c, &bot)?.is_empty()) { return Ok(true); }
     }
     Ok(false)
+}
+
+/// After a trading key's save on `account`: every bot of it with an order still polled asks for an open-orders refresh
+/// (`polling::want_refresh`), so the new key reads them even where a failed follow-up already left the queue. The caller
+/// wakes the engine after the commit.
+pub fn refresh_polled(c: &Connection, account: &Account) -> Result<(), crate::engine::EngineError> {
+    let mut stmt = c.prepare(&format!("SELECT b.id, b.user_id FROM bots b WHERE {} ORDER BY b.id", account.bots("b")))?;
+    let bots = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    for (id, user) in bots {
+        let bot = crate::engine::model::load_bot(c, id)?;
+        if !crate::engine::polling::waiting_ids(c, &bot)?.is_empty() { crate::engine::polling::want_refresh(c, id, user)?; }
+    }
+    Ok(())
 }
 
 /// SQL: a placed standalone order (kept as the cancel's log) of account `account` the pre-flight has not found terminal.
@@ -539,8 +554,12 @@ pub fn run(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, duplicate_
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Waiting { Settling, Order, Withdrawal }
 pub fn in_flight(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, accounts: &[AccountRow]) -> Result<Option<Waiting>, Refusal> {
+    in_flight_with(c, cipher, user, accounts, true)
+}
+/// `in_flight`, an order still polled counted only when `polled` (a key save passes false: `settling`).
+pub fn in_flight_with(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, accounts: &[AccountRow], polled: bool) -> Result<Option<Waiting>, Refusal> {
     // A settling bot first: its answer is the one single-account key saves gave before.
-    for a in accounts { if settling(c, &a.account())? { return Ok(Some(Waiting::Settling)); } }
+    for a in accounts { if settling(c, &a.account(), polled)? { return Ok(Some(Waiting::Settling)); } }
     let ids = accounts.iter().map(|a| a.id.to_string()).collect::<Vec<_>>().join(", ");
     let all = |f: &dyn Fn(&Account) -> String| accounts.iter().map(|a| f(&a.account())).collect::<Vec<_>>().join(" OR ");
     let bots = format!("(SELECT b.id FROM bots b WHERE {})", all(&|a| a.bots("b")));
