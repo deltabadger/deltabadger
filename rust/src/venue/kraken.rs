@@ -568,10 +568,23 @@ impl<T: Transport> Venue for KrakenVenue<T> {
     }
 
     /// #get_orders over one slice (the engine slices by 50): QueryOrders with the ids joined; ids Kraken omits are absent.
+    /// Kraken answers a txid it does not know (another account's) with `EOrder:Invalid order` alone, failing the whole query:
+    /// the ids are asked again in halves until each unknown one is alone, and one alone is absent too
+    /// (VenueRules::confirms_missing). A success's `result` must be an object.
     async fn orders(&self, txids: &[String]) -> Result<Vec<OrderState>, VenueError> {
-        if txids.is_empty() { return Ok(vec![]); }
-        let body = self.call(&self.private("/0/private/QueryOrders", &[("txid", txids.join(",")), ("consolidate_taker", "true".into())]), false).await?;
-        txids.iter().filter_map(|t| body["result"].get(t).map(|raw| parse_order(t, raw))).collect()
+        let (mut out, mut queue) = (vec![], vec![txids.to_vec()]);
+        while let Some(ids) = queue.pop() {
+            if ids.is_empty() { continue; }
+            let body = self.fetch(&self.private("/0/private/QueryOrders", &[("txid", ids.join(",")), ("consolidate_taker", "true".into())]), false).await?;
+            if body["error"].as_array().is_some_and(|e| e.len() == 1 && e[0] == "EOrder:Invalid order") {
+                if ids.len() > 1 { let (a, b) = ids.split_at(ids.len() / 2); queue.push(b.to_vec()); queue.push(a.to_vec()); }
+                continue;
+            }
+            check(&body)?;
+            if !body["result"].is_object() { return Err(unreadable()); }
+            for t in &ids { if let Some(raw) = body["result"].get(t) { out.push(parse_order(t, raw)?); } }
+        }
+        Ok(out)
     }
 
     /// OpenOrders, then ClosedOrders since `since`, each filtered by `cl_ord_id`; a row whose echo matches is the order.
@@ -598,7 +611,11 @@ impl<T: Transport> Venue for KrakenVenue<T> {
         let (mut trades, mut seen, mut offset) = (vec![], std::collections::HashSet::new(), 0usize);
         for _ in 0..TRADES_MAX_PAGES {
             let body = self.call(&page_at(offset), false).await?;
-            let page = body["result"]["trades"].as_object().cloned().unwrap_or_default();
+            // A page that cannot be read is no proof an order never filled: an error, never an empty page.
+            let page = body["result"]["trades"].as_object().cloned().ok_or_else(unreadable)?;
+            let count = &body["result"]["count"];
+            if count.as_u64().is_none() && count.as_str().is_none_or(|c| c.trim().parse::<u64>().is_err()) { return Err(unreadable()); }
+            if page.values().any(|t| t["ordertxid"].as_str().is_none_or(|o| o.trim().is_empty())) { return Err(unreadable()); }
             if page.is_empty() { break; }
             offset += page.len();
             for (id, t) in page { if seen.insert(id) { trades.push(t); } }

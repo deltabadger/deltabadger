@@ -809,6 +809,7 @@ it:
             execution_retrying_with_error: "Tentativo di ordine fallito: %{error} — il bot riproverà"
             execution_failed_with_error: 'Tentativo di ordine fallito: %{error}'
             order_abandoned: "Ordine %{order_id} abbandonato (l'exchange non lo segue più)"
+            orders_cancelled_new_key: "Gli ordini dell'account precedente sono stati annullati nel bot perché non può verificarne lo stato con le nuove chiavi."
             placement_ambiguous: "Stato dell'ordine non confermato — nessun nuovo tentativo, per evitare un ordine duplicato"
             signal_market_closed: 'Segnale ignorato — mercato chiuso'
             signal_api_key_pending: 'Segnale ignorato — la chiave API è ancora in attesa di attivazione'

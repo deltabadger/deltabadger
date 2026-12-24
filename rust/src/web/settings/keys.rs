@@ -673,6 +673,8 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
   // A submission awaiting activation always moves updated_at (activation_stalled? reads it as the last submission).
   let changed=pending||!(same(&candidate.key,&current.key)&&same(&candidate.secret,&current.secret)&&same(&candidate.passphrase,&current.passphrase)&&candidate.extras.iter().zip(&current.extras).all(|(a,b)|same(a,b))&&candidate.realm==current.realm&&current.status==1&&current.last_error.is_none());
   if current.id.is_some() { if let Some(r)=settling(&tx,&inner.cipher,&target,false)? { return Ok(Some(r.into())); } }
+  // An existing key's material replaced: its bot's waiting orders must be identified by the new one (merge::refresh_polled).
+  let replaced=current.id.is_some()&&!(same(&candidate.key,&current.key)&&same(&candidate.secret,&current.secret)&&same(&candidate.passphrase,&current.passphrase));
   let id={
    let now=if changed {now} else {current.updated_at.clone().unwrap_or(now)};
    let key=validated.columns[0].clone();
@@ -711,7 +713,7 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
   let balances=crate::sync::balance_reading_keys(&tx).map_err(|e|WebError::Config(e.0))?.contains(&id);
   let named=match &validated.identity {Some(crate::identity::Observed::Read(read))=>Some(read),_=>None};
   crate::venue::ibkr_account::commit_verdict(&tx,&inner.cipher,&verdict,named)?;
-  if stored==0 {crate::merge::refresh_polled(&tx,&target)?;}
+  if stored==0 {crate::merge::refresh_polled(&tx,&target,replaced)?;}
   tx.commit()?;
   if stored==0 {inner.wake_engine();}
   if ledger {jobs.wake(crate::sync::jobs::LEDGER_SYNC,Some(&id.to_string()),None);}
@@ -886,7 +888,8 @@ pub fn finish_registration(c: &Connection, cipher: &crate::crypto::Cipher, reg: 
     crate::identity::write_digest(&tx, cipher, id, exchange, &pending.credentials).map_err(WebError::Config)?;
     crate::sync::settle_readers(&tx, user, exchange).map_err(|e| WebError::Config(e.0))?;
     crate::venue::ibkr_account::commit_verdict(&tx, cipher, verdict, Some(&id_read))?;
-    crate::merge::refresh_polled(&tx, &account)?;
+    // IBKR never reports an order missing (VenueRules::reports_missing): nothing to mark.
+    crate::merge::refresh_polled(&tx, &account, false)?;
     tx.commit()?;
     Ok(Finished::Key(id))
 }
@@ -1365,7 +1368,7 @@ pub async fn legacy(
   if let Err(refusal)=eligibility::guard(&tx,&inner.cipher,None){return Ok(Err(Some(refusal.reason())));}
   crate::sync::settle_readers(&tx,user.id,exchange).map_err(|e|WebError::Config(e.0))?;
   let readers=readers_of(&tx,user.id,exchange)?;
-  if kind==0 {crate::merge::refresh_polled(&tx,&account)?;}
+  if kind==0 {crate::merge::refresh_polled(&tx,&account,current.id.is_some()&&!same_keys)?;}
   tx.commit()?;inner.wake_engine();jobs.wake(crate::sync::jobs::API_KEY_VALIDATOR,Some(&id.to_string()),None);if !same_keys{jobs.wake(crate::sync::jobs::LEDGER_SYNC,Some(&id.to_string()),None);}
   for k in readers.iter().filter(|k|**k!=id) {for job in [crate::sync::jobs::LEDGER_SYNC,crate::sync::jobs::BALANCE_SYNC] {jobs.wake(job,Some(&k.to_string()),None);}}
   Ok(Ok(()))

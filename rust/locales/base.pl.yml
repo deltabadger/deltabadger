@@ -813,6 +813,7 @@ pl:
             execution_retrying_with_error: "Próba zlecenia nie powiodła się: %{error} — bot spróbuje ponownie"
             execution_failed_with_error: 'Próba zlecenia nie powiodła się: %{error}'
             order_abandoned: "Zlecenie %{order_id} porzucone (giełda już go nie śledzi)"
+            orders_cancelled_new_key: "Zlecenia z poprzedniego konta zostały anulowane w bocie, ponieważ nie może on sprawdzić ich statusu za pomocą nowych kluczy."
             placement_ambiguous: "Status zlecenia niepotwierdzony — bez ponowienia, aby uniknąć zdublowanego zlecenia"
             signal_market_closed: "Sygnał zignorowany — rynek zamknięty"
             signal_api_key_pending: "Sygnał zignorowany — klucz API wciąż czeka na aktywację"

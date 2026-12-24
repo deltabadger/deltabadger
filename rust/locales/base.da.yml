@@ -817,6 +817,7 @@ da:
             execution_retrying_with_error: "Ordreforsøg mislykkedes: %{error} — botten prøver igen"
             execution_failed_with_error: 'Order attempt failed: %{error}'
             order_abandoned: "Ordre %{order_id} opgivet (børsen sporer den ikke længere)"
+            orders_cancelled_new_key: "Ordrer fra den tidligere konto er annulleret i botten, fordi den ikke kan bekræfte deres status med de nye nøgler."
             placement_ambiguous: "Ordrestatus ubekræftet — forsøges ikke igen for at undgå en dobbelt ordre"
             signal_market_closed: "Signal ignoreret — markedet er lukket"
             signal_api_key_pending: "Signal ignoreret — API-nøglen venter stadig på aktivering"
