@@ -389,9 +389,13 @@ async fn a_raised_price_read_leaves_only_its_bot_without_figures_and_holds_the_h
     assert!(until <= common::web::at(AT).timestamp() + 60, "figures with a raised bot outlived the price's minute: {until}");
 }
 
-/// All's percentage as a page shows it from the kept figures while a refill of the account runs.
-async fn stale_headline(install: &Install) -> Option<String> {
+/// The account's ready figures.
+async fn kept_ready(install: &Install) -> (deltabadger::figures::page_market::Cache, deltabadger::figures::at::At, u64, i64) {
     let loading::Snapshot::Ready(cache, at, revision, _, until) = loading::prepare(&install.app, 1).await.unwrap() else { panic!("not ready") };
+    (cache, at, revision, until)
+}
+/// All's percentage as a page shows it from them now, while a refill runs.
+async fn stale_headline(install: &Install, (cache, at, revision, until): (deltabadger::figures::page_market::Cache, deltabadger::figures::at::At, u64, i64)) -> Option<String> {
     let app = install.app.clone();
     let shown = install.app.db(move |c| loading::render(c, 1, &loading::Snapshot::Stale(cache, at, revision, until), "en", "token", "", &*app.clock)).await.unwrap().expect("stale figures");
     shown["account"].as_str().and_then(stated).map(str::to_string)
@@ -419,9 +423,11 @@ async fn an_unreadable_fill_leaves_only_its_bot_without_figures() {
                        "missing": [], "cached": false, "chart_cached": false, "unreadable": true}), "{damage} {kind}: absent, and not loading");
             assert!(shown["raised"].is_null(), "{damage} {kind}: a stored fault is not retried by the minute");
             // The readable bot's next cut: while it fills, the kept headline stands.
-            assert_eq!(stale_headline(&install).await.as_deref(), Some("+10.00%"), "{damage} {kind}");
+            let kept = kept_ready(&install).await;
+            assert_eq!(stale_headline(&install, kept.clone()).await.as_deref(), Some("+10.00%"), "{damage} {kind}");
             // Shown again, it is in All, which then states no total; the readable bot's figures stand.
             c.execute("UPDATE bots SET status=2 WHERE id=2", []).unwrap();
+            assert_eq!(stale_headline(&install, kept).await, None, "{damage} {kind}: the kept total is not of the bots All shows now");
             let deadline = Instant::now() + Duration::from_secs(20);
             let shown = loop {
                 let shown = install.shown(damage).await;
@@ -432,6 +438,24 @@ async fn an_unreadable_fill_leaves_only_its_bot_without_figures() {
             assert_eq!([scoped(&shown, "active"), scoped(&shown, "inactive")].map(|html| stated(&html).map(str::to_string)), [Some("+10.00%".to_string()), None], "{damage} {kind}");
         }
     }
+}
+
+/// A basket's liquidation the venue reports without proceeds is one the walk accepts: its units leave. The chart has no price
+/// to mark there, and draws the rest; it used to refuse the whole account's figures where the candles start after the buy.
+#[tokio::test]
+async fn a_liquidation_without_proceeds_leaves_the_accounts_figures() {
+    let install = install("USD", script(true, json!(0.9993)));
+    rusqlite::Connection::open(&install.file).unwrap().execute_batch("
+        UPDATE transactions SET created_at='2026-01-05 14:30:00' WHERE bot_id=2;
+        INSERT INTO transactions(bot_id,exchange_id,base,base_asset_id,quote,quote_asset_id,amount,amount_exec,side,status,external_status,external_id,transaction_type,created_at,updated_at)
+            VALUES (2,1,'BTC',4,'USDT',3,0.5,0.5,1,0,2,'o3','LIQUIDATION','2026-01-06 14:30:00','2026-01-01');").unwrap();
+    let _stop = install.consume();
+    let shown = install.shown("ready").await;
+    assert!(tile(&shown, 1).contains("10.00%"), "{}", tile(&shown, 1));
+    // Half a coin at 120, and the 50 the other half cost: 110 on 100.
+    assert!(tile(&shown, 2).contains("10.00%"), "{}", tile(&shown, 2));
+    assert!(shown["bots"]["2"]["series"].is_string(), "its chart is drawn: {}", shown["bots"]["2"]);
+    assert!(stated(&headline(&shown)).is_some(), "{}", headline(&shown));
 }
 
 /// A Gemini basket of BTC for USDC (bot 3) that only sold: 0.002 for 5 (order 3) and 0.001 for 2.6 (order 4), beside the
