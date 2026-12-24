@@ -319,24 +319,32 @@ async fn an_open_orders_refresh_is_swept_by_the_engine_and_never_by_the_request(
     assert_eq!(t.requests().len(), 1, "a served request is not swept again");
 }
 
-/// A key's replacement asks for a refresh (`merge::refresh_polled`): an order the sweep finds still open is followed up
-/// afterwards, as at a start, so a stopped bot's order is read again under the new key without another request.
+/// A key's replacement asks for a refresh marked a handoff (`merge::refresh_polled`): an order the sweep finds still open is
+/// followed up afterwards, as at a start, so a stopped bot's order is read again under the new key. A page's refresh (no
+/// handoff) restarts no follow-up.
 #[tokio::test(flavor = "current_thread")]
-async fn an_order_still_open_after_a_refresh_is_followed_up_again() {
+async fn an_order_still_open_after_a_key_handoff_is_followed_up_again() {
     use deltabadger::engine::polling;
     let r = Rig::new(&BotSpec { status: 2, ..BotSpec::weekly(60.0, "2026-09-01 10:00:00") }.transient("last_action_job_at", json!(STAMPED)));
     let open = ok(json!({ "id": "OTX-W", "status": "new", "symbol": "BTC/USD", "type": "limit", "side": "buy", "notional": null, "qty": "0.001",
                           "filled_qty": "0", "filled_avg_price": null, "limit_price": "60000" }));
-    let t = script(json!({ "GET /v2/orders/OTX-W": [open, filled("OTX-W")] }));
+    let t = script(json!({ "GET /v2/orders/OTX-W": [open.clone(), open, filled("OTX-W")] }));
     let mut e = r.engine(&t, "2026-09-01T10:00:06Z");
     run::step(&mut e, &FixedClock(at("2026-09-01T10:00:06Z"))).await.unwrap();
     let order = r.order("OTX-W", 1);
+    // A page's refresh: one read, nothing after it.
     assert!(polling::want_refresh(&r.c(), r.id, r.s.user_id).unwrap());
     run::step(&mut e, &FixedClock(at("2026-09-01T10:00:36Z"))).await.unwrap();
-    assert_eq!(t.requests().len(), 1, "the refresh read the order: still open");
-    assert_eq!(transient(&r, polling::REFRESH_KEY), Value::Null, "served");
     run::step(&mut e, &FixedClock(at("2026-09-01T10:00:50Z"))).await.unwrap();
-    assert_eq!(t.requests().len(), 2, "followed up with no further request");
+    assert_eq!(t.requests().len(), 1, "a page's refresh reads once and restarts no follow-up");
+    // A key's handoff: the refresh, then a follow-up.
+    assert!(polling::want_refresh(&r.c(), r.id, r.s.user_id).unwrap());
+    r.c().execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{}', 1) WHERE id = ?1", polling::HANDOFF_KEY), [r.id]).unwrap();
+    run::step(&mut e, &FixedClock(at("2026-09-01T10:01:06Z"))).await.unwrap();
+    assert_eq!(t.requests().len(), 2, "the refresh read the order: still open");
+    assert_eq!((transient(&r, polling::REFRESH_KEY), transient(&r, polling::HANDOFF_KEY)), (Value::Null, Value::Null), "served");
+    run::step(&mut e, &FixedClock(at("2026-09-01T10:01:20Z"))).await.unwrap();
+    assert_eq!(t.requests().len(), 3, "followed up with no further request");
     let ext: i64 = r.c().query_row("SELECT external_status FROM transactions WHERE id = ?1", [order], |r| r.get(0)).unwrap();
     assert_eq!(ext, 2, "the follow-up filled it");
 }

@@ -537,6 +537,9 @@ async fn refresh_row<V: Venue>(c: &Connection, venue: &V, bot_id: i64, tx_id: i6
 /// transient_data as an integer version. The web bumps it and wakes the engine; the engine sweeps the bot (`sweep`, as
 /// Bot::FetchAndUpdateOpenOrdersJob) and removes only the version it served.
 pub const REFRESH_KEY: &str = "rust_open_orders_wanted";
+/// A refresh a trading key's save asked for (`merge::refresh_polled`): the orders it leaves waiting are followed up again
+/// (run::refresh_open_orders). A page's refresh carries none, so it never restarts a poll's spent retries.
+pub const HANDOFF_KEY: &str = "rust_open_orders_handoff";
 
 /// Leaves a refresh request on the user's bot (deleted ones too: `current_user.bots` finds them). One statement, so the
 /// version is bumped atomically. False: no such bot of this user.

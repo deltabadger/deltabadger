@@ -1173,6 +1173,8 @@ async fn credential_fence_covers_every_writer_intents_and_tracked_open_orders() 
                 assert_eq!(deltabadger::engine::model::credentials_for(&h.c,&h.app.cipher,&current).unwrap().unwrap().key,key,"{writer} with {unresolved}");
                 let wanted:Option<i64>=h.c.query_row("SELECT json_extract(transient_data,'$.rust_open_orders_wanted') FROM bots WHERE id=?1",[bot],|r|r.get(0)).unwrap();
                 assert_eq!(wanted,Some(1),"{writer} with {unresolved}: the new key reads the waiting order");
+                let handoff:Option<i64>=h.c.query_row("SELECT json_extract(transient_data,'$.rust_open_orders_handoff') FROM bots WHERE id=?1",[bot],|r|r.get(0)).unwrap();
+                assert_eq!(handoff,Some(1),"{writer} with {unresolved}: and follows it up");
                 assert!(tokio::time::timeout(std::time::Duration::ZERO,wake.notified()).await.is_ok(),"{writer} with {unresolved}");
                 let status:(i64,i64)=h.c.query_row("SELECT status,external_status FROM transactions",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
                 assert_eq!(status,(0,if unresolved=="pending"{0}else{1}),"the order keeps waiting, untouched");

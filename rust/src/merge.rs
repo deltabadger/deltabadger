@@ -55,14 +55,17 @@ pub fn settling(c: &Connection, account: &Account, polled: bool) -> Result<bool,
 }
 
 /// After a trading key's save on `account`: every bot of it with an order still polled asks for an open-orders refresh
-/// (`polling::want_refresh`), so the new key reads them even where a failed follow-up already left the queue. The caller
-/// wakes the engine after the commit.
+/// (`polling::want_refresh`) marked a handoff (`polling::HANDOFF_KEY`), so the new key reads them and follows them up even
+/// where a failed follow-up already left the queue. The caller wakes the engine after the commit.
 pub fn refresh_polled(c: &Connection, account: &Account) -> Result<(), crate::engine::EngineError> {
     let mut stmt = c.prepare(&format!("SELECT b.id, b.user_id FROM bots b WHERE {} ORDER BY b.id", account.bots("b")))?;
     let bots = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
     for (id, user) in bots {
         let bot = crate::engine::model::load_bot(c, id)?;
-        if !crate::engine::polling::waiting_ids(c, &bot)?.is_empty() { crate::engine::polling::want_refresh(c, id, user)?; }
+        if crate::engine::polling::waiting_ids(c, &bot)?.is_empty() { continue; }
+        // Recorded with the save or the save fails: a stopped bot's order is read again only through it.
+        if !crate::engine::polling::want_refresh(c, id, user)? { return Err(crate::engine::EngineError::Data(format!("bot {id}: no refresh request could be recorded"))); }
+        c.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{}', 1) WHERE id = ?1", crate::engine::polling::HANDOFF_KEY), [id])?;
     }
     Ok(())
 }

@@ -970,10 +970,13 @@ async fn refresh_open_orders<F: VenueFactory>(e: &mut Engine<F>, id: i64, versio
         Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
         Err(err) => super::log(&format!("[engine] bot {id}: open-orders refresh failed: {}", err.kind())),
     }
-    // An order still waiting is followed up as at a start (`outstanding_orders`) when no poll holds it: a key's replacement
-    // asks for this refresh (`merge::refresh_polled`), and the old key's failed follow-up has left the queue, so one sweep
-    // alone would leave a stopped bot's order unread until the next refresh.
-    let still = waiting_rows(&e.primary, id)?;
+    // After a key's replacement (`polling::HANDOFF_KEY`, `merge::refresh_polled`) an order still waiting is followed up as at a
+    // start (`outstanding_orders`) when no poll holds it: the old key's failed follow-up has left the queue, so one sweep
+    // alone would leave a stopped bot's order unread until the next refresh. A page's refresh restarts nothing.
+    let handoff = format!("$.{}", polling::HANDOFF_KEY);
+    let handed: bool = e.primary.query_row("SELECT json_extract(transient_data, ?2) IS NOT NULL FROM bots WHERE id = ?1 AND json_valid(transient_data)", rusqlite::params![id, handoff], |r| r.get(0)).optional()?.unwrap_or(false);
+    if handed { e.primary.execute("UPDATE bots SET transient_data = json_remove(transient_data, ?2) WHERE id = ?1", rusqlite::params![id, handoff])?; }
+    let still = if handed { waiting_rows(&e.primary, id)? } else { vec![] };
     if still.iter().any(|(tx, _)| !e.polls.contains_key(tx)) {
         let producer = model::load_bot(&e.primary, id).and_then(|row| e.venue_for(&row)).map(|(_, p)| p).unwrap_or(None);
         let at = clock.now().timestamp_micros() + POLL_AFTER_US;
