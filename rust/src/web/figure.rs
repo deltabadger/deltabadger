@@ -134,6 +134,21 @@ fn raised_targets(c: &Connection, id: i64, kind: &str, locale: &str) -> Result<V
     if let Some(note) = rebalance_note(c, id, locale)? { out["rebalance_info"] = Value::String(note); }
     Ok(out)
 }
+/// `raised_targets` for a bot whose stored rows cannot be read, marked so that stale figures keep the headlines it is not in.
+fn unreadable_targets(c: &Connection, id: i64, kind: &str, locale: &str) -> Result<Value, FiguresError> {
+    let mut out = raised_targets(c, id, kind, locale)?;
+    out["unreadable"] = Value::Bool(true);
+    Ok(out)
+}
+/// Whether a bot's stored rows, read before any market data, are what refused its figures: its own fault, which no retry
+/// mends and no other bot shares. The database's failures and a budget spent are the account's.
+fn unreadable(error: &FiguresError) -> bool {
+    match error {
+        FiguresError::Data(_) | FiguresError::Sqlite(rusqlite::Error::FromSqlConversionFailure(..)) => true,
+        FiguresError::NotComputed(reason) => reason != crate::figures::OVER_BUDGET,
+        _ => false,
+    }
+}
 /// The rebalance rule's note alone (bots/settings/_rebalance_info with no drift to read), while the rule is on.
 pub(crate) fn rebalance_note(c: &Connection, id: i64, locale: &str) -> Result<Option<String>, FiguresError> {
     let (class, settings): (Option<String>, String) = c.query_row("SELECT type, settings FROM bots WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -388,6 +403,9 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
         // bot has orders (User#global_pnl_snapshot: loading while a traded bot has no figures).
         let mut withheld = vec![];
         let mut raised = vec![];
+        // A bot whose stored rows cannot be read (`unreadable`) is left out the same way, and is not retried: a repaired row
+        // moves the revision. The first one's reason is the account's when no bot could be read at all.
+        let mut refused = None;
         let mut history_cold = vec![];
         // A pair bot's marked chart that raised (2.x: its live figures cached and broadcast, the chart retried): the
         // headline is shown without history.
@@ -400,7 +418,11 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
             if class.as_deref().is_some_and(pair::is_pair) {
                 // Bots::DcaSingleAsset::Measurable, which Bots::Signal includes: the walk, the live pass and the marked chart,
                 // each saying whether 2.x caches it.
-                let live = match pair::metrics(c, id, now).and_then(|walked| pair::live(c, &walked, market, now)) {
+                let walked = match pair::metrics(c, id, now) {
+                    Err(e) if unreadable(&e) => { bots.insert(id.to_string(), unreadable_targets(c, id, kind, locale)?); withheld.push(id); refused.get_or_insert(e); continue; }
+                    other => other,
+                };
+                let live = match walked.and_then(|walked| pair::live(c, &walked, market, now)) {
                     Err(FiguresError::Raised(_)) => {
                         bots.insert(id.to_string(), raised_targets(c, id, kind, locale)?);
                         if !db::orders(c, id)?.is_empty() { withheld.push(id); } raised.push(id); continue;
@@ -439,8 +461,10 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
                 computed.push(Done { subject: live.subject, live: live.metrics, marked: marked.map(|(m, _)| m.metrics), missing: vec![], read: cached || chart_cache });
                 continue;
             }
-            let subject = Subject::load(c, id)?;
-            let walked = walk::metrics(c, &subject, now)?;
+            let (subject, walked) = match Subject::load(c, id).and_then(|subject| { let walked = walk::metrics(c, &subject, now)?; Ok((subject, walked)) }) {
+                Err(e) if unreadable(&e) => { bots.insert(id.to_string(), unreadable_targets(c, id, kind, locale)?); withheld.push(id); refused.get_or_insert(e); continue; }
+                other => other?,
+            };
             let marked_live = match live::live(c, &subject, &walked, market, now) {
                 Err(FiguresError::Raised(_)) => {
                     bots.insert(id.to_string(), raised_targets(c, id, kind, locale)?);
@@ -482,6 +506,7 @@ fn computed(c: &Connection, user_id: i64, market: &dyn MarketData, now: At, loca
             if !marked_live.prices_stale && !marked_live.chart.labels.is_empty() && !gridded { history_cold.push(id); }
             computed.push(Done { subject, live: marked_live, marked: Some(marked), missing, read: true });
         }
+        if let Some(error) = refused.filter(|_| computed.is_empty() && raised.is_empty()) { return Err(error); }
         // One headline per filter of the bot list, over the bots it shows.
         let headline = |scope: Scope| -> Result<Map<String, Value>, FiguresError> {
             let holds = |id: i64| statuses.get(&id).is_some_and(|status| scope.holds(*status));
