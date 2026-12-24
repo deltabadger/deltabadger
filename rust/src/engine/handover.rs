@@ -807,7 +807,7 @@ pub const HANDBACK_STATE: &[(Held, &str, Handback)] = {
         (Bot, "rust_redeploy_request", Refuses("redeploy request pending; run the engine before handing back")),
         (Bot, "liquidation_selling_since.holdings", Refuses("liquidation request pending; run the engine before handing back")),
         (Bot, "rust_amount_limit_stops_pending", Settled), (Bot, "rust_condition_check_dead", Settled), (Bot, "rust_condition_info", Settled),
-        (Bot, "rust_condition_info_wanted", Settled), (Bot, "rust_open_orders_wanted", Settled), (Bot, "rust_defer_until", Settled), (Bot, "rust_continue_start", Settled),
+        (Bot, "rust_condition_info_wanted", Settled), (Bot, "rust_open_orders_wanted", Settled), (Bot, "rust_open_orders_handoff", Settled), (Bot, "rust_defer_until", Settled), (Bot, "rust_continue_start", Settled),
         (Bot, "rust_rebalance_check", Settled),
         (Bot, "rust_index_resync", Adopted),
         // A17-4 r18: a composition's provenance; 2.x never reads it, and the next claim removes it.
