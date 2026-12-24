@@ -260,10 +260,9 @@ fn catch_up(c: &Connection, waiting: &[i64], now: DateTime<Utc>) -> Result<Vec<i
     let mut out = vec![];
     for &k in waiting {
         let Some(mark) = ledger_behind(c, k)? else { continue };
-        let asked = format!("rust_sync.gap_catch_up:{k}");
         let mark = mark.to_rfc3339();
-        if crate::app_config::get_plain(c, &asked).map_err(FiguresError::Data)?.as_deref() == Some(mark.as_str()) { continue; }
-        crate::app_config::set_plain(c, &asked, &mark, now).map_err(FiguresError::Data)?;
+        if crate::app_config::get_plain(c, &format!("rust_sync.gap_catch_up:{k}")).map_err(FiguresError::Data)?.as_deref() == Some(mark.as_str()) { continue; }
+        crate::app_config::set_plain(c, &format!("rust_sync.gap_catch_up:{k}"), &mark, now).map_err(FiguresError::Data)?;
         out.push(k);
     }
     Ok(out)
