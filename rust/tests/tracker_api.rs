@@ -518,7 +518,7 @@ async fn a_known_price_is_read_only_on_every_surface() {
     c.execute_batch(include_str!("fixtures/coin_prices_mirror.sql")).unwrap();
     let venue: String = c.query_row("SELECT type FROM exchanges WHERE id=?1", [exchange(&c)], |r| r.get(0)).unwrap();
     let eth = deltabadger::tracker::prices::row_price_key(&c, owner, exchange(&c), &venue, "ETH", None, chrono::NaiveDate::from_ymd_opt(2026, 9, 2).unwrap()).unwrap().unwrap();
-    for (date, value) in [("2026-09-02", "0.004"), ("2026-09-03", "2500"), ("2026-09-01", "2400")] {
+    for (date, value) in [("2026-09-02", "0.004"), ("2026-09-03", "2500"), ("2026-09-01", "2400"), ("2026-09-04", "0.0000000012")] {
         c.execute("INSERT INTO historical_prices(asset,currency,date,price) VALUES (?1,'USD',?2,?3)", (&eth, date, value)).unwrap();
     }
     let ours = row(&c, owner, 8, "ETH", "2", "2026-09-02 10:00:00");
@@ -531,6 +531,10 @@ async fn a_known_price_is_read_only_on_every_surface() {
     let answer = patch(&app, &mut b, ours, "").await;
     assert!(answer.body.contains("<span class=\"tracker-row__price__known\" title=\"Our own price for that day.\"><small>$</small>0.004</span>"), "{}", answer.body);
     assert!(!answer.body.contains("name=\"price\" id=\"price\""), "{}", answer.body);
+    // Too small for 8 places: every digit, never a 0.
+    let tiny = row(&c, owner, 8, "ETH", "2", "2026-09-04 10:00:00");
+    let answer = patch(&app, &mut b, tiny, "").await;
+    assert!(answer.body.contains("<small>$</small>0.0000000012</span>"), "{}", answer.body);
     for id in [ours, fills, cash] {
         let before = (stored(&c, id), wakes(&app));
         assert_eq!(patch(&app, &mut b, id, "5").await.status, 422, "{id}");

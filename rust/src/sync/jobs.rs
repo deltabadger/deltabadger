@@ -577,8 +577,9 @@ impl<C: Connect> Job for LedgerSync<C> {
                 },
             };
             let wide_settled = matches!(&done, Ok(Ok(out)) if out.wide_settled);
-            // An import over several runs covers what happened up to its first run, not its last.
-            let covered = covered.or(match &done { Ok(Ok(out)) => out.began, _ => None });
+            // What the history-gap step reads as covered (D-GAP-LEDGER-FIRST): an import over several runs, what happened up
+            // to its first run, not its last.
+            let began = covered.or(match &done { Ok(Ok(out)) => out.began, _ => None });
             let outcome = outcome(done, |out| out.complete);
             // #710: a complete import may enter or end its exchange's duplicate standing (identity::reconsider).
             if outcome == Outcome::Done {
@@ -590,11 +591,11 @@ impl<C: Connect> Job for LedgerSync<C> {
                 // (Binance's own completion has recorded its, `binance_pairs::complete`).
                 // Every complete read, any scope, records what it covers for the history-gap step (D-GAP-LEDGER-FIRST).
                 {
-                    let (scope, at) = (key.to_string(), covered.unwrap_or(at));
+                    let (scope, read_from, at) = (key.to_string(), began.unwrap_or(at), covered.unwrap_or(at));
                     // Not recorded (the key handed its account off since the ledger's commit), the run is no success either:
                     // the scheduler would record one, and end the import, for a key that no longer reads.
                     if let Err(SyncError(e)) = crate::sync::commit_for(&cx.db, &version, move |c| {
-                        crate::jobs::state::record_success(c, LEDGER_READ, Some(&scope), at).map_err(SyncError)?;
+                        crate::jobs::state::record_success(c, LEDGER_READ, Some(&scope), read_from).map_err(SyncError)?;
                         if wide_settled { Ok(()) } else { crate::jobs::state::record_success(c, LEDGER_SYNC_WIDE, Some(&scope), at).map_err(SyncError) }
                     }).await {
                         crate::engine::log(&format!("[sync] wide ledger sync of key {key} not recorded: {e}"));

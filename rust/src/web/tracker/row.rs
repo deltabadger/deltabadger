@@ -276,7 +276,9 @@ pub fn render(c:&Connection,ctx:&Ctx,row:&Row,d:&Denomination,labels:Option<&cra
     // one unit, to 8 places below one (a conversion carries every digit of the rate, which no venue priced).
     let shown=|title:&str|->Result<String,WebError>{
         let value=price.as_ref().ok_or_else(invalid)?;
-        let value=if matches!(source,"ours"|"fills"){amount_as(value,false)?}else{value.to_s_f()};
+        // A price too small for 8 places keeps every digit: never a 0 for a price that is not.
+        let rounded=if matches!(source,"ours"|"fills"){Some(amount_as(value,false)?)}else{None};
+        let value=match rounded { Some(r) if value.is_zero() || r.chars().any(|c| ('1'..='9').contains(&c)) => r, _ => value.to_s_f() };
         Ok(format!("      <span class=\"tracker-row__price__known\" title=\"{title}\">{}{value}{}</span>\n",if suffix{""}else{&unit_small},if suffix{format!(" {unit_small}")}else{String::new()}))
     };
     let price_cell=if let Some(exchange)=exchange_price{format!("      {exchange}\n")}else if source=="cash"{format!("      {}\n",price.as_ref().map(|p|formatted(p,d)).transpose()?.unwrap_or(NO_VALUE.into()))}
