@@ -1144,18 +1144,20 @@ async fn credential_fence_covers_every_writer_intents_and_tracked_open_orders() 
     // Stopping a bot must not unlock credentials that still recover an order.
     h.c.execute("UPDATE bots SET status=2 WHERE id=?1",[bot]).unwrap();
     for unresolved in ["intent","pending","open"] {
-        h.c.execute("DELETE FROM transactions",[]).unwrap();
-        h.c.execute("UPDATE bots SET transient_data='{}' WHERE id=?1",[bot]).unwrap();
-        match unresolved {
-            "intent"=>{h.c.execute("UPDATE bots SET transient_data='{\"rust_placement\":{}}' WHERE id=?1",[bot]).unwrap();},
-            _=>{common::seed::insert_tx(&h.c,&h.seed,bot,&common::seed::TxSpec{status:0,external_status:Some(if unresolved=="pending"{0}else{1}),external_id:Some("order-a".into()),order_type:1,amount:Some("0.001"),quote_amount:None,price:Some("50000"),
-                quote_amount_exec:Some("0"),amount_exec:Some("0"),created_at:"2026-09-10 00:00:00".into()});}
-        }
         for writer in ["modern","legacy","delete"] {
+            // Each case starts from its own state, with its own new key (none passes on an earlier case's save).
+            h.c.execute("DELETE FROM transactions",[]).unwrap();
+            h.c.execute("UPDATE bots SET transient_data=?2 WHERE id=?1",(bot,if unresolved=="intent"{"{\"rust_placement\":{}}"}else{"{}"})).unwrap();
+            if unresolved!="intent" {
+                common::seed::insert_tx(&h.c,&h.seed,bot,&common::seed::TxSpec{status:0,external_status:Some(if unresolved=="pending"{0}else{1}),external_id:Some("order-a".into()),order_type:1,amount:Some("0.001"),quote_amount:None,price:Some("50000"),
+                    quote_amount_exec:Some("0"),amount_exec:Some("0"),created_at:"2026-09-10 00:00:00".into()});
+            }
+            while tokio::time::timeout(std::time::Duration::ZERO,wake.notified()).await.is_ok() {}
+            let key=format!("new-key-{unresolved}-{writer}");
             let before=h.snapshot();
             let r=match writer {
-                "modern"=>h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]","new-key"),("api_key[secret]","new-secret"),("api_key[passphrase]","paper")],Csrf::Header).await,
-                "legacy"=>h.submit("POST","/api/api_keys",&[("api_key[exchange_id]","1"),("api_key[key_type]","trading"),("api_key[key]","new-key"),("api_key[secret]","new-secret"),("api_key[passphrase]","paper")],Csrf::Header).await,
+                "modern"=>h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]",&key),("api_key[secret]","new-secret"),("api_key[passphrase]","paper")],Csrf::Header).await,
+                "legacy"=>h.submit("POST","/api/api_keys",&[("api_key[exchange_id]","1"),("api_key[key_type]","trading"),("api_key[key]",&key),("api_key[secret]","new-secret"),("api_key[passphrase]","paper")],Csrf::Header).await,
                 _=>h.submit("DELETE","/settings/destroy_api_key/1",&[],Csrf::Header).await,
             };
             // A placement intent (no venue id yet) and a removal still wait. A save never waits on an order still
@@ -1168,9 +1170,9 @@ async fn credential_fence_covers_every_writer_intents_and_tracked_open_orders() 
             } else {
                 assert_eq!(r.status,if writer=="legacy"{201}else{200},"{writer} with {unresolved}: {}",r.body);
                 let current=deltabadger::engine::model::load_bot(&h.c,bot).unwrap();
-                assert_eq!(deltabadger::engine::model::credentials_for(&h.c,&h.app.cipher,&current).unwrap().unwrap().key,"new-key","{writer} with {unresolved}");
+                assert_eq!(deltabadger::engine::model::credentials_for(&h.c,&h.app.cipher,&current).unwrap().unwrap().key,key,"{writer} with {unresolved}");
                 let wanted:Option<i64>=h.c.query_row("SELECT json_extract(transient_data,'$.rust_open_orders_wanted') FROM bots WHERE id=?1",[bot],|r|r.get(0)).unwrap();
-                assert!(wanted.is_some(),"{writer} with {unresolved}: the new key reads the waiting order");
+                assert_eq!(wanted,Some(1),"{writer} with {unresolved}: the new key reads the waiting order");
                 assert!(tokio::time::timeout(std::time::Duration::ZERO,wake.notified()).await.is_ok(),"{writer} with {unresolved}");
                 let status:(i64,i64)=h.c.query_row("SELECT status,external_status FROM transactions",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
                 assert_eq!(status,(0,if unresolved=="pending"{0}else{1}),"the order keeps waiting, untouched");
@@ -1191,6 +1193,22 @@ async fn credential_fence_covers_every_writer_intents_and_tracked_open_orders() 
     h.c.execute("DELETE FROM transactions",[]).unwrap();
     assert_eq!(h.submit("DELETE","/settings/destroy_api_key/1",&[],Csrf::Header).await.status,200);
     assert!(tokio::time::timeout(std::time::Duration::ZERO,wake.notified()).await.is_ok());
+}
+
+/// A key save waits on an order still polled only on KuCoin, whose HF and UTA orders are read only under the key that
+/// placed them; elsewhere the new key reads it. A removal waits everywhere.
+#[tokio::test(flavor="current_thread")]
+async fn only_kucoin_keeps_a_key_save_waiting_on_a_polled_order() {
+    let server=MockServer::start().await;
+    let h=Harness::new(server.uri()).await;
+    let bot=common::seed::insert_bot(&h.c,&h.seed,&common::seed::BotSpec::weekly(60.0,"2026-09-01 00:00:00"));
+    common::seed::insert_tx(&h.c,&h.seed,bot,&common::seed::TxSpec{status:0,external_status:Some(1),external_id:Some("order-a".into()),order_type:1,amount:Some("0.001"),quote_amount:None,price:Some("50000"),
+        quote_amount_exec:Some("0"),amount_exec:Some("0"),created_at:"2026-09-10 00:00:00".into()});
+    let account=deltabadger::identity::Account::first(&h.c,h.seed.user_id,h.seed.exchange_id).unwrap();
+    let waits=|polled:bool|deltabadger::merge::settling(&h.c,&account,polled).unwrap();
+    assert_eq!((waits(false),waits(true)),(false,true));
+    h.c.execute("UPDATE exchanges SET type='Exchanges::Kucoin' WHERE id=?1",[h.seed.exchange_id]).unwrap();
+    assert_eq!((waits(false),waits(true)),(true,true));
 }
 
 /// #710 slice 2: a second account on the seeded exchange, inserted directly (no path makes one yet): number 1 holds the

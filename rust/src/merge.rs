@@ -40,8 +40,11 @@ pub struct Merged { pub duplicate: i64, pub survivor: i64, pub deleted_keys: Vec
 /// Whether a bot of `account` settles an order: a placement intent (an ambiguous placement's marker included) or, when
 /// `polled`, an order still polled (the key delete's check, #710 §4.2). A key SAVE passes `polled` false: an order still
 /// polled is read by whatever trading key the account holds, so a new key takes it over (the one a deleted key's orders
-/// can only be read with) instead of waiting on it for ever.
+/// can only be read with) instead of waiting on it for ever. Not on KuCoin: an HF or UTA order is read only under the key it
+/// was placed with (`KucoinVenue::routed_ref`), so its key still waits.
 pub fn settling(c: &Connection, account: &Account, polled: bool) -> Result<bool, crate::engine::EngineError> {
+    let kucoin: bool = c.query_row("SELECT type = ?2 FROM exchanges WHERE id = ?1", rusqlite::params![account.exchange_id, crate::venue::kucoin::KUCOIN], |r| r.get(0)).optional()?.unwrap_or(false);
+    let polled = polled || kucoin;
     let mut stmt = c.prepare(&format!("SELECT b.id FROM bots b WHERE {} ORDER BY b.id", account.bots("b")))?;
     let ids = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
     for id in ids {

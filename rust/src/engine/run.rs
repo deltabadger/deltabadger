@@ -970,6 +970,15 @@ async fn refresh_open_orders<F: VenueFactory>(e: &mut Engine<F>, id: i64, versio
         Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
         Err(err) => super::log(&format!("[engine] bot {id}: open-orders refresh failed: {}", err.kind())),
     }
+    // An order still waiting is followed up as at a start (`outstanding_orders`) when no poll holds it: a key's replacement
+    // asks for this refresh (`merge::refresh_polled`), and the old key's failed follow-up has left the queue, so one sweep
+    // alone would leave a stopped bot's order unread until the next refresh.
+    let still = waiting_rows(&e.primary, id)?;
+    if still.iter().any(|(tx, _)| !e.polls.contains_key(tx)) {
+        let producer = model::load_bot(&e.primary, id).and_then(|row| e.venue_for(&row)).map(|(_, p)| p).unwrap_or(None);
+        let at = clock.now().timestamp_micros() + POLL_AFTER_US;
+        for (tx, _) in still { e.polls.entry(tx).or_insert_with(|| model::Produced::new((id, at, Attempts::default()), producer.clone())); }
+    }
     polling::ack_refresh(&e.primary, id, version)
 }
 
