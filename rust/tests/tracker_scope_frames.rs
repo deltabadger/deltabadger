@@ -104,6 +104,14 @@ async fn a_bots_frame_load_sends_the_heads_actions() {
     let stream = between(&frame, "<turbo-stream action=\"replace\" target=\"bots_actions\">", "</turbo-stream>");
     assert!(stream.contains("<div class=\"page-head__actions\" id=\"bots_actions\">"), "{stream}");
     assert!(frame.find("<turbo-stream").unwrap() < frame.find("</turbo-frame>").unwrap(), "the stream is inside the frame");
+    // And the headline, on the target of the filter it is for: a filter's own, or All's.
+    for (filter, target) in [("all", "global-pnl"), ("active", "global-pnl-active"), ("inactive", "global-pnl-inactive"), ("archived", "global-pnl-archived"), ("other", "global-pnl")] {
+        let frame = framed(&fx, &app, &format!("/bots?filter={filter}"), "bots_scope").await;
+        let stream = between(&frame, "<turbo-stream action=\"replace\" targets=\".dash-intro\">", "</turbo-stream>");
+        assert!(stream.contains("<section class=\"dash-intro") && stream.contains(&format!("<div id=\"{target}\"")), "{filter}: {stream}");
+        let page = get(&fx, &app, &format!("/bots?filter={filter}")).await.body;
+        assert_eq!((page.matches("class=\"dash-intro").count(), page.matches(&format!("<div id=\"{target}\"")).count()), (1, 1), "{filter}");
+    }
     let page = get(&fx, &app, "/bots").await.body;
     assert!(!page.contains("<turbo-stream"), "a whole page sends no stream");
     assert!(page.contains("<div class=\"merge-bar\" data-bots-merge-target=\"bar\" hidden>"), "the merge bar is always there");
@@ -163,7 +171,7 @@ const expect = (what, ok, detail) => { if (!ok) failures.push(`${what}: ${JSON.s
 // The page's own fetch, wrapped on every new document: a scope's request (a venue or a filter) can be let through,
 // held until released, failed as a network error, or answered 500 without the frame. Turbo calls the global fetch.
 const GATE = `(() => { if (window.__gate) return; const g = window.__gate = { mode: "continue", held: [], requested: [] }; const real = window.fetch.bind(window);
-  window.fetch = (input, init = {}) => { const url = String((input && input.url) || input); if (!/[?&](exchange_id|filter)=/.test(url)) return real(input, init); g.requested.push(url);
+  window.fetch = (input, init = {}) => { const url = String((input && input.url) || input); if (/update_display_currency/.test(url)) return Promise.resolve(new Response(null, { status: 204 })); if (!/[?&](exchange_id|filter)=/.test(url)) return real(input, init); g.requested.push(url);
     if (g.mode === "fail") return Promise.reject(new TypeError("Failed to fetch"));
     if (g.mode === "500") return Promise.resolve(new Response('<!DOCTYPE html><html><body><p id="boom">boom</p></body></html>', { status: 500, headers: { "Content-Type": "text/html; charset=utf-8" } }));
     if (g.mode === "hold") return new Promise((resolve, reject) => { init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))); g.held.push(() => real(input, init).then(resolve, reject)); });
@@ -298,6 +306,28 @@ try {
   await click("bots_scope", "active");
   s = await settled("bots_scope", "active", "/bots?filter=active");
   expect("bots: the filter stays", s.same, s);
+  // The headline is always the shown filter's: after a click, after Back, and after a currency switch it overtook.
+  const heads = () => evaluate(`[...document.querySelectorAll(".dash-intro [id^='global-pnl']")].map((e) => e.id).join()`);
+  const headed = (what, id) => until(what, async () => { const ids = await heads(); return ids === id ? ids : { ok: false, ids }; });
+  await headed("Active's headline", "global-pnl-active");
+  await click("bots_scope", "inactive");
+  await settled("bots_scope", "inactive", "/bots?filter=inactive");
+  await headed("Inactive's headline", "global-pnl-inactive");
+  await evaluate(`history.back()`);
+  await settled("bots_scope", "active", "/bots?filter=active");
+  await headed("Active's headline after Back", "global-pnl-active");
+  await mode("hold");
+  await evaluate(`document.querySelector("[data-controller~='currency-switch'] [data-value='EUR']").click()`);
+  await until("the redraw held", async () => (await held()) === 1);
+  await click("bots_scope", "inactive");
+  await until("the filter held beside it", async () => (await held()) === 2);
+  await evaluate(`window.__gate.held.splice(1, 1)[0](); true`);
+  await settled("bots_scope", "inactive", "/bots?filter=inactive");
+  await evaluate(`window.__gate.requested = []; true`);
+  await release();
+  await until("the redraw asked for the filter shown now", async () => (await requested()).some((u) => u.includes("filter=inactive")));
+  await headed("Inactive's headline after the switch", "global-pnl-inactive");
+  console.log("ok the headline follows the filter");
   await click("bots_scope", "all");
   s = await settled("bots_scope", "all", "/bots?filter=all");
   const bar = `document.querySelector('[data-bots-merge-target="bar"]')`;

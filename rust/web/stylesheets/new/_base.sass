@@ -257,7 +257,8 @@ ol, ul
         animation: dash-axis-sweep 1.6s linear infinite
         @media (prefers-reduced-motion: reduce)
             animation: none
-    #global-pnl
+    // One element per filter of the bot list: global-pnl, global-pnl-active and so on.
+    [id^='global-pnl']
         display: flex
         flex: 1
         min-width: 0

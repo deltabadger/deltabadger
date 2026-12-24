@@ -1,7 +1,7 @@
 //! What the figures read from the database: SELECTs only, shaped as 2.x's own queries are.
 use super::at::At;
 use super::{budget, num::NumError};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use super::FiguresError;
 use crate::enums::BotStatus;
 use super::dec::Dec;
@@ -382,6 +382,13 @@ pub fn account_bots(c: &Connection, user_id: i64) -> Result<Vec<(i64, Option<Str
     let mut statement = c.prepare("SELECT id, type FROM bots WHERE user_id = ?1 AND status != ?2")?;
     let rows = statement.query_map(params![user_id, BotStatus::Deleted as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.map(|row| { budget::charge(1, 0)?; Ok(row?) }).collect::<Result<Vec<_>, FiguresError>>()?;
     Ok(rows)
+}
+
+/// The status of each bot `account_bots` lists; one this build does not know is stopped, as the bot list shows it.
+pub fn bot_statuses(c: &Connection, user_id: i64) -> Result<BTreeMap<i64, BotStatus>, FiguresError> {
+    let mut statement = c.prepare("SELECT id, status FROM bots WHERE user_id = ?1 AND status != ?2")?;
+    let rows = statement.query_map(params![user_id, BotStatus::Deleted as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(i64, i64)>, _>>()?;
+    Ok(rows.into_iter().map(|(id, status)| (id, BotStatus::from_i64(status).unwrap_or(BotStatus::Stopped))).collect())
 }
 
 /// Everything about one bot the figures are computed from, read once.

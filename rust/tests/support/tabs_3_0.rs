@@ -4,6 +4,7 @@
 //!   (no "Show more"), each row carrying its class for the pane's All / Crypto / Stocks / Cash filter;
 //! - the venue switch loads into the `tracker_scope` frame, which wraps the chart, the tiles and the record;
 //! - the bot list's status filter loads into the `bots_scope` frame around the tiles, and the merge bar is always there.
+//! - the bot list's headline is of the bots its filter shows, on that filter's own target;
 //! - the transactions table draws each venue's mark once, as a hidden sprite above it, and each row `<use>`s it
 //!   (`ours_with_inline_marks` puts each mark back from the sprite this crate served, so a broken symbol is a diff).
 //!
@@ -186,6 +187,11 @@ pub fn bots_page(page: &str) -> Result<String, String> {
     let new = find(&region, "/bots/new\"", 0)?;
     let prefix = region[..new].rsplit("action=\"").next().ok_or("3.0 transform: the New button")?.to_string();
     out.replace_range(head..head_end, &region);
+    // The headline is of the bots the filter shows, on a target of its own (the filter chosen, if the page offers any).
+    let chosen = region.find("aria-current=\"page\"").and_then(|at| region[at..].split("data-value=\"").nth(1)).and_then(|rest| rest.split('"').next());
+    if let Some(filter) = chosen.filter(|filter| *filter != "all") {
+        out = out.replace("id=\"global-pnl\"", &format!("id=\"global-pnl-{filter}\"")).replace("#global-pnl ", &format!("#global-pnl-{filter} "));
+    }
     let tiles = find(&out, "<div class=\"itiles\"", 0)?;
     let tiles_end = div_end(&out, tiles)?;
     let bar = if out.contains("<div class=\"merge-bar\"") { String::new() } else {

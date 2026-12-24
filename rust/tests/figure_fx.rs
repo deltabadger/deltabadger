@@ -307,6 +307,70 @@ async fn a_bot_on_a_venue_the_figures_cannot_read_leaves_the_others_figures() {
     assert!(tile(&shown, 2).contains("<small>€</small>17.18"), "{}", tile(&shown, 2));
 }
 
+/// The headline of one filter of the bot list, and the percentage it states.
+fn scoped(v: &Value, scope: &str) -> String { if scope == "all" { headline(v) } else { v["scopes"][scope]["account"].as_str().unwrap().to_string() } }
+fn stated(html: &str) -> Option<&str> { let at = html.find("data-pnl-spark-target=\"percent\">")? + 32; html[at..].split('<').next() }
+/// The install's two baskets under these statuses, before the app reads them.
+async fn with_statuses(first: i64, second: i64) -> Value {
+    let install = install("USD", script(true, json!(0.9993)));
+    rusqlite::Connection::open(&install.file).unwrap().execute_batch(&format!("UPDATE bots SET status={first} WHERE id=1; UPDATE bots SET status={second} WHERE id=2;")).unwrap();
+    let _stop = install.consume();
+    install.shown("ready").await
+}
+
+/// AAA is up 10% and BTC 20%: each filter's headline is of the bots it shows, and All leaves the archived ones out.
+#[tokio::test]
+async fn each_filter_of_the_bot_list_has_the_headline_of_the_bots_it_shows() {
+    // Scheduled and stopped.
+    let shown = with_statuses(1, 2).await;
+    assert_eq!(["all", "active", "inactive", "archived"].map(|scope| stated(&scoped(&shown, scope)).map(str::to_string)),
+               [Some("+15.00%"), Some("+10.00%"), Some("+20.00%"), None].map(|p| p.map(str::to_string)), "{shown}");
+    for scope in ["active", "inactive"] {
+        let html = scoped(&shown, scope);
+        assert!(html.starts_with(&format!("<div id=\"global-pnl-{scope}\"")) && html.contains("data-pnl-spark-percent-value"), "{scope} has its own curve: {html}");
+    }
+    assert_eq!(scoped(&shown, "archived"), "<div id=\"global-pnl-archived\"></div>");
+    // Scheduled and archived: All is the scheduled one's, as Active is.
+    let shown = with_statuses(1, 7).await;
+    assert_eq!(["all", "active", "archived"].map(|scope| stated(&scoped(&shown, scope)).map(str::to_string)), ["+10.00%", "+10.00%", "+20.00%"].map(|p| Some(p.to_string())), "{shown}");
+    assert_eq!(scoped(&shown, "active"), headline(&shown).replacen("global-pnl", "global-pnl-active", 1), "the same bots, the same headline");
+    assert_eq!(scoped(&shown, "inactive"), "<div id=\"global-pnl-inactive\"></div>");
+}
+
+/// Every filter's headline is published on its own target, so a page is only ever sent the figure of its own filter.
+#[tokio::test]
+async fn a_publication_carries_every_filters_headline_on_its_own_target() {
+    let install = install("USD", script(true, json!(0.9993)));
+    let c = rusqlite::Connection::open(&install.file).unwrap();
+    c.execute("UPDATE bots SET status=2 WHERE id=2", []).unwrap();
+    let _stop = install.consume();
+    let shown = install.shown("ready").await;
+    let streams = deltabadger::web::figure::streams(&c, 1, &shown).unwrap();
+    for (target, percent) in [("global-pnl", Some("+15.00%")), ("global-pnl-active", Some("+10.00%")), ("global-pnl-inactive", Some("+20.00%")), ("global-pnl-archived", None)] {
+        let sent: Vec<&String> = streams.iter().map(|(_, payload)| payload).filter(|payload| payload.contains(&format!("target=\"{target}\""))).collect();
+        assert_eq!(sent.len(), 1, "{target}");
+        assert!(sent[0].contains(&format!("<div id=\"{target}\"")), "the replacement keeps its target: {}", sent[0]);
+        assert_eq!(stated(sent[0]), percent, "{target}");
+    }
+    // A bot whose own values moved takes every headline with it until the next fill.
+    c.execute("UPDATE bots SET status=1 WHERE id=2", []).unwrap();
+    if let Some(stale) = install.page().await { assert!(stale["scopes"].is_null() && stale["account"].is_null() || stated(&scoped(&stale, "active")) == Some("+15.00%"), "{stale}"); }
+}
+
+/// A traded bot without prices holds only the headlines of the filters that show it.
+#[tokio::test]
+async fn a_raised_price_read_holds_only_the_filters_that_show_its_bot() {
+    let mut sc = script(true, json!(0.9993));
+    sc["GET data.alpaca.markets/v1beta3/crypto/us/latest/trades"] = json!({"network": "transient", "message": "Faraday::ConnectionFailed: connection refused"});
+    let install = install("USD", sc);
+    rusqlite::Connection::open(&install.file).unwrap().execute("UPDATE bots SET status=2 WHERE id=2", []).unwrap();
+    let _stop = install.consume();
+    let shown = install.shown("ready").await;
+    assert_eq!(headline(&shown), "<div id=\"global-pnl\"></div>");
+    assert_eq!(scoped(&shown, "inactive"), "<div id=\"global-pnl-inactive\"></div>");
+    assert_eq!(stated(&scoped(&shown, "active")), Some("+10.00%"));
+}
+
 #[tokio::test]
 async fn a_raised_price_read_leaves_only_its_bot_without_figures_and_holds_the_headline() {
     // The crypto quote raises (a transient network failure): the tether basket's figures stay loading, as 2.x's metrics job for
