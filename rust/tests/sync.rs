@@ -1666,6 +1666,10 @@ async fn a_restart_repairs_balances_a_stopped_run_left_half_written_after_a_same
     assert!(write_lock_is_free(dir.path()), "no transaction is left open");
     let clock = tokio_clock("2026-09-20T15:00:00Z");
     let venue = Timed::new(&script, clock);
+    // The ledger read covers the restart's balance read: no history-gap catch-up read (D-GAP-LEDGER-FIRST), which this
+    // venue has no answer for.
+    let key = s.api_key_id.to_string();
+    db.run(move |c, _| deltabadger::jobs::state::record_success(c, jobs::LEDGER_SYNC_WIDE, Some(&key), "2026-09-20T16:00:00Z".parse().unwrap())).await.unwrap();
     schedule(dir.path(), vec![Box::new(BalanceSync::new(venue.clone(), Rc::new(NoPrices), s.api_key_id))], &clock, vec![], 10 * MINUTE).await;
     let p = |path: &str, at: &str| (path.to_string(), at.to_string());
     assert_eq!(venue.sent(), vec![p("/v2/account", "15:00"), p("/v2/positions", "15:00"), p("/v2/stocks/snapshots", "15:00")], "repaired at the start");

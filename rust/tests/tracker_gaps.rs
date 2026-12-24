@@ -1213,3 +1213,39 @@ async fn binance_s_luna_rename_day_is_the_old_coin() {
     assert_eq!(position("LUNA (Terra)"), Some(("10.0".to_string(), "50.0".to_string())), "{:?}", s.positions);
     assert!(!s.openings.iter().any(|(symbol, _)| symbol.starts_with("LUNA")), "no LUNA opened from nothing: {:?}", s.openings);
 }
+
+/// D-GAP-LEDGER-FIRST: a balance read after the ledger's last complete read (a buy between the nightly ledger and balance
+/// syncs) shows no line; the key waits for a catch-up read, which the walk asks for. After it, the venue is judged again,
+/// published or not (a quiet account's read publishes nothing new): a real gap then shows. A catch-up that failed after
+/// the balance read is not asked again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_balance_read_after_the_ledger_waits_for_a_catch_up_read() {
+    let fx = alpaca_synced("0.02").await;
+    let (owner, key) = (fx.owner(), fx.s.api_key_id);
+    let wide = |at: chrono::DateTime<Utc>| deltabadger::jobs::state::record_success(&fx.c(), deltabadger::sync::jobs::LEDGER_SYNC_WIDE, Some(&key.to_string()), at).unwrap();
+    // The nightly ledger read, half an hour before the balance read.
+    wide(at() - chrono::Duration::minutes(30));
+    let ledger = |state: &str| deltabadger::app_config::set_plain(&fx.c(), &deltabadger::jobs::state::key(deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string())), state, at()).unwrap();
+    deltabadger::jobs::state::record_success(&fx.c(), deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), at() - chrono::Duration::minutes(30)).unwrap();
+    assert_eq!(run(&fx).await, Outcome::Done);
+    let row = fx.row().expect("the row");
+    assert!(gaps_of(&row).is_empty(), "no line while the ledger is behind: {row}");
+    assert_eq!(row["waiting"], json!([key]));
+    assert_eq!(gaps::catch_up(&fx.c(), owner).unwrap(), vec![key], "the key is read again");
+    // The catch-up read failed after the balance read: not asked again (its schedule retries it).
+    let failed = json!({"last_error_at": deltabadger::sync::sql_time(at() + chrono::Duration::minutes(1)).replace(' ', "T") + "Z", "last_error": "down"}).to_string();
+    ledger(&failed);
+    assert!(gaps::catch_up(&fx.c(), owner).unwrap().is_empty(), "a failed catch-up is not asked again");
+    // A catch-up that ran without reaching the wide mark (a narrow Binance read) is not asked again either.
+    ledger("{}");
+    assert_eq!(gaps::catch_up(&fx.c(), owner).unwrap(), vec![key]);
+    deltabadger::jobs::state::record_success(&fx.c(), deltabadger::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), at() + chrono::Duration::minutes(2)).unwrap();
+    assert!(gaps::catch_up(&fx.c(), owner).unwrap().is_empty(), "one catch-up per balance read");
+    // The catch-up read completes: the venue is judged again and its real gap shows.
+    wide(at());
+    assert!(gaps::catch_up(&fx.c(), owner).unwrap().is_empty(), "caught up");
+    assert_eq!(run(&fx).await, Outcome::Done);
+    let row = fx.row().expect("the row");
+    assert_eq!(gaps_of(&row).len(), 1, "judged after the catch-up: {row}");
+    assert!(row.get("waiting").is_none(), "{row}");
+}

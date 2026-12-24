@@ -132,7 +132,7 @@ pub fn resolve(summary: &Summary, balances: &[Balance], venue: &str) -> Result<V
 }
 
 /// One account's gap as the step found it, with the balances it was judged on.
-struct Gap { exchange: i64, account: AccountRow, key: i64, origin: String, rows: i64, newest: Option<String>, arrived: Dec, notes: Vec<Note> }
+struct Gap { exchange: i64, account: AccountRow, key: i64, origin: String, rows: i64, newest: Option<String>, arrived: Dec, notes: Vec<Note>, waiting: bool }
 
 /// The SQL cap for the closure's duration, cleared however it ends. SQLite calls the handler every 1000 instructions of
 /// a statement, so a statement shorter than that goes uncounted: the cap is for the scans, which are what could grow.
@@ -231,7 +231,36 @@ fn venue(c: &Connection, owner: i64, origin: &crate::sync::cache::ReadOrigin, k:
     if evidence < Dec::from_i64(GAP_FLOOR) { return Ok(None); }
     let Some(stamp) = self::origin(c, account)? else { return Ok(None) };
     let (rows, newest) = revision(c, account)?;
-    Ok(Some(Gap { exchange: k.exchange_id, account: *account, key: k.id, origin: stamp, rows, newest, arrived, notes }))
+    // D-GAP-LEDGER-FIRST: a balance read after the ledger's last complete read may hold a trade the history has not read
+    // (a buy between the nightly ledger and balance syncs): no line, the key waits for a catch-up read (`catch_up`).
+    let waiting = ledger_behind(c, k.id)?.is_some();
+    Ok(Some(Gap { exchange: k.exchange_id, account: *account, key: k.id, origin: stamp, rows, newest, arrived, notes, waiting }))
+}
+
+/// D-GAP-LEDGER-FIRST: key `key`'s balance read (`balances_synced_at`), when it is later than what its ledger's last
+/// complete read covers (`ledger_sync_wide`'s success: for Binance the read's start, else its end); None when the
+/// ledger covers it or there is no balance read.
+pub fn ledger_behind(c: &Connection, key: i64) -> Result<Option<DateTime<Utc>>, FiguresError> {
+    let mark: Option<String> = c.query_row("SELECT balances_synced_at FROM api_keys WHERE id = ?1", [key], |r| r.get(0)).optional()?.flatten();
+    let Some(mark) = mark.as_deref().map(crate::codec::parse_time).transpose().map_err(|_| data("a balance read time does not parse"))? else { return Ok(None) };
+    let covered = crate::jobs::state::read(c, crate::sync::jobs::LEDGER_SYNC_WIDE, Some(&key.to_string())).map_err(FiguresError::Data)?.last_success_at;
+    Ok(covered.is_none_or(|at| at < mark).then_some(mark))
+}
+
+/// D-GAP-LEDGER-FIRST: the keys the stored row says wait for a ledger read, less any whose ledger has caught up since, or
+/// ran or failed at or after its balance read: one catch-up per balance read (a narrow Binance read never moves the wide
+/// mark; its line waits for the next wide read, and a failure for the schedule's retry).
+pub fn catch_up(c: &Connection, owner: i64) -> Result<Vec<i64>, FiguresError> {
+    let row: Option<String> = crate::app_config::get_plain(c, &key(owner)).map_err(FiguresError::Data)?;
+    let waiting: Vec<i64> = row.and_then(|r| serde_json::from_str::<Value>(&r).ok()).and_then(|v| v["waiting"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect())).unwrap_or_default();
+    let mut out = vec![];
+    for k in waiting {
+        let Some(mark) = ledger_behind(c, k)? else { continue };
+        let ledger = crate::jobs::state::read(c, crate::sync::jobs::LEDGER_SYNC, Some(&k.to_string())).map_err(FiguresError::Data)?;
+        if [ledger.last_run_at, ledger.last_error_at].into_iter().flatten().any(|at| at >= mark) { continue; }
+        out.push(k);
+    }
+    Ok(out)
 }
 
 /// Whether the account's pending moves are empty: any row of its own since its own balances were taken (#710 slice 5:
@@ -288,7 +317,9 @@ fn encode(from: &Fingerprint, gaps: &[Gap]) -> Result<String, FiguresError> {
     let money = |d: &Dec| decimal(d, 8);
     let optional = |d: &Option<Dec>| d.as_ref().map_or(Ok(Value::Null), |d| decimal(d, 16));
     let mut out = vec![];
+    let mut waiting: Vec<i64> = vec![];
     for g in gaps {
+        if g.waiting { if !waiting.contains(&g.key) { waiting.push(g.key); } continue; }
         let mut notes: Vec<&Note> = g.notes.iter().collect();
         // What opened the line (arrived, opened) first, so no number of `left` notes pushes it out of the twenty.
         notes.sort_by(|a, b| (a.kind == "left").cmp(&(b.kind == "left")).then_with(|| b.amount.cmp(&a.amount)));
@@ -300,7 +331,9 @@ fn encode(from: &Fingerprint, gaps: &[Gap]) -> Result<String, FiguresError> {
         if g.account.number != 1 { gap["account"] = json!(g.account.id); }
         out.push(gap);
     }
-    let row = json!({"v": VERSION, "from": from.to_json(), "gaps": out}).to_string();
+    let mut row = json!({"v": VERSION, "from": from.to_json(), "gaps": out});
+    if !waiting.is_empty() { row["waiting"] = json!(waiting); }
+    let row = row.to_string();
     if row.len() > MAX_ROW { return Err(data("the row exceeds 65536 bytes")); }
     Ok(row)
 }
@@ -499,7 +532,7 @@ mod tests {
     }
     fn first(exchange: i64) -> AccountRow { AccountRow { id: 40 + exchange, user_id: 1, exchange_id: exchange, number: 1 } }
     fn scope(exchange: i64) -> crate::tracker::Scope { crate::tracker::Scope::Account(first(exchange)) }
-    fn gap(notes: Vec<Note>) -> Gap { Gap { exchange: 2, account: first(2), key: 9, origin: "2026-10-01 02:00:00".into(), rows: 1, newest: Some("2026-10-01 02:00:00".into()), arrived: d("14800"), notes } }
+    fn gap(notes: Vec<Note>) -> Gap { Gap { exchange: 2, account: first(2), key: 9, origin: "2026-10-01 02:00:00".into(), rows: 1, newest: Some("2026-10-01 02:00:00".into()), arrived: d("14800"), notes, waiting: false } }
     fn note(symbol: &str, amount: Dec) -> Note { Note { kind: "arrived", symbol: symbol.into(), exchange: Some("KuCoin".into()), history: Some(Dec::zero()), held: Some(d("7.4")), amount } }
 
     /// A row round-trips; its decimals are stored rounded (money to 8 places, units to 16), arrived first by amount,

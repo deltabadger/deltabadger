@@ -150,7 +150,7 @@ fn resolve(c:&Connection,row:&Row,today:chrono::NaiveDate,labels:Option<&crate::
 
 fn amount(value:&Dec,currency:&str)->Result<String,WebError> { amount_as(value,crate::tracker::cash(currency)) }
 /// `amount` with the cash decision made (plan r10 L13: a leg by its label, so PLEARN's 0.001 is no złoty's 0.00).
-fn amount_as(value:&Dec,cash:bool)->Result<String,WebError> {
+pub fn amount_as(value:&Dec,cash:bool)->Result<String,WebError> {
     let absolute=if value.is_negative(){value.neg()}else{value.clone()};
     let cents=absolute>=Dec::one() || cash;
     let precision=if cents{2}else{8};
@@ -271,9 +271,12 @@ pub fn render(c:&Connection,ctx:&Ctx,row:&Row,d:&Denomination,labels:Option<&cra
     }
     let unit_small=format!("<small>{}</small>",escape(unit(d)));
     let suffix=matches!(d.currency.as_str(),"CHF"|"PLN");
-    // A price the app knows, shown as the input showed it (every digit), with its source as the tooltip.
+    // A price the app knows, with its source as the tooltip: a typed one as the input showed it (every digit); one the app
+    // has (its fills, our daily close, converted to the display currency) as the table shows money: grouped, to the cent from
+    // one unit, to 8 places below one (a conversion carries every digit of the rate, which no venue priced).
     let shown=|title:&str|->Result<String,WebError>{
-        let value=price.as_ref().map(Dec::to_s_f).ok_or_else(invalid)?;
+        let value=price.as_ref().ok_or_else(invalid)?;
+        let value=if matches!(source,"ours"|"fills"){amount_as(value,false)?}else{value.to_s_f()};
         Ok(format!("      <span class=\"tracker-row__price__known\" title=\"{title}\">{}{value}{}</span>\n",if suffix{""}else{&unit_small},if suffix{format!(" {unit_small}")}else{String::new()}))
     };
     let price_cell=if let Some(exchange)=exchange_price{format!("      {exchange}\n")}else if source=="cash"{format!("      {}\n",price.as_ref().map(|p|formatted(p,d)).transpose()?.unwrap_or(NO_VALUE.into()))}
