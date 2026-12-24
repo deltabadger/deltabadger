@@ -488,7 +488,13 @@ impl<T: Transport> Job for LedgerWalk<T> {
                     if published { cx.db.notifications.imported(self.user_id); }
                     // After today's refresh, never before it: the history-gap step, its own budget and row (tracker::gaps).
                     // A second refresh only when it wrote a gap to show; its failure is a log line, and a deadline here loses only that.
-                    if published && super::gaps::derive_logged(&cx.db, self.user_id, self.wall.clone()).await { cx.db.notifications.ledger_done(self.user_id); }
+                    if published {
+                        let (changed, wake) = super::gaps::derive_logged(&cx.db, self.user_id, self.wall.clone()).await;
+                        if changed { cx.db.notifications.ledger_done(self.user_id); }
+                        // D-GAP-LEDGER-FIRST: a key whose balances were read after its ledger is read once more; that read
+                        // ends in a walk (`wake_for_key`), whose step judges the venue on aligned reads.
+                        for k in wake { cx.wakers.wake(crate::sync::jobs::LEDGER_SYNC, Some(&k.to_string()), None); }
+                    }
                     limited(&self.api).unwrap_or(Outcome::Done)
                 }
                 Err(e) => Outcome::Failed(e),

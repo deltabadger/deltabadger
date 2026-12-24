@@ -317,7 +317,7 @@ async fn a_row_waits_for_its_days_price_until_the_utc_day_is_over() {
     let priced = row(&c, owner, 10, "ETH", "0.01", "2026-09-10 11:00:00");
     price(&c, &eth, "USD", "2026-09-10", "2600");
     let answer = patch(&app, &mut b, priced, "").await;
-    assert!(answer.body.contains("tracker-row__price--ours") && answer.body.contains("<small>$</small>2600") && !answer.body.contains("name=\"price\" id=\"price\""), "{}", answer.body);
+    assert!(answer.body.contains("tracker-row__price--ours") && answer.body.contains("<small>$</small>2,600.00</span>") && !answer.body.contains("name=\"price\" id=\"price\""), "{}", answer.body);
     c.execute_batch("DELETE FROM historical_prices WHERE date='2026-09-10'; DELETE FROM asset_prices WHERE date='2026-09-10'").unwrap();
 
     // The UTC midnight decides, not the owner's zone (Warsaw is already on the 11th at 22:00Z).
@@ -446,7 +446,7 @@ async fn a_timed_cfee_is_worth_alpacas_price_on_both_sides() {
     assert_eq!(w.rows.iter().find(|r| r.uid == uid).unwrap().fiat_value.to_s_f(), "61.0");
     let answer = patch(&app, &mut b, fee, "").await;
     assert_eq!(answer.status, 200, "{}", answer.body);
-    assert!(answer.body.contains("tracker-row__price--fills") && answer.body.contains("<small>$</small>61000.0</span>") && !answer.body.contains("name=\"price\" id=\"price\""), "{}", answer.body);
+    assert!(answer.body.contains("tracker-row__price--fills") && answer.body.contains("<small>$</small>61,000.00</span>") && !answer.body.contains("name=\"price\" id=\"price\""), "{}", answer.body);
     assert!(answer.body.contains("<td class=\"tracker-row__value\">61.00</td>"), "{}", answer.body);
     let coin = timed_cfee(&c, owner, "ETH", "ETHBTC", "0.01", "0.03", "2026-09-10T08:00:00Z");
     assert_eq!(rows::load_all(&c, owner).unwrap().iter().find(|r| r.id == coin).unwrap().cfee.raw_price, None);
@@ -495,7 +495,7 @@ async fn a_cfee_row_shows_its_fills_price() {
     let fee = cfee(&c, owner, "BTC", "0.001", "2026-09-10 00:00:00");
     let answer = patch(&app, &mut b, fee, "").await;
     assert_eq!(answer.status, 200, "{}", answer.body);
-    assert!(answer.body.contains("tracker-row__price--fills") && answer.body.contains("<span class=\"tracker-row__price__known\" title=\"The price of the trades this fee was charged on.\"><small>$</small>60000.0</span>"), "{}", answer.body);
+    assert!(answer.body.contains("tracker-row__price--fills") && answer.body.contains("<span class=\"tracker-row__price__known\" title=\"The price of the trades this fee was charged on.\"><small>$</small>60,000.00</span>"), "{}", answer.body);
     assert!(answer.body.contains("<td class=\"tracker-row__value\">60.00</td>"), "{}", answer.body);
     // D-KNOWN-PRICE-READ-ONLY: its fills' price is not typed over.
     assert_eq!(patch(&app, &mut b, fee, "55000").await.status, 422);
@@ -518,7 +518,7 @@ async fn a_known_price_is_read_only_on_every_surface() {
     c.execute_batch(include_str!("fixtures/coin_prices_mirror.sql")).unwrap();
     let venue: String = c.query_row("SELECT type FROM exchanges WHERE id=?1", [exchange(&c)], |r| r.get(0)).unwrap();
     let eth = deltabadger::tracker::prices::row_price_key(&c, owner, exchange(&c), &venue, "ETH", None, chrono::NaiveDate::from_ymd_opt(2026, 9, 2).unwrap()).unwrap().unwrap();
-    for (date, value) in [("2026-09-02", "0.004"), ("2026-09-03", "2500"), ("2026-09-01", "2400")] {
+    for (date, value) in [("2026-09-02", "0.004"), ("2026-09-03", "2500"), ("2026-09-01", "2400"), ("2026-09-04", "0.0000000012")] {
         c.execute("INSERT INTO historical_prices(asset,currency,date,price) VALUES (?1,'USD',?2,?3)", (&eth, date, value)).unwrap();
     }
     let ours = row(&c, owner, 8, "ETH", "2", "2026-09-02 10:00:00");
@@ -531,6 +531,10 @@ async fn a_known_price_is_read_only_on_every_surface() {
     let answer = patch(&app, &mut b, ours, "").await;
     assert!(answer.body.contains("<span class=\"tracker-row__price__known\" title=\"Our own price for that day.\"><small>$</small>0.004</span>"), "{}", answer.body);
     assert!(!answer.body.contains("name=\"price\" id=\"price\""), "{}", answer.body);
+    // Too small for 8 places: every digit, never a 0.
+    let tiny = row(&c, owner, 8, "ETH", "2", "2026-09-04 10:00:00");
+    let answer = patch(&app, &mut b, tiny, "").await;
+    assert!(answer.body.contains("<small>$</small>0.0000000012</span>"), "{}", answer.body);
     for id in [ours, fills, cash] {
         let before = (stored(&c, id), wakes(&app));
         assert_eq!(patch(&app, &mut b, id, "5").await.status, 422, "{id}");
@@ -619,7 +623,7 @@ async fn the_walks_other_prices_are_read_only_too() {
     assert!(cell.contains("tracker-row__price--fills") && cell.contains("54,000.00 <small>EUR</small>") && !cell.contains("name=\"price\""), "{cell}");
     c.execute("INSERT INTO fx_rates(currency,date,rate) VALUES ('USD','2026-09-09','1.1')", []).unwrap();
     let cell = page_cell(&app, &mut b, fee).await;
-    assert!(cell.contains("<small>$</small>59400.0</span>"), "{cell}");
+    assert!(cell.contains("<small>$</small>59,400.00</span>"), "{cell}");
     // A buy paid with two dollar outflows of its group.
     let buy = row(&c, owner, 0, "BTC", "0.1", "2026-09-05 10:00:00");
     let paid = [row(&c, owner, 1, "USD", "3000", "2026-09-05 10:00:00"), row(&c, owner, 1, "USD", "1000", "2026-09-05 10:00:00")];

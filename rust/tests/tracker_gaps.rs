@@ -27,7 +27,7 @@ async fn a_venue_holding_more_than_its_history_gets_its_gap_after_todays_refresh
     assert_eq!(run(&fx).await, Outcome::Done);
     assert_eq!(fx.refreshes(), 2, "today's refresh, then the step's: {:?}", fx.sent.lock().unwrap());
     let row = fx.row().expect("the row");
-    assert_eq!(row["v"], 1);
+    assert_eq!(row["v"], 2);
     let published: Value = serde_json::from_str(&fx.cache().0).unwrap();
     for field in ["history", "prices", "expires", "producers"] { assert_eq!(row["from"][field], published[field], "{field} copied verbatim"); }
     let gap = &gaps_of(&row)[0];
@@ -286,7 +286,7 @@ async fn the_step_runs_on_its_own_budget_after_the_tightest_publish() {
     out.unwrap();
     assert_eq!(left.steps, 0);
     gaps::seam::STEPS.store(1, SeqCst);
-    assert!(!gaps::derive_logged(&db, fx.owner(), Arc::new(at)).await, "the starved step writes nothing");
+    assert!(!gaps::derive_logged(&db, fx.owner(), Arc::new(at)).await.0, "the starved step writes nothing");
     assert_eq!(left.steps, 0);
     assert_eq!(cache_of(&copies[2].1, fx.owner()), cache_of(&copies[0].1, fx.owner()), "the cache as the producer alone left it");
     let snapshots = |file: &PathBuf| Connection::open(file).unwrap().query_row("SELECT (SELECT count(*) FROM portfolio_snapshots) || '/' || (SELECT count(*) FROM exchange_account_snapshots)", [], |r| r.get::<_, String>(0)).unwrap();
@@ -555,7 +555,7 @@ async fn a_row_that_cannot_be_trusted_leaves_the_page_as_it_was() {
     let bad = |edit: &dyn Fn(&mut Value)| { let mut row = good.clone(); edit(&mut row); row.to_string() };
     let cases: Vec<(&str, String)> = vec![
         ("not JSON", "{".into()),
-        ("another version", bad(&|r| r["v"] = json!(2))),
+        ("an older version (judged before D-GAP-LEDGER-FIRST)", bad(&|r| r["v"] = json!(1))),
         // Judged against other inputs (a publication of the same inputs, another expiry, is the same evidence).
         ("another publication", bad(&|r| r["from"]["history"] = json!("0_x"))),
         ("a decimal over the bound", bad(&|r| r["gaps"][0]["arrived_usd"] = json!(format!("1.{}", "0".repeat(70))))),
@@ -1212,4 +1212,33 @@ async fn binance_s_luna_rename_day_is_the_old_coin() {
     assert_eq!(position("LUNA (Terra Luna Classic)"), Some(("12.920406".to_string(), "1000.0".to_string())), "{:?}", s.positions);
     assert_eq!(position("LUNA (Terra)"), Some(("10.0".to_string(), "50.0".to_string())), "{:?}", s.positions);
     assert!(!s.openings.iter().any(|(symbol, _)| symbol.starts_with("LUNA")), "no LUNA opened from nothing: {:?}", s.openings);
+}
+
+/// D-GAP-LEDGER-FIRST: a balance read after the moment the ledger's last complete read began (a buy between the nightly
+/// ledger and balance syncs) shows no line, and the judgment asks its key for one ledger read: once per balance read,
+/// whatever that read's outcome. After a read that began past the balances, the venue is judged and its real gap shows.
+#[tokio::test(flavor = "current_thread")]
+async fn a_balance_read_after_the_ledger_waits_for_a_catch_up_read() {
+    let fx = alpaca_synced("0.02").await;
+    let (owner, key) = (fx.owner(), fx.s.api_key_id);
+    let read = |at: chrono::DateTime<Utc>| deltabadger::jobs::state::record_success(&fx.c(), deltabadger::sync::jobs::LEDGER_READ, Some(&key.to_string()), at).unwrap();
+    // The nightly ledger read began half an hour before the balance read.
+    read(at() - chrono::Duration::minutes(30));
+    // The walk's judgment: no line, and the key's ledger is read again.
+    let wakers = jobs::Wakers::default();
+    let walk = || job(owner, Rc::new(None));
+    assert_eq!(walk().run(Cx { db: fx.db(), clock: &FixedClock(at()), wakers: wakers.clone() }, vec![]).await, Outcome::Done);
+    assert!(gaps_of(&fx.row().unwrap()).is_empty(), "{:?}", fx.row());
+    assert_eq!(wakers.pending(), vec![(deltabadger::sync::jobs::LEDGER_SYNC.to_string(), Some(key.to_string()))]);
+    assert_eq!(gaps::derive_waking(&fx.c(), owner, at()).unwrap(), (false, vec![]), "once per balance read");
+    // A new balance read, still after the ledger's: one more read is asked for, by the walk.
+    fx.c().execute("UPDATE api_keys SET balances_synced_at = '2026-10-01 02:05:00' WHERE id = ?1", [key]).unwrap();
+    let more = jobs::Wakers::default();
+    walk().run(Cx { db: fx.db(), clock: &FixedClock(at()), wakers: more.clone() }, vec![]).await;
+    assert_eq!(more.pending().len(), 1, "{:?}", more.pending());
+    // The read began after the balances: the venue is judged, its real gap shows, nothing more is asked.
+    read("2026-10-01T02:06:00Z".parse().unwrap());
+    let (changed, wake) = gaps::derive_waking(&fx.c(), owner, at()).unwrap();
+    assert!(changed && wake.is_empty(), "{changed} {wake:?}");
+    assert_eq!(gaps_of(&fx.row().unwrap()).len(), 1);
 }

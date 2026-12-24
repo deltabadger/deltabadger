@@ -189,8 +189,8 @@ async fn compare(cases: &[&str]) {
             assert_eq!(app.job_wakers().unwrap().pending().len(), 1, "{name}: the ledger is woken");
             continue;
         }
-        // D-KNOWN-PRICE-READ-ONLY: the cleared row shows our price read-only, every digit, with no box to type over.
-        if name=="fx_review_clear" {assert!(answer.body.contains("<span class=\"tracker-row__price__known\" title=\"Our own price for that day.\"><small>€</small>0.8610107820763747</span>") && !answer.body.contains("name=\"price\" id=\"price\""),"{}",answer.body);}
+        // D-KNOWN-PRICE-READ-ONLY: the cleared row shows our price read-only, as the table shows money, with no box to type over.
+        if name=="fx_review_clear" {assert!(answer.body.contains("<span class=\"tracker-row__price__known\" title=\"Our own price for that day.\"><small>€</small>0.86101078</span>") && !answer.body.contains("name=\"price\" id=\"price\""),"{}",answer.body);}
         assert_eq!(u64::from(answer.status),expected["status"].as_u64().unwrap(),"{name}");
         if expected.get("exception").is_none() { {
             for path in common::html::masked_values(&answer.body).assets {

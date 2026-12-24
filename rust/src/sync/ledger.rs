@@ -103,6 +103,9 @@ pub struct Outcome {
     /// A Binance run: whether it was a wide completion (`sync::jobs::LEDGER_SYNC_WIDE`) its own completion recorded
     /// (`binance_pairs::complete`), and the job records none. Any other venue's Done is one.
     pub wide_settled: bool,
+    /// A complete import: when it began, the moment its history is read up to (an import over several runs reads
+    /// none of what happened after its first; the history-gap step compares balances with it).
+    pub began: Option<DateTime<Utc>>,
 }
 
 /// An import that one run did not finish: `app_configs` row `rust_sync.ledger:<api_key_id>`, plain JSON. 2.x never
@@ -362,6 +365,7 @@ pub(crate) async fn sync_captured<T: Transport>(db: &Db, venue: &AlpacaVenue<T>,
     }
     outcome.watermark = watermark;
     outcome.complete = true;
+    outcome.began = Some(started);
     outcome.linked = linked;
     Ok(Ok(outcome))
 }

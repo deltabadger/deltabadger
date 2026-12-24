@@ -363,6 +363,7 @@ pub(super) async fn sync<W: Walk>(db: &Db, version: &CredentialVersion, key: Key
     if let Some(error) = failed { return Ok(Err(Failure { error, raised: false })); }
     outcome.watermark = watermark;
     outcome.complete = true;
+    outcome.began = Some(record.started);
     outcome.linked = linked;
     Ok(Ok(outcome))
 }

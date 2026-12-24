@@ -174,7 +174,9 @@ pub fn known_price_as_rust(v2: &str, clear_only: &[i64]) -> String {
         let shown = |title: &str, value: &str| format!("      <span class=\"tracker-row__price__known\" title=\"{title}\">{before}{value}{after}</span>\n");
         if source == "ours" {
             let title = title.split_once(". ").map_or(title.to_string(), |(first, _)| format!("{first}."));
-            return format!("{open}{}  </td>", shown(&title, &m[10]));
+            // Our price as the table shows money (grouped, to the cent from one unit, 8 places below), not 2.x's every digit.
+            let value = deltabadger::web::tracker::row::amount_as(&deltabadger::figures::dec::Dec::parse(&m[10]).unwrap(), false).unwrap();
+            return format!("{open}{}  </td>", shown(&title, &value));
         }
         let id: i64 = id.parse().unwrap();
         if clear_only.contains(&id) {
