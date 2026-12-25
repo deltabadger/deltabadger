@@ -165,6 +165,14 @@ async fn an_unreadable_trades_page_is_an_error() {
     }
     let (_, v) = venue(json!({ "POST /0/private/TradesHistory": ok(json!({ "error": [], "result": { "trades": {}, "count": "0" } })) }));
     assert_eq!(v.fills_from_trades(&["O1".into()], at("2026-09-01T09:00:00Z")).await, Ok(vec![]), "an empty history, read whole");
+    // The count read at the end is read as strictly, and a trade it shows first is the order's.
+    let trade = json!({ "ordertxid": "O1", "pair": "XBTEUR", "type": "buy", "ordertype": "market", "vol": "0.001", "cost": "50" });
+    let page = |trades: Value, count: Value| json!({ "status": 200, "body": { "error": [], "result": { "trades": trades, "count": count } } });
+    let (_, v) = venue(json!({ "POST /0/private/TradesHistory": [page(json!({}), json!(0)), json!({ "status": 200, "body": { "error": [], "result": { "trades": {} } } })] }));
+    assert!(matches!(v.fills_from_trades(&["O1".into()], at("2026-09-01T09:00:00Z")).await, Err(VenueError::Ambiguous(_))));
+    let (_, v) = venue(json!({ "POST /0/private/TradesHistory": [page(json!({}), json!(0)), page(json!({ "T1": trade }), json!(1))] }));
+    let got = v.fills_from_trades(&["O1".into()], at("2026-09-01T09:00:00Z")).await.unwrap();
+    assert_eq!(got.iter().map(|o| (o.txid.as_str(), o.status)).collect::<Vec<_>>(), vec![("O1", OrderStatus::Closed)]);
 }
 
 #[tokio::test(flavor = "current_thread")]

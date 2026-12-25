@@ -810,7 +810,7 @@ fr:
             execution_retrying_with_error: "Tentative d'ordre échouée : %{error} — le bot réessaiera"
             execution_failed_with_error: "Tentative d'ordre échouée : %{error}"
             order_abandoned: "Ordre %{order_id} abandonné (la bourse ne le suit plus)"
-            orders_cancelled_new_key: "Les ordres du compte précédent ont été annulés dans le bot, car il ne peut pas vérifier leur statut avec les nouvelles clés."
+            orders_cancelled_new_key: "Les ordres du compte précédent ont été annulés dans le bot, car il ne peut pas vérifier leur statut avec les nouvelles clés. S'ils sont encore ouverts sur le compte précédent, annulez-les là-bas."
             placement_ambiguous: "Statut de l'ordre non confirmé — pas de nouvelle tentative, pour éviter un ordre en double"
             signal_market_closed: "Signal ignoré — marché fermé"
             signal_api_key_pending: "Signal ignoré — la clé API est encore en attente d'activation"
