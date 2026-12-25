@@ -389,6 +389,75 @@ async fn a_raised_price_read_leaves_only_its_bot_without_figures_and_holds_the_h
     assert!(until <= common::web::at(AT).timestamp() + 60, "figures with a raised bot outlived the price's minute: {until}");
 }
 
+/// The account's ready figures.
+async fn kept_ready(install: &Install) -> (deltabadger::figures::page_market::Cache, deltabadger::figures::at::At, u64, i64) {
+    let loading::Snapshot::Ready(cache, at, revision, _, until) = loading::prepare(&install.app, 1).await.unwrap() else { panic!("not ready") };
+    (cache, at, revision, until)
+}
+/// All's percentage as a page shows it from them now, while a refill runs.
+async fn stale_headline(install: &Install, (cache, at, revision, until): (deltabadger::figures::page_market::Cache, deltabadger::figures::at::At, u64, i64)) -> Option<String> {
+    let app = install.app.clone();
+    let shown = install.app.db(move |c| loading::render(c, 1, &loading::Snapshot::Stale(cache, at, revision, until), "en", "token", "", &*app.clock)).await.unwrap().expect("stale figures");
+    shown["account"].as_str().and_then(stated).map(str::to_string)
+}
+
+/// A bot whose stored fills cannot be read (executed at no known value, a negative amount, a status outside the enum) is
+/// the only one without figures: the others keep theirs, and only the headlines of the filters that show it are held.
+#[tokio::test]
+async fn an_unreadable_fill_leaves_only_its_bot_without_figures() {
+    for damage in ["price=NULL, quote_amount_exec=NULL", "amount_exec=-1", "status=9", "side='x'", "created_at='x'"] {
+        for kind in ["Bots::DcaMultiAsset", "Bots::DcaSingleAsset"] {
+            let install = install("USD", script(true, json!(0.9993)));
+            let c = rusqlite::Connection::open(&install.file).unwrap();
+            if kind == "Bots::DcaSingleAsset" {
+                c.execute("UPDATE bots SET type=?1, settings='{\"quote_asset_id\":3,\"base_asset_id\":4,\"interval\":\"day\",\"quote_amount\":100}' WHERE id=2", [kind]).unwrap();
+            }
+            c.execute_batch(&format!("UPDATE bots SET status=7 WHERE id=2; UPDATE transactions SET {damage} WHERE bot_id=2;")).unwrap();
+            let _stop = install.consume();
+            let shown = install.shown(damage).await;
+            let slug = if kind == "Bots::DcaSingleAsset" { "dca_single_asset" } else { "dca_multi_asset" };
+            assert!(tile(&shown, 1).contains("10.00%"), "{damage} {kind}: the readable bot keeps its figures: {}", tile(&shown, 1));
+            assert_eq!(["all", "active"].map(|scope| stated(&scoped(&shown, scope)).map(str::to_string)), [Some("+10.00%".to_string()), Some("+10.00%".to_string())], "{damage} {kind}");
+            assert_eq!(scoped(&shown, "archived"), "<div id=\"global-pnl-archived\"></div>", "{damage} {kind}: no total without its bot");
+            assert_eq!(shown["bots"]["2"], json!({"tile": format!("<div id=\"pnl_bots_{slug}_2\"></div>"), "metrics": "<div id=\"metrics\"></div>", "chart": "<div id=\"chart\" hidden=\"hidden\">\n</div>\n",
+                       "missing": [], "cached": false, "chart_cached": false, "unreadable": true}), "{damage} {kind}: absent, and not loading");
+            assert!(shown["raised"].is_null(), "{damage} {kind}: a stored fault is not retried by the minute");
+            // The readable bot's next cut: while it fills, the kept headline stands.
+            let kept = kept_ready(&install).await;
+            assert_eq!(stale_headline(&install, kept.clone()).await.as_deref(), Some("+10.00%"), "{damage} {kind}");
+            // Shown again, it is in All, which then states no total; the readable bot's figures stand.
+            c.execute("UPDATE bots SET status=2 WHERE id=2", []).unwrap();
+            assert_eq!(stale_headline(&install, kept).await, None, "{damage} {kind}: the kept total is not of the bots All shows now");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let shown = loop {
+                let shown = install.shown(damage).await;
+                if shown["account"] == "<div id=\"global-pnl\"></div>" { break shown; }
+                assert!(Instant::now() < deadline, "{damage} {kind}: All still states a total: {shown}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            assert_eq!([scoped(&shown, "active"), scoped(&shown, "inactive")].map(|html| stated(&html).map(str::to_string)), [Some("+10.00%".to_string()), None], "{damage} {kind}");
+        }
+    }
+}
+
+/// A basket's liquidation the venue reports without proceeds is one the walk accepts: its units leave. The chart has no price
+/// to mark there, and draws the rest; it used to refuse the whole account's figures where the candles start after the buy.
+#[tokio::test]
+async fn a_liquidation_without_proceeds_leaves_the_accounts_figures() {
+    let install = install("USD", script(true, json!(0.9993)));
+    rusqlite::Connection::open(&install.file).unwrap().execute_batch("
+        UPDATE transactions SET created_at='2026-01-05 14:30:00' WHERE bot_id=2;
+        INSERT INTO transactions(bot_id,exchange_id,base,base_asset_id,quote,quote_asset_id,amount,amount_exec,side,status,external_status,external_id,transaction_type,created_at,updated_at)
+            VALUES (2,1,'BTC',4,'USDT',3,0.5,0.5,1,0,2,'o3','LIQUIDATION','2026-01-06 14:30:00','2026-01-01');").unwrap();
+    let _stop = install.consume();
+    let shown = install.shown("ready").await;
+    assert!(tile(&shown, 1).contains("10.00%"), "{}", tile(&shown, 1));
+    // Half a coin at 120, and the 50 the other half cost: 110 on 100.
+    assert!(tile(&shown, 2).contains("10.00%"), "{}", tile(&shown, 2));
+    assert!(shown["bots"]["2"]["series"].is_string(), "its chart is drawn: {}", shown["bots"]["2"]);
+    assert!(stated(&headline(&shown)).is_some(), "{}", headline(&shown));
+}
+
 /// A Gemini basket of BTC for USDC (bot 3) that only sold: 0.002 for 5 (order 3) and 0.001 for 2.6 (order 4), beside the
 /// install's buyers. Its venue (Gemini, read since A13 through its price feed) answers, so there is no note that it did not.
 fn gemini_seller(signal: bool) -> Install {

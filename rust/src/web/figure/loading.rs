@@ -119,11 +119,13 @@ fn stale_shown(mut shown:Value,then:&Value,now:&Value)->Option<Value> {
     for id in before.keys().chain(after.keys()) {
         if !moved(id) { continue; }
         let at=after.get(id);
-        if at.is_none_or(|v|v[2]==true || v[1]==true) { headline=false; }
+        // One whose rows cannot be read may have traded whatever they say.
+        if at.is_none_or(|v|v[2]==true || v[1]==true) || shown["bots"][id.as_str()]["unreadable"]==true { headline=false; }
     }
     // Whatever its row: a live bot with an accepted order now and no cached figures then (none kept, or kept as 2.x
-    // would not cache them) holds the headline back, as 2.x's snapshot is loading.
-    if after.iter().any(|(id,v)|v[1]==true && v[2]!=true && shown["bots"][id.as_str()]["cached"]!=true) { headline=false; }
+    // would not cache them) holds the headline back, as 2.x's snapshot is loading. Not one whose rows cannot be read: the
+    // kept headlines are already held for the filters that show it, and no fill would bring its figures.
+    if after.iter().any(|(id,v)|{ let bot=&shown["bots"][id.as_str()]; v[1]==true && v[2]!=true && bot["cached"]!=true && bot["unreadable"]!=true }) { headline=false; }
     if let Some(bots)=shown.get_mut("bots").and_then(Value::as_object_mut) { bots.retain(|id,_|!moved(id)); }
     if !headline { if let Some(figures)=shown.as_object_mut() { for key in ["account","account_page","history_loading","scopes"] { figures.remove(key); } } }
     Some(shown)

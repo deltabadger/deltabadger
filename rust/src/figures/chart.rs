@@ -136,6 +136,15 @@ pub fn buy_marks(s: &Subject, metrics: &Metrics) -> Result<Vec<BuyMark>, Figures
     Ok(thinned_marks(marks)?)
 }
 
+/// `fill::mark`, None too where there is no price to mark: a fill of unknown value. The figures refused those that matter to
+/// them before any chart; what is left (a liquidation reported without proceeds) moved its units and is no price.
+fn priced(order: &super::db::Order) -> Result<Option<super::fill::Fill>, FiguresError> {
+    match super::fill::mark(order) {
+        Err(FiguresError::NotComputed(why)) if why == super::fill::VALUE_UNAVAILABLE => Ok(None),
+        other => other,
+    }
+}
+
 /// A pair bot's #chart_buy_marks: the same rows, each keyed by Bot::ChartSeries#chart_row_key, the ticker's base, else
 /// the row's own base as it is (nil included). A buy whose value cannot be known marks nothing, as 2.x skips it.
 pub fn pair_buy_marks(s: &Subject, ticker_base: Option<&str>) -> Result<Vec<BuyMark>, FiguresError> {
@@ -143,12 +152,7 @@ pub fn pair_buy_marks(s: &Subject, ticker_base: Option<&str>) -> Result<Vec<BuyM
     for order in &s.orders {
         budget::charge(1, 0)?;
         if !order.buy { continue; }
-        let fill = match super::fill::mark(order) {
-            Ok(fill) => fill,
-            Err(FiguresError::NotComputed(why)) if why == super::fill::VALUE_UNAVAILABLE => None,
-            Err(e) => return Err(e),
-        };
-        let Some(fill) = fill else { continue };
+        let Some(fill) = priced(order)? else { continue };
         let key = ticker_base.map(str::to_string).or_else(|| order.base.clone());
         marks.push(BuyMark { at: order.at, key, amount: fill.quantity, quote: fill.value, fills: 1 });
     }
@@ -163,7 +167,7 @@ fn fill_marks(s: &Subject, metrics: &Metrics) -> Result<Grids, FiguresError> {
     let mut places = HashMap::new();
     for order in &s.orders {
         budget::charge(1, 0)?;
-        let Some(fill)=super::fill::mark(order)? else{continue};
+        let Some(fill)=priced(order)? else{continue};
         let price=fill.unit_price()?;
         let key = keys.key(order.base.as_deref(), order.asset_id);
         let at = *places.entry(key.clone()).or_insert_with(|| { out.push((key, vec![])); out.len() - 1 });
