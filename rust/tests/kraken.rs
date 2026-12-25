@@ -129,6 +129,52 @@ async fn orders_query_the_ids_joined_and_parse_as_v2() {
     assert!(matches!(v.orders(&["O1".into()]).await, Err(VenueError::Ambiguous(m)) if m.contains("Unknown Kraken order status")));
 }
 
+/// Kraken fails a whole QueryOrders on a txid it does not know (another account's) with `EOrder:Invalid order` alone: the
+/// ids are asked again in halves, so the known ones are read and an unknown one alone is left out (confirms_missing).
+#[tokio::test(flavor = "current_thread")]
+async fn an_unknown_txid_is_left_out_by_halving_the_query() {
+    let invalid = json!({ "status": 200, "body": { "error": ["EOrder:Invalid order"] } });
+    let with = |result: Value| json!({ "status": 200, "body": { "error": [], "result": result } });
+    let (t, v) = venue(json!({ "POST /0/private/QueryOrders": [invalid.clone(), with(json!({ "O1": raw_order("open", "x") })), invalid.clone(), invalid.clone(),
+                                                               with(json!({ "O3": raw_order("closed", "z") }))] }));
+    let got = v.orders(&["O1".into(), "O2".into(), "O3".into()]).await.unwrap();
+    assert_eq!(got.iter().map(|o| o.txid.as_str()).collect::<Vec<_>>(), vec!["O1", "O3"], "O2 is unknown to this key's account");
+    let asked: Vec<String> = t.requests().iter().map(|r| r.body.as_ref().unwrap()["txid"].as_str().unwrap().to_string()).collect();
+    assert_eq!(asked, vec!["O1,O2,O3", "O1", "O2,O3", "O2", "O3"]);
+    let (_, v) = venue(json!({ "POST /0/private/QueryOrders": [invalid] }));
+    assert_eq!(v.orders(&["O2".into()]).await, Ok(vec![]), "alone, an unknown txid is absent");
+    // Any other error, or the same one beside another, is the query's failure as before.
+    let (_, v) = venue(json!({ "POST /0/private/QueryOrders": ok(json!({ "error": ["EOrder:Invalid order", "EGeneral:Invalid arguments"] })) }));
+    assert!(v.orders(&["O2".into()]).await.is_err());
+    let (_, v) = venue(json!({ "POST /0/private/QueryOrders": ok(json!({ "error": ["EAPI:Invalid key"] })) }));
+    assert!(v.orders(&["O2".into()]).await.is_err());
+    // A success without a result object is unreadable, never "every id absent".
+    let (_, v) = venue(json!({ "POST /0/private/QueryOrders": ok(json!({ "error": [], "result": null })) }));
+    assert!(matches!(v.orders(&["O2".into()]).await, Err(VenueError::Ambiguous(_))));
+}
+
+/// A TradesHistory page that cannot be read (no trades object, no readable count, a trade without its order's txid) is an
+/// error: it never proves that an order did not fill.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_trades_page_is_an_error() {
+    for result in [json!({ "count": 0 }), json!({ "trades": {} }), json!({ "trades": {}, "count": "many" }),
+                   json!({ "trades": { "T1": { "pair": "XBTEUR", "vol": "1", "cost": "1" } }, "count": 1 }),
+                   json!({ "trades": { "T1": { "ordertxid": " ", "pair": "XBTEUR", "vol": "1", "cost": "1" } }, "count": 1 })] {
+        let (_, v) = venue(json!({ "POST /0/private/TradesHistory": ok(json!({ "error": [], "result": result.clone() })) }));
+        assert!(matches!(v.fills_from_trades(&["O1".into()], at("2026-09-01T09:00:00Z")).await, Err(VenueError::Ambiguous(_))), "{result}");
+    }
+    let (_, v) = venue(json!({ "POST /0/private/TradesHistory": ok(json!({ "error": [], "result": { "trades": {}, "count": "0" } })) }));
+    assert_eq!(v.fills_from_trades(&["O1".into()], at("2026-09-01T09:00:00Z")).await, Ok(vec![]), "an empty history, read whole");
+    // The count read at the end is read as strictly, and a trade it shows first is the order's.
+    let trade = json!({ "ordertxid": "O1", "pair": "XBTEUR", "type": "buy", "ordertype": "market", "vol": "0.001", "cost": "50" });
+    let page = |trades: Value, count: Value| json!({ "status": 200, "body": { "error": [], "result": { "trades": trades, "count": count } } });
+    let (_, v) = venue(json!({ "POST /0/private/TradesHistory": [page(json!({}), json!(0)), json!({ "status": 200, "body": { "error": [], "result": { "trades": {} } } })] }));
+    assert!(matches!(v.fills_from_trades(&["O1".into()], at("2026-09-01T09:00:00Z")).await, Err(VenueError::Ambiguous(_))));
+    let (_, v) = venue(json!({ "POST /0/private/TradesHistory": [page(json!({}), json!(0)), page(json!({ "T1": trade }), json!(1))] }));
+    let got = v.fills_from_trades(&["O1".into()], at("2026-09-01T09:00:00Z")).await.unwrap();
+    assert_eq!(got.iter().map(|o| (o.txid.as_str(), o.status)).collect::<Vec<_>>(), vec![("O1", OrderStatus::Closed)]);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_client_order_id_is_found_open_or_closed() {
     let cl = "5f1c1f3e-2b8f-4c4e-9a59-0d9c3f1b6a01";

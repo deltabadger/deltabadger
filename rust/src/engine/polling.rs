@@ -330,6 +330,29 @@ fn order_identified(c: &Connection, bot: &model::Bot, tx_id: i64, pair: Option<&
     Ok(model::alpaca_order_ticker(c, bot.exchange_id, pair, class)?.is_some())
 }
 
+/// Abandons, in one write with their activity line, the orders a poll found to be the previous account's (UNVERIFIED_KEY):
+/// each still this bot's, still waiting and still marked, exactly as a 14-day abandonment writes it (known fills kept; an
+/// unfilled part is bought again, as after any abandonment).
+fn retire(c: &Connection, bot_id: i64, rows: &[(i64, String)], version: &Option<model::CredentialVersion>, now: DateTime<Utc>) -> Result<(), EngineError> {
+    model::credential_write(c, version, |tx| {
+        let set = unverified(tx, bot_id)?;
+        let mut done = vec![];
+        for (id, ext) in rows {
+            require_owner(tx, bot_id, *id)?;
+            let waiting: bool = tx.query_row("SELECT status = 0 AND external_status IN (0, 1) FROM transactions WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or(false);
+            if !waiting || !set.contains(id) { continue; }
+            tx.execute("UPDATE transactions SET external_status = ?1, updated_at = ?2 WHERE id = ?3", params![TxExternalStatus::Abandoned as i64, format_time(now), id])?;
+            super::composition::halt_abandoned_redeploy(tx, bot_id, *id)?;
+            super::reversal::settle(tx, bot_id, *id)?;
+            done.push((*id, ext.clone()));
+        }
+        if done.is_empty() { return Ok(()); }
+        verified(tx, bot_id, &done.iter().map(|d| d.0).collect::<Vec<_>>())?;
+        let ids: Vec<&str> = done.iter().map(|d| d.1.as_str()).collect();
+        model::log_activity(tx, bot_id, "orders_cancelled_new_key", Level::Info, json!({ "order_ids": ids.join(", ") }), now)
+    })
+}
+
 /// Both 2.x polls go through Exchanges::Kraken's QueryOrders → TradesHistory → StaleOrderResolver path, over
 /// the given rows. The sweep fails on `unknown` like FetchAndUpdateOpenOrdersJob; the follow-up skips it.
 /// A terminal refresh uses the same lookups, but never abandons a missing order.
@@ -339,6 +362,7 @@ async fn poll_rows<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model
     let db = |e: EngineError| poll_error(e);
     if rows.is_empty() { return Ok(None); }
     let version = venue.producer();
+    let mut marked = unverified(c, bot.id).map_err(db)?;
     // UTA r3.1: a switch is seen before any row is read; while the mode can't be told, a row without a record (whose route a
     // switch may have closed) is not read this pass.
     let mut rows = rows;
@@ -358,6 +382,12 @@ async fn poll_rows<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model
             let Some((id, _, _)) = rows.iter().find(|(_, e, _)| e == ext) else { return Ok(false); };
             order_identified(c, bot, *id, pair, class).map_err(|_| VenueError::Rejected(vec!["Order identity could not be read".into()]))
         }).await.value.map_err(|e| classify(e, &ids, venue.rules()))?;
+        // Identified under this key: never retired as the previous account's (UNVERIFIED_KEY), even if a later read fails.
+        let answered: Vec<i64> = rows.iter().filter(|(id, e, _)| marked.contains(id) && (orders.iter().any(|o| &o.txid == e) || excluded.contains(e))).map(|r| r.0).collect();
+        if !answered.is_empty() {
+            model::credential_write(c, &version, |tx| verified(tx, bot.id, &answered)).map_err(db)?;
+            marked.retain(|id| !answered.contains(id));
+        }
         // D-KUCOIN-HF-RETENTION: an HF row's answer is applied, and an HF row this read could not tell owes, before any later
         // read can fail the poll (reconcile::admit, reconcile::unread). Either way it is out of the missing-order paths.
         for o in orders.into_iter().map(|o| o.settled(now)) {
@@ -398,14 +428,21 @@ async fn poll_rows<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model
                 found.push(OrderState { status: OrderStatus::Closed, ..f });
             }
         }
+        let answered: Vec<i64> = rows.iter().filter(|(id, e, _)| marked.contains(id) && found.iter().any(|o| &o.txid == e)).map(|r| r.0).collect();
+        if !answered.is_empty() {
+            model::credential_write(c, &version, |tx| verified(tx, bot.id, &answered)).map_err(db)?;
+            marked.retain(|id| !answered.contains(id));
+        }
     }
     // Missing after both endpoints: Bot::StaleOrderResolver (Kraken is authoritative, so young ones just wait).
-    let mut young = vec![];
+    let (mut young, mut retired) = (vec![], vec![]);
     for (id, ext, created) in &rows {
         if mode == PollMode::Terminal || !reports || skipped.contains(ext) || found.iter().any(|o| &o.txid == ext) { continue; }
         // A28-2 r4.1 (D-V2-UNRECORDED-NEVER-STALE): a booked row, back-dated to 2.x's tick, is never abandoned by age, nor
         // does its absence fail the bot's sweep: it waits, and the booking watch polls it hourly.
         if super::v2_unrecorded::booked(c, *id).map_err(db)? { continue; }
+        // Left waiting by a replaced key, and unknown to the new one's account in both endpoints: the previous account's.
+        if venue.rules().confirms_missing && marked.contains(id) && !ext.trim().is_empty() { retired.push((*id, ext.clone())); continue; }
         if *created >= now.checked_sub_signed(Duration::days(STALE_AFTER_DAYS)).ok_or_else(|| db(super::schedule::time_range_error()))?.timestamp_micros() {
             young.push(ext.clone());
         } else {
@@ -419,6 +456,7 @@ async fn poll_rows<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model
             }).map_err(db)?;
         }
     }
+    if !retired.is_empty() { retire(c, bot.id, &retired, &version, now).map_err(db)?; }
     for state in &found {
         let Some((id, _, _)) = rows.iter().find(|(_, e, _)| e == &state.txid) else { continue };
         if state.status == OrderStatus::Unknown {
@@ -540,6 +578,38 @@ pub const REFRESH_KEY: &str = "rust_open_orders_wanted";
 /// A refresh a trading key's save asked for (`merge::refresh_polled`): the orders it leaves waiting are followed up again
 /// (run::refresh_open_orders). A page's refresh carries none, so it never restarts a poll's spent retries.
 pub const HANDOFF_KEY: &str = "rust_open_orders_handoff";
+/// The orders a bot had waiting when its trading key was replaced (`merge::refresh_polled`) that no poll has identified since:
+/// a bot transient array of transaction ids. One a `confirms_missing` venue then reports missing under the new key, with no
+/// trade of it in a complete history, is of the previous account: abandoned at once (`poll_rows`), not after 14 days.
+pub const UNVERIFIED_KEY: &str = "rust_orders_unverified";
+
+/// The bot's `UNVERIFIED_KEY` set (an unreadable one reads as empty: nothing is retired early on it).
+pub(crate) fn unverified(c: &Connection, bot_id: i64) -> Result<Vec<i64>, EngineError> {
+    let k = UNVERIFIED_KEY;
+    let mut s = c.prepare(&format!("SELECT j.value FROM bots b, json_each(b.transient_data, '$.{k}') j WHERE b.id = ?1 AND json_valid(b.transient_data) \
+                                    AND json_type(b.transient_data, '$.{k}') = 'array' AND j.type = 'integer'"))?;
+    let ids = s.query_map([bot_id], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(ids)
+}
+
+/// Writes the bot's `UNVERIFIED_KEY` set; an empty one removes the key.
+pub(crate) fn set_unverified(c: &Connection, bot_id: i64, ids: &[i64]) -> Result<(), EngineError> {
+    let k = UNVERIFIED_KEY;
+    if ids.is_empty() {
+        c.execute(&format!("UPDATE bots SET transient_data = json_remove(transient_data, '$.{k}') WHERE id = ?1 AND json_type(transient_data, '$.{k}') IS NOT NULL"), [bot_id])?;
+    } else {
+        c.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{k}', json(?2)) WHERE id = ?1 AND json_type(transient_data) = 'object'"),
+                  params![bot_id, json!(ids).to_string()])?;
+    }
+    Ok(())
+}
+
+/// `ids` leave the bot's `UNVERIFIED_KEY` set: a poll identified them.
+fn verified(c: &Connection, bot_id: i64, ids: &[i64]) -> Result<(), EngineError> {
+    let set = unverified(c, bot_id)?;
+    if !set.iter().any(|i| ids.contains(i)) { return Ok(()); }
+    set_unverified(c, bot_id, &set.into_iter().filter(|i| !ids.contains(i)).collect::<Vec<_>>())
+}
 
 /// Leaves a refresh request on the user's bot (deleted ones too: `current_user.bots` finds them). One statement, so the
 /// version is bumped atomically. False: no such bot of this user.

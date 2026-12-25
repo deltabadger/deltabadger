@@ -1178,6 +1178,18 @@ async fn credential_fence_covers_every_writer_intents_and_tracked_open_orders() 
                 assert!(tokio::time::timeout(std::time::Duration::ZERO,wake.notified()).await.is_ok(),"{writer} with {unresolved}");
                 let status:(i64,i64)=h.c.query_row("SELECT status,external_status FROM transactions",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
                 assert_eq!(status,(0,if unresolved=="pending"{0}else{1}),"the order keeps waiting, untouched");
+                // The key was replaced: the new key must identify the waiting order (polling::UNVERIFIED_KEY).
+                let tx:i64=h.c.query_row("SELECT id FROM transactions",[],|r|r.get(0)).unwrap();
+                let set=|h:&Harness|->Option<String>{h.c.query_row("SELECT json_extract(transient_data,'$.rust_orders_unverified') FROM bots WHERE id=?1",[bot],|r|r.get(0)).unwrap()};
+                assert_eq!(set(&h),Some(format!("[{tx}]")),"{writer} with {unresolved}");
+                // The same key saved again replaces nothing, so marks nothing.
+                h.c.execute("UPDATE bots SET transient_data=json_remove(transient_data,'$.rust_orders_unverified') WHERE id=?1",[bot]).unwrap();
+                let again=match writer {
+                    "modern"=>h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]",&key),("api_key[secret]","new-secret"),("api_key[passphrase]","paper")],Csrf::Header).await,
+                    _=>h.submit("POST","/api/api_keys",&[("api_key[exchange_id]","1"),("api_key[key_type]","trading"),("api_key[key]",&key),("api_key[secret]","new-secret"),("api_key[passphrase]","paper")],Csrf::Header).await,
+                };
+                assert!(again.status<300,"{writer} with {unresolved}: {}",again.body);
+                assert_eq!(set(&h),None,"{writer} with {unresolved}: an identical repost");
             }
         }
     }

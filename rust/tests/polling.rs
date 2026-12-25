@@ -400,3 +400,88 @@ async fn terminal_refresh_uses_binances_single_order_lookup() {
         |r|Ok((r.get::<_,i64>(0)?,r.get::<_,f64>(1)?,r.get::<_,f64>(2)?,r.get::<_,f64>(3)?,r.get::<_,f64>(4)?))).unwrap();
     assert_eq!(row,(3,0.001,64.0,50000.0,0.0012));
 }
+
+// ---- a replaced key (polling::UNVERIFIED_KEY): an order the new key's account does not know is cancelled in the bot
+
+fn mark(o: &store::Opened, bot_id: i64, ids: &[i64]) {
+    o.primary.execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rust_orders_unverified', json(?2)) WHERE id = ?1", rusqlite::params![bot_id, json!(ids).to_string()]).unwrap();
+}
+fn marked(o: &store::Opened, bot_id: i64) -> serde_json::Value { bot(o, bot_id).transient.get("rust_orders_unverified").cloned().unwrap_or(serde_json::Value::Null) }
+fn open_limit(created: &str, id: &str, exec: &'static str) -> TxSpec {
+    TxSpec { external_status: Some(1), order_type: 1, quote_amount: None, amount_exec: Some(exec), quote_amount_exec: Some("0"), ..open_market(created, id) }
+}
+fn lines(o: &store::Opened, event: &str) -> Vec<serde_json::Value> {
+    let mut s = o.primary.prepare("SELECT details FROM bot_activity_logs WHERE event = ?1 ORDER BY id").unwrap();
+    s.query_map([event], |r| r.get::<_, String>(0)).unwrap().map(|d| serde_json::from_str(&d.unwrap()).unwrap()).collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_marked_order_unknown_to_the_new_key_is_abandoned_at_once_with_one_line() {
+    let (_d, o, s, b) = setup(json!({ "missed_quote_amount": "100.0" }));
+    let a = seed::insert_tx(&o.primary, &s, b, &open_limit("2026-09-29 10:00:00", "OTX-A", "0.0004"));
+    let z = seed::insert_tx(&o.primary, &s, b, &open_limit("2026-09-29 11:00:00", "OTX-Z", "0"));
+    let young = seed::insert_tx(&o.primary, &s, b, &open_limit("2026-09-29 12:00:00", "OTX-NEW", "0"));
+    mark(&o, b, &[a, z]);
+    // QueryOrders does not know either (omitted); the whole trades history has none of them.
+    let v = FakeVenue::from_script(&json!({ "http": { "/0/private/TradesHistory": [{ "error": [], "result": { "count": 0, "trades": {} } }] } }));
+    polling::sweep(&o.primary, &v, &bot(&o, b), now()).await.unwrap();
+    let row = |id: i64| -> (i64, f64) { o.primary.query_row("SELECT external_status, amount_exec FROM transactions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap() };
+    assert_eq!((row(a), row(z)), ((4, 0.0004), (4, 0.0)), "abandoned now, the known fill kept");
+    assert_eq!(row(young).0, 1, "an order placed under the new key keeps today's rule: young, it waits");
+    assert_eq!(lines(&o, "orders_cancelled_new_key"), vec![json!({ "order_ids": "OTX-A, OTX-Z" })]);
+    assert!(lines(&o, "order_abandoned").is_empty());
+    assert_eq!(marked(&o, b), serde_json::Value::Null, "the set is spent");
+    assert_eq!(bot(&o, b).transient["missed_quote_amount"], json!("100.0"), "money follows the abandonment as it always does");
+    polling::sweep(&o.primary, &v, &bot(&o, b), now()).await.unwrap();
+    assert_eq!(lines(&o, "orders_cancelled_new_key").len(), 1, "once");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_order_the_new_key_identified_once_is_never_cancelled_as_the_previous_accounts() {
+    let (_d, o, s, b) = setup(json!({}));
+    let a = seed::insert_tx(&o.primary, &s, b, &open_limit("2026-09-29 10:00:00", "OTX-A", "0"));
+    let other = seed::insert_tx(&o.primary, &s, b, &open_limit("2026-09-29 10:00:00", "OTX-B", "0"));
+    mark(&o, b, &[a, other]);
+    // OTX-A is answered open; OTX-B is missing and its trades read fails: the sweep fails, A's identification stands.
+    let v = FakeVenue::from_script(&json!({ "http": {
+        "/0/private/QueryOrders": [{ "error": [], "result": { "OTX-A": { "status": "open", "price": "0", "vol": "0.0012", "vol_exec": "0", "cost": "0", "oflags": "",
+            "descr": { "type": "buy", "ordertype": "limit", "price": "50000" } } } }],
+        "/0/private/TradesHistory": [{ "error": ["EService:Unavailable"] }] } }));
+    assert!(polling::sweep(&o.primary, &v, &bot(&o, b), now()).await.is_err());
+    assert_eq!(marked(&o, b), json!([other]));
+    // Now both are missing, with an empty history: B is the previous account's, A (seen) is young and waits.
+    let v = FakeVenue::from_script(&json!({ "http": { "/0/private/TradesHistory": [{ "error": [], "result": { "count": 0, "trades": {} } }] } }));
+    polling::sweep(&o.primary, &v, &bot(&o, b), now()).await.unwrap();
+    let ext = |id: i64| -> i64 { o.primary.query_row("SELECT external_status FROM transactions WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    assert_eq!((ext(a), ext(other)), (1, 4));
+}
+
+/// A trades walk that cannot reach back far enough proves nothing: the marked order keeps waiting, as any other would.
+#[tokio::test(flavor = "current_thread")]
+async fn a_marked_order_beyond_the_trades_walk_reach_keeps_waiting() {
+    let (_d, o, s, b) = setup(json!({}));
+    let a = seed::insert_tx(&o.primary, &s, b, &open_limit("2026-09-29 10:00:00", "OTX-A", "0"));
+    mark(&o, b, &[a]);
+    let v = FakeVenue::from_script(&json!({ "http": { "/0/private/TradesHistory": [{ "error": [], "result": { "count": 5000, "trades": {} } }] } }));
+    polling::sweep(&o.primary, &v, &bot(&o, b), now()).await.unwrap();
+    let ext: i64 = o.primary.query_row("SELECT external_status FROM transactions WHERE id = ?1", [a], |r| r.get(0)).unwrap();
+    assert_eq!(ext, 1);
+    assert_eq!(marked(&o, b), json!([a]), "still unverified");
+}
+
+/// A stopped bot's order is read again by its follow-up: the same rule applies there, and a trade found clears the mark.
+#[tokio::test(flavor = "current_thread")]
+async fn a_follow_up_cancels_a_marked_order_or_records_its_fill() {
+    let (_d, o, s, b) = setup(json!({}));
+    let gone = seed::insert_tx(&o.primary, &s, b, &open_limit("2026-09-29 10:00:00", "OTX-G", "0"));
+    let filled = seed::insert_tx(&o.primary, &s, b, &open_market("2026-09-29 10:00:00", "OTX-F"));
+    mark(&o, b, &[gone, filled]);
+    let v = FakeVenue::from_script(&json!({ "http": { "/0/private/TradesHistory": [{ "error": [], "result": { "count": 1, "trades": {
+        "T1": { "ordertxid": "OTX-F", "vol": "0.0012", "cost": "60", "fee": "0.156", "type": "buy", "ordertype": "market" } } } }] } }));
+    polling::follow_up(&o.primary, &v, b, gone, now()).await.unwrap();
+    polling::follow_up(&o.primary, &v, b, filled, now()).await.unwrap();
+    let ext = |id: i64| -> i64 { o.primary.query_row("SELECT external_status FROM transactions WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+    assert_eq!((ext(gone), ext(filled)), (4, 2));
+    assert_eq!(lines(&o, "orders_cancelled_new_key"), vec![json!({ "order_ids": "OTX-G" })]);
+    assert_eq!(marked(&o, b), serde_json::Value::Null);
+}

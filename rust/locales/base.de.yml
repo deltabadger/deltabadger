@@ -810,6 +810,7 @@ de:
             execution_retrying_with_error: "Orderversuch fehlgeschlagen: %{error} — der Bot versucht es erneut"
             execution_failed_with_error: 'Orderversuch fehlgeschlagen: %{error}'
             order_abandoned: "Order %{order_id} aufgegeben (Börse erfasst sie nicht mehr)"
+            orders_cancelled_new_key: "Orders des vorherigen Kontos wurden im Bot storniert, da er ihren Status mit den neuen Schlüsseln nicht prüfen kann. Falls noch welche auf dem vorherigen Konto offen sind, storniere sie dort."
             placement_ambiguous: "Orderstatus unbestätigt — kein erneuter Versuch, um eine doppelte Order zu vermeiden"
             signal_market_closed: "Signal ignoriert — Markt geschlossen"
             signal_api_key_pending: "Signal ignoriert — der API-Schlüssel ist noch nicht freigeschaltet"

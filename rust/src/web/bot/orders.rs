@@ -371,6 +371,8 @@ impl<'a> Rows<'a> {
             "orders_below_minimum" => event(&log.event, &[("count", Arg::Count(log.details.get("count").and_then(Value::as_i64).unwrap_or(0))), ("bases", Arg::Text(&detail("bases")))]),
             "wash_sale_locked" => event(&log.event, &[("base", Arg::Text(&detail("base"))), ("until", Arg::Text(&detail("until")))]),
             "order_abandoned" => event(&log.event, &[("order_id", Arg::Text(&detail("order_id")))]),
+            // The previous account's orders (engine::polling::UNVERIFIED_KEY); their ids stay in the details, for the logs.
+            "orders_cancelled_new_key" => event(&log.event, &[]),
             // PLAN-B2 C3, C4 (B2-6): a takeover's lines for 2.x's queued work.
             "upgrade_signal_unresolved" => event(&log.event, &[("call", Arg::Text(&detail("call")))]),
             "upgrade_command_dropped" => event(&log.event, &[("action", Arg::Text(&detail("action")))]),

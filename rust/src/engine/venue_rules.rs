@@ -91,6 +91,12 @@ pub struct VenueRules {
     /// ones (Bot::StaleOrderResolver). Exchanges::Binance#get_orders always answers `missing: []`: an id it did not return is
     /// simply left waiting.
     pub reports_missing: bool,
+    /// Whether an order this venue reports missing (`reports_missing`), after a complete fill fallback that found no trade of it,
+    /// is one this key's account does not know: only then is an order left waiting by a replaced key retired at once
+    /// (polling::UNVERIFIED_KEY). True on Kraken alone: its QueryOrders answers every order it knows or `EOrder:Invalid
+    /// order`, malformed answers are errors, and TradesHistory is the account's whole execution record. A venue opts in only
+    /// when its adapter proves the same.
+    pub confirms_missing: bool,
     /// Whether a lookup that finds nothing can ever prove an order absent (placement::recover_since's absence rule). False on
     /// KuCoin (plan K r4): its lookups can only FIND an order, so an unfound one waits for `deltabadger resolve-placement`.
     pub absence_provable: bool,
@@ -176,7 +182,7 @@ pub static KRAKEN: VenueRules = VenueRules {
     absence_margin_secs: 0, // Kraken enforces the deadline server-side: absence is deadline + 60 s (placement::recover_since)
     transport_raises: false,
     follow_up_strict: false, market_hours: false,
-    reports_missing: true,
+    reports_missing: true, confirms_missing: true,
     absence_provable: true,
     young_missing_fails: false,
     price_rule: PriceRule::Decimals,
@@ -211,7 +217,7 @@ pub static ALPACA: VenueRules = VenueRules {
     absence_margin_secs: 1200,
     transport_raises: true,
     follow_up_strict: true, market_hours: true,
-    reports_missing: true,
+    reports_missing: true, confirms_missing: false,
     absence_provable: true,
     young_missing_fails: false,
     price_rule: PriceRule::Decimals,
@@ -246,7 +252,7 @@ pub static IBKR: VenueRules = VenueRules {
     follow_up_strict: true, market_hours: false, // D-BROKER-HOURS: Exchanges::Ibkr#market_open? fails open
     // D-IBKR-MISSING: an order IBKR's status read no longer reports waits (never recovered from /trades, never abandoned):
     // IBKR keeps no complete order history to prove it gone. 2.x abandons it as stale.
-    reports_missing: false,
+    reports_missing: false, confirms_missing: false,
     absence_provable: false,
     young_missing_fails: false,
     price_rule: PriceRule::Decimals,
@@ -290,7 +296,7 @@ const BINANCE_RULES: VenueRules = VenueRules {
     transport_raises: false,
     // Bot::FetchAndUpdateOrderJob asks Exchanges::Binance#get_order (GET /api/v3/order): one order, strict.
     follow_up_strict: true, market_hours: false,
-    reports_missing: false,
+    reports_missing: false, confirms_missing: false,
     absence_provable: true,
     young_missing_fails: false,
     price_rule: PriceRule::Decimals,
@@ -328,7 +334,7 @@ pub static KUCOIN: VenueRules = VenueRules {
     // Bot::FetchAndUpdateOrderJob asks Exchanges::Kucoin#get_order: one order, strict.
     follow_up_strict: true, market_hours: false,
     // #get_orders names a forgotten order under `missing`.
-    reports_missing: true,
+    reports_missing: true, confirms_missing: false,
     absence_provable: false,
     young_missing_fails: true,
     price_rule: PriceRule::Decimals,
@@ -367,7 +373,7 @@ pub static BITVAVO: VenueRules = VenueRules {
     // Bot::FetchAndUpdateOrderJob asks #get_order, which recovers a gone order (240) from the trades and else names it not
     // found for Bot::StaleOrderResolver: the lenient poll (polling::poll_rows) of that one order, trades recovery included.
     follow_up_strict: false, market_hours: false,
-    reports_missing: true,
+    reports_missing: true, confirms_missing: false,
     // Plan VB §1.5: the client-id lookup can only FIND an order; an unfound one waits for `deltabadger resolve-placement`.
     absence_provable: false,
     // #authoritative_missing_orders? true: the trades walk exhausts the fills, so a young order left out just waits.
@@ -408,7 +414,7 @@ pub static BITGET: VenueRules = VenueRules {
     // Bot::FetchAndUpdateOrderJob asks Exchanges::Bitget#get_order: one order, strict.
     follow_up_strict: true, market_hours: false,
     // #get_orders names a gone order (40109, 43001, an empty list) under `missing` (G5).
-    reports_missing: true,
+    reports_missing: true, confirms_missing: false,
     // Its client-order lookup can only FIND an order (plan VB §1.5).
     absence_provable: false,
     young_missing_fails: true,
@@ -448,7 +454,7 @@ pub static MEXC: VenueRules = VenueRules {
     // Bot::FetchAndUpdateOrderJob asks Exchanges::Mexc#get_order: one order, strict.
     follow_up_strict: true, market_hours: false,
     // #get_orders names a gone order under `missing` (X5).
-    reports_missing: true,
+    reports_missing: true, confirms_missing: false,
     // Plan VB §1.5: the client-id lookup can only FIND an order; an unfound one waits for `deltabadger resolve-placement`.
     absence_provable: false,
     // #authoritative_missing_orders? is Exchange's false: a young order left out fails the sweep.
@@ -488,7 +494,7 @@ pub static GEMINI: VenueRules = VenueRules {
     // Bot::FetchAndUpdateOrderJob asks Exchanges::Gemini#get_order: one order, strict.
     follow_up_strict: true, market_hours: false,
     // #get_orders names an OrderNotFound order under `missing` (M3).
-    reports_missing: true,
+    reports_missing: true, confirms_missing: false,
     // Its client-order lookup can only FIND an order (plan VB §1.5).
     absence_provable: false,
     young_missing_fails: true,
@@ -518,7 +524,7 @@ pub static HYPERLIQUID: VenueRules = VenueRules {
     // Bot::FetchAndUpdateOrderJob asks #get_order, which recovers an unknownOid from the fills and else names it not found
     // for Bot::StaleOrderResolver: the lenient poll of that one order, fills recovery included (as Bitvavo's).
     follow_up_strict: false, market_hours: false,
-    reports_missing: true,
+    reports_missing: true, confirms_missing: false,
     // Plan VB §1.5: the cloid lookup can only FIND an order.
     absence_provable: false,
     // #authoritative_missing_orders? true: the fills walk exhausts the history, so a young order left out just waits.
@@ -550,7 +556,7 @@ pub static BYBIT: VenueRules = VenueRules {
     absence_margin_secs: 1200,
     transport_raises: false,
     follow_up_strict: true, market_hours: false,
-    reports_missing: true,
+    reports_missing: true, confirms_missing: false,
     absence_provable: false,
     young_missing_fails: true,
     price_rule: PriceRule::Decimals,
@@ -580,7 +586,7 @@ pub static BITRUE: VenueRules = VenueRules {
     absence_margin_secs: 1200,
     transport_raises: false,
     follow_up_strict: true, market_hours: false,
-    reports_missing: true,
+    reports_missing: true, confirms_missing: false,
     absence_provable: false,
     young_missing_fails: true,
     price_rule: PriceRule::Decimals,
@@ -596,7 +602,7 @@ pub static COINBASE: VenueRules = VenueRules {
     minimum_logic: MinimumLogic { market: AmountLogic::BaseOrQuote, limit: AmountLogic::BaseAndQuoteInBase },
     wire: WireFormat::Kraken, deadline_sent: false, reach_within_secs: 55, absence_margin_secs: 1200,
     transport_raises: false, follow_up_strict: true, market_hours: false,
-    reports_missing: true, absence_provable: false, young_missing_fails: true, price_rule: PriceRule::Decimals, cross: None,
+    reports_missing: true, confirms_missing: false, absence_provable: false, young_missing_fails: true, price_rule: PriceRule::Decimals, cross: None,
 };
 
 /// PLAN-okx D14: OKX's error codes as `okx::api_error` names them ("OKX API error <code>:"), so a code never matches inside
@@ -613,7 +619,7 @@ pub static OKX: VenueRules = VenueRules {
     add_outcome_unknown: &["OKX API error 50001:", "OKX API error 50004:", "OKX API error 50026:", "OKX API error 51149:", "OKX API error 51016:"],
     minimum_logic: MinimumLogic { market: AmountLogic::BaseOrQuote, limit: AmountLogic::BaseAndQuoteInBase },
     wire: WireFormat::Kraken, deadline_sent: false, reach_within_secs: 55, absence_margin_secs: 1200,
-    transport_raises: false, follow_up_strict: true, market_hours: false, reports_missing: false,
+    transport_raises: false, follow_up_strict: true, market_hours: false, reports_missing: false, confirms_missing: false,
     absence_provable: false, young_missing_fails: false, price_rule: PriceRule::Decimals, cross: None,
 };
 const OKX_TRANSIENT: [&str; 17] = ["Net::ReadTimeout", "Net::OpenTimeout", "Faraday::TimeoutError", "Faraday::ConnectionFailed",
@@ -636,6 +642,6 @@ pub static BINGX: VenueRules = VenueRules {
     add_outcome_unknown: &["The current system is busy", "Internal system error", "timestamp mismatch"],
     minimum_logic: MinimumLogic { market: AmountLogic::BaseOrQuote, limit: AmountLogic::BaseAndQuoteInBase },
     wire: WireFormat::Kraken, deadline_sent: false, reach_within_secs: 55, absence_margin_secs: 1200,
-    transport_raises: false, follow_up_strict: true, market_hours: false, reports_missing: true,
+    transport_raises: false, follow_up_strict: true, market_hours: false, reports_missing: true, confirms_missing: false,
     absence_provable: false, young_missing_fails: true, price_rule: PriceRule::Decimals, cross: None,
 };

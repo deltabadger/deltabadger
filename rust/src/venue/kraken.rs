@@ -568,10 +568,23 @@ impl<T: Transport> Venue for KrakenVenue<T> {
     }
 
     /// #get_orders over one slice (the engine slices by 50): QueryOrders with the ids joined; ids Kraken omits are absent.
+    /// Kraken answers a txid it does not know (another account's) with `EOrder:Invalid order` alone, failing the whole query:
+    /// the ids are asked again in halves until each unknown one is alone, and one alone is absent too
+    /// (VenueRules::confirms_missing). A success's `result` must be an object.
     async fn orders(&self, txids: &[String]) -> Result<Vec<OrderState>, VenueError> {
-        if txids.is_empty() { return Ok(vec![]); }
-        let body = self.call(&self.private("/0/private/QueryOrders", &[("txid", txids.join(",")), ("consolidate_taker", "true".into())]), false).await?;
-        txids.iter().filter_map(|t| body["result"].get(t).map(|raw| parse_order(t, raw))).collect()
+        let (mut out, mut queue) = (vec![], vec![txids.to_vec()]);
+        while let Some(ids) = queue.pop() {
+            if ids.is_empty() { continue; }
+            let body = self.fetch(&self.private("/0/private/QueryOrders", &[("txid", ids.join(",")), ("consolidate_taker", "true".into())]), false).await?;
+            if body["error"].as_array().is_some_and(|e| e.len() == 1 && e[0] == "EOrder:Invalid order") {
+                if ids.len() > 1 { let (a, b) = ids.split_at(ids.len() / 2); queue.push(b.to_vec()); queue.push(a.to_vec()); }
+                continue;
+            }
+            check(&body)?;
+            if !body["result"].is_object() { return Err(unreadable()); }
+            for t in &ids { if let Some(raw) = body["result"].get(t) { out.push(parse_order(t, raw)?); } }
+        }
+        Ok(out)
     }
 
     /// OpenOrders, then ClosedOrders since `since`, each filtered by `cl_ord_id`; a row whose echo matches is the order.
@@ -595,18 +608,30 @@ impl<T: Transport> Venue for KrakenVenue<T> {
     async fn fills_from_trades(&self, txids: &[String], since: DateTime<Utc>) -> Result<Vec<OrderState>, VenueError> {
         if txids.is_empty() { return Ok(vec![]); }
         let page_at = |offset: usize| self.private("/0/private/TradesHistory", &[("start", since.timestamp().to_string()), ("ofs", offset.to_string())]);
+        // A page that cannot be read (no trades object, no readable count, a trade without its order's txid) is no proof an
+        // order never filled: an error, never an empty page.
+        let read = |body: &Value| -> Result<(serde_json::Map<String, Value>, u64), VenueError> {
+            let page = body["result"]["trades"].as_object().cloned().ok_or_else(unreadable)?;
+            let count = match &body["result"]["count"] { Value::Number(n) => n.as_u64(), Value::String(c) => c.trim().parse().ok(), _ => None }.ok_or_else(unreadable)?;
+            if page.values().any(|t| t["ordertxid"].as_str().is_none_or(|o| o.trim().is_empty())) { return Err(unreadable()); }
+            Ok((page, count))
+        };
         let (mut trades, mut seen, mut offset) = (vec![], std::collections::HashSet::new(), 0usize);
         for _ in 0..TRADES_MAX_PAGES {
-            let body = self.call(&page_at(offset), false).await?;
-            let page = body["result"]["trades"].as_object().cloned().unwrap_or_default();
+            let (page, count) = read(&self.call(&page_at(offset), false).await?)?;
             if page.is_empty() { break; }
             offset += page.len();
             for (id, t) in page { if seen.insert(id) { trades.push(t); } }
-            if trades_count(&body) <= offset as u64 { break; }
+            if count <= offset as u64 { break; }
         }
+        let found = aggregate_trades(&trades, txids)?;
+        if txids.iter().all(|t| found.iter().any(|o| &o.txid == t)) { return Ok(found); }
+        // The count read is the newest page: a trade it shows first is read too.
+        let (page, count) = read(&self.call(&page_at(0), false).await?)?;
+        for (id, t) in page { if seen.insert(id) { trades.push(t); } }
         let mut found = aggregate_trades(&trades, txids)?;
         let unseen: Vec<&String> = txids.iter().filter(|t| !found.iter().any(|o| &&o.txid == t)).collect();
-        if unseen.is_empty() || trades_count(&self.call(&page_at(0), false).await?) <= TRADES_RECOVERY_REACH { return Ok(found); }
+        if unseen.is_empty() || count <= TRADES_RECOVERY_REACH { return Ok(found); }
         found.extend(unseen.into_iter().map(|txid| OrderState { zero_fill_at: None, asset_class: None, txid: txid.clone(), status: OrderStatus::Unknown, price: None, amount: None,
             quote_amount: None, amount_exec: BigDec::zero(), quote_amount_exec: None, limit: false, sell: false, pair: None }));
         Ok(found)
