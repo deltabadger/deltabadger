@@ -496,9 +496,9 @@ fn each_reading_key_gets_a_ledger_job_and_a_balance_job_scoped_by_its_id() {
     let c = Connection::open(dir.path().join("production.sqlite3")).unwrap();
     let names = |c: &Connection| jobs::register(c, &venues, Rc::new(NoPrices)).unwrap().iter().map(|j| (j.spec().name, j.spec().scope)).collect::<Vec<_>>();
     let key = Some(s.api_key_id.to_string());
-    assert_eq!(names(&c), vec![("ledger_sync", key.clone()), ("balance_sync", key), ("credential_scope_factory", None)], "the record is rust_job.ledger_sync:<api_key_id>");
+    assert_eq!(names(&c), vec![("ledger_sync", key.clone()), ("balance_sync", key), ("credential_scope_factory", None), ("account_copies", None)], "the record is rust_job.ledger_sync:<api_key_id>");
     c.execute("UPDATE api_keys SET status = 2", []).unwrap();
-    assert_eq!(names(&c), vec![("credential_scope_factory", None)], "incorrect keys have no sync jobs; the factory waits for a later settings write");
+    assert_eq!(names(&c), vec![("credential_scope_factory", None), ("account_copies", None)], "incorrect keys have no sync jobs; the factory waits for a later settings write");
 }
 
 /// Plan K4: a reading KuCoin key is scheduled as every venue's is (AccountTransaction::SyncAllJob and AccountBalance::SyncAllJob
@@ -511,7 +511,7 @@ async fn a_reading_kucoin_key_gets_a_ledger_job_and_a_balance_job_that_reach_kuc
     let venues = Scripted(ScriptedTransport::default());
     let names = jobs::register(&c, &venues, Rc::new(NoPrices)).unwrap().iter().map(|j| (j.spec().name, j.spec().scope)).collect::<Vec<_>>();
     let key = Some(s.api_key_id.to_string());
-    assert_eq!(names, vec![("ledger_sync", key.clone()), ("balance_sync", key), ("credential_scope_factory", None)]);
+    assert_eq!(names, vec![("ledger_sync", key.clone()), ("balance_sync", key), ("credential_scope_factory", None), ("account_copies", None)]);
     let clock = clock();
     for outcome in [LedgerSync::new(venues.clone(), s.api_key_id).run(cx(&db, &clock), vec![Wake::Schedule]).await,
                     BalanceSync::new(venues.clone(), Rc::new(NoPrices), s.api_key_id).run(cx(&db, &clock), vec![Wake::Schedule]).await] {
@@ -567,7 +567,7 @@ async fn a_kraken_keys_unresolved_codes_survive_either_job_order_and_go_once_nam
     c.execute("UPDATE exchanges SET type = 'Exchanges::Kraken', name = 'Kraken' WHERE id = ?1", [s.exchange_id]).unwrap();
     let venues = Scripted(ScriptedTransport::default());
     let names = jobs::register(&c, &venues, Rc::new(NoPrices)).unwrap().iter().map(|j| (j.spec().name, j.spec().scope)).collect::<Vec<_>>();
-    assert_eq!(names, vec![("ledger_sync", Some(s.api_key_id.to_string())), ("balance_sync", Some(s.api_key_id.to_string())), ("credential_scope_factory", None)]);
+    assert_eq!(names, vec![("ledger_sync", Some(s.api_key_id.to_string())), ("balance_sync", Some(s.api_key_id.to_string())), ("credential_scope_factory", None), ("account_copies", None)]);
     let clock = clock();
     let Outcome::Failed(why) = BalanceSync::new(venues.clone(), Rc::new(NoPrices), s.api_key_id).run(cx(&db, &clock), vec![Wake::Schedule]).await else { panic!() };
     assert!(why.contains("Kraken is not connected here"), "{why}");

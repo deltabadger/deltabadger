@@ -787,6 +787,8 @@ pub fn register<C: Connect + Clone + 'static>(c: &Connection, venues: &C, prices
     for key in ledger_reading_keys(c)? { jobs.push(Box::new(LedgerSync::new(venues.clone(), key).beside())); }
     for key in balance_reading_keys(c)? { jobs.push(Box::new(BalanceSync::new(venues.clone(), prices.clone(), key))); }
     jobs.push(Box::new(ScopeFactory { venues: venues.clone(), prices }));
+    // A completed ledger sync wakes it: registered wherever the syncs are.
+    jobs.push(Box::new(crate::copies::Copies));
     Ok(jobs)
 }
 
