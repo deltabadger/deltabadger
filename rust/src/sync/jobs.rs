@@ -587,6 +587,8 @@ impl<C: Connect> Job for LedgerSync<C> {
                 if let Err(e) = cx.db.run(move |c, _| crate::identity::reconsider_for_key(c, key, at).map_err(|e| e.to_string())).await {
                     crate::engine::log(&format!("[sync] standing of key {key} not reconsidered: {e}"));
                 }
+                // The rows just read may complete another account's copy of this one (copies::JOB joins it).
+                cx.wakers.wake(crate::copies::JOB, None, None);
                 // Item 3: a wide completion, recorded apart under the captured version, for Merge and 2.x order recovery
                 // (Binance's own completion has recorded its, `binance_pairs::complete`).
                 // Every complete read, any scope, records what it covers for the history-gap step (D-GAP-LEDGER-FIRST).
@@ -785,6 +787,8 @@ pub fn register<C: Connect + Clone + 'static>(c: &Connection, venues: &C, prices
     for key in ledger_reading_keys(c)? { jobs.push(Box::new(LedgerSync::new(venues.clone(), key).beside())); }
     for key in balance_reading_keys(c)? { jobs.push(Box::new(BalanceSync::new(venues.clone(), prices.clone(), key))); }
     jobs.push(Box::new(ScopeFactory { venues: venues.clone(), prices }));
+    // A completed ledger sync wakes it: registered wherever the syncs are.
+    jobs.push(Box::new(crate::copies::Copies));
     Ok(jobs)
 }
 

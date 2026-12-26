@@ -861,7 +861,7 @@ pub const SAMPLE: i64 = 200;
 pub const READS_APART: i64 = 900;
 /// Two amounts agree within the venues' rounding: a relative difference at most this.
 // ponytail: one bar for every venue (eight decimals); per-venue rounding if one is found rounding coarser.
-const ROUNDING: f64 = 1e-8;
+pub(crate) const ROUNDING: f64 = 1e-8;
 
 /// What two accounts' balances say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1791,7 +1791,7 @@ pub fn named(c: &Connection, id: i64) -> rusqlite::Result<bool> {
 }
 /// Rule P4 (and #710 7b): the tables about an account that hold nothing of it: its proof, its reader generation, and the
 /// IBKR accounts it holds history of (that history is what names it).
-const BOOKKEEPING: [&str; 3] = ["account_fingerprint_proofs", "ledger_reader_generations", "ibkr_account_evidence"];
+pub(crate) const BOOKKEEPING: [&str; 3] = ["account_fingerprint_proofs", "ledger_reader_generations", "ibkr_account_evidence"];
 /// #710 7a rule R3: the Rust-owned tables (`store::REGISTRY`) whose rows name an account: every one with an `account_id`
 /// column in this install's schema, so a table added later counts without being listed.
 pub fn naming_tables(c: &Connection) -> rusqlite::Result<Vec<String>> {

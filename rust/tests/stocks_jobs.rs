@@ -12,7 +12,7 @@ fn ledger_jobs_implement_the_merged_scheduler_contract() {
     let (_d, o, s) = common::install_alpaca();
     let registered: Vec<Box<dyn jobs::Job>> = sync::jobs::register(&o.primary,
         &deltabadger::venue::alpaca::LiveFactory::new(), Rc::new(sync::balances::NoPrices)).unwrap();
-    assert_eq!(registered.len(), 3);
+    assert_eq!(registered.len(), 4);
     assert_eq!(registered[0].spec().name, "ledger_sync");
     assert_eq!(registered[0].spec().scope.as_deref(), Some(s.api_key_id.to_string().as_str()));
     assert_eq!(registered[1].spec().name, "balance_sync");

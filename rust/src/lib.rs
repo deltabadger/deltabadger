@@ -30,5 +30,6 @@ pub mod tax;
 pub mod tracker;
 pub mod venue;
 pub mod merge;
+pub mod copies;
 pub mod venue_ids;
 pub mod web;
