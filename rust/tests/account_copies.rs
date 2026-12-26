@@ -30,10 +30,10 @@ fn copied() -> (tempfile::TempDir, store::Opened, Two) {
         for i in 0..3 { two.trade(c, n, 0, &format!("trade-{i}"), "1", &format!("2026-09-0{} 10:00:00", i + 1)); }
         let deposit = two.row(c, n, 4, "EUR", "500", Some("deposit-0"), None, "2026-08-30 10:00:00");
         c.execute("UPDATE account_transactions SET raw_data = json_object('refid', 'deposit-0') WHERE id = ?1", [deposit]).unwrap();
-        c.execute("INSERT INTO exchange_account_balances (user_id, exchange_id, asset_id, free, locked, usd_price, usd_value, priced_at, synced_at, created_at, updated_at, account_id) \
-                   VALUES (?1, ?2, ?3, '3', 0, 1, '3', 'now', 'now', 'now', 'now', ?4)", params![two.seeded.user_id, two.seeded.exchange_id, two.seeded.btc, two.id(n)]).unwrap();
         snapshot(c, &two, n, "2026-09-03", "300", false);
     }
+    // Each account's last complete read: account 2's by its key before it went, account 1's by its current key.
+    for n in [1, 0] { common::two_accounts::read_balances(c, two.seeded.user_id, two.id(n), two.keys[n], &[(two.seeded.btc, "3")], "2026-09-20 10:00:00"); }
     c.execute("DELETE FROM exchange_account_keys WHERE api_key_id = ?1", [two.keys[1]]).unwrap();
     c.execute("UPDATE account_transactions SET api_key_id = NULL WHERE api_key_id = ?1", [two.keys[1]]).unwrap();
     c.execute("DELETE FROM api_keys WHERE id = ?1", [two.keys[1]]).unwrap();
@@ -82,7 +82,17 @@ fn a_keyless_copy_is_joined_and_tombstoned_with_nothing_of_the_survivor_changed(
 #[test]
 fn anything_of_its_own_or_any_disagreement_keeps_the_account() {
     type Case = (&'static str, fn(&Connection, &Two), fn(&Kept) -> bool);
-    let cases: [Case; 15] = [
+    let cases: [Case; 21] = [
+        ("a placeholder id on both", |c, two| {
+            let w = two.trade(c, 0, 0, "BTCEUR--", "1", "2026-09-08 10:00:00");
+            let k = k_row(c, two, 0, Some("BTCEUR--"), "2026-09-08 10:00:00");
+            c.execute("UPDATE account_transactions SET raw_data = (SELECT raw_data FROM account_transactions WHERE id = ?1) WHERE id = ?2", [w, k]).unwrap();
+        }, |k| *k == Kept::Unmatched),
+        ("unreadable answers on both twins", |c, two| { c.execute(&format!("UPDATE account_transactions SET raw_data = 'not json' WHERE tx_id = 'trade-1' OR id IN (SELECT account_transaction_id FROM exchange_account_rows WHERE account_id = {} AND venue_tx_id = 'trade-1')", two.id(1)), []).unwrap(); }, |k| *k == Kept::Differs),
+        ("a note reading null only the copy has", |c, two| { c.execute(&format!("UPDATE account_transactions SET description = 'null' WHERE id IN (SELECT account_transaction_id FROM exchange_account_rows WHERE account_id = {})", two.id(1)), []).unwrap(); }, |k| *k == Kept::Differs),
+        ("account 1's balances not read by its current key", |c, two| { c.execute("UPDATE api_keys SET key = 'replaced' WHERE id = ?1", [two.keys[0]]).unwrap(); }, |k| *k == Kept::Balances),
+        ("free and locked swapped", |c, two| { c.execute(&format!("UPDATE exchange_account_balances SET free = '0', locked = '3' WHERE account_id = {}", two.id(1)), []).unwrap(); }, |k| *k == Kept::Balances),
+        ("a recent partial day account 1 lacks", |c, two| { snapshot(c, two, 1, &now().date_naive().to_string(), "300", true); }, |k| *k == Kept::Snapshots),
         ("a row account 1 lacks", |c, two| { k_row(c, two, 0, Some("trade-9"), "2026-09-09 10:00:00"); }, |k| *k == Kept::Unmatched),
         ("an id-less row", |c, two| { k_row(c, two, 4, None, "2026-09-09 10:00:00"); }, |k| *k == Kept::Unmatched),
         ("a twin with another amount", |c, two| { c.execute(&format!("UPDATE account_transactions SET base_amount = '2' WHERE id IN (SELECT account_transaction_id FROM exchange_account_rows WHERE account_id = {} AND venue_tx_id = 'trade-1')", two.id(1)), []).unwrap(); }, |k| *k == Kept::Differs),

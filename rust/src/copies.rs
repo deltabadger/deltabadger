@@ -76,29 +76,33 @@ pub fn check(c: &Connection, k: i64, w: i64, now: DateTime<Utc>) -> rusqlite::Re
                                     [format!(":{user}:{exchange}@{k}:"), format!(":{user}:{exchange}@{k}")], |r| r.get(0))?;
     if binance { return Ok(Err(Kept::Named("app_configs".into()))); }
 
-    // The ledger: every row of K has a venue id and a row on W under it (one indexed pass, out at the first miss) ...
+    // The ledger: every row of K has a usable venue id (a placeholder identifies no record) and a row on W under it (one indexed pass, out at the first miss) ...
     let theirs = rw.venue_ids();
     let twin = |b: &str| format!("SELECT {b}.id FROM account_transactions {b} WHERE {b}.user_id = {user} AND {b}.exchange_id = {exchange} AND {}", theirs.id_is(b, "m.venue_tx_id"));
-    let unmatched: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM exchange_account_rows m WHERE m.account_id = ?1 AND (m.venue_tx_id IS NULL OR NOT EXISTS ({})))", twin("b")),
+    let unmatched: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM exchange_account_rows m WHERE m.account_id = ?1 AND (m.venue_tx_id IS NULL OR NOT {} OR NOT EXISTS ({})))",
+                                               crate::venue_ids::native("m.venue_tx_id"), twin("b")),
                                       [k], |r| r.get(0))?;
     if unmatched { return Ok(Err(Kept::Unmatched)); }
     // ... with the same facts, both written by a venue sync (no file's or restore's row, no file origin), and K's row
     // carrying nothing its twin lacks: deleting it loses nothing and promotes nothing (one statement).
     let origins = if crate::tracker::import::origins_ready(c)? { "EXISTS(SELECT 1 FROM import_row_origins o WHERE o.transaction_id IN (a.id, b.id))" } else { "0" };
-    let blank = |x: &str| format!("(a.{x} IS NULL OR trim(a.{x}) IN ('', '{{}}', 'null') OR a.{x} IS b.{x})");
+    // An empty JSON object is no manual value; a note or a group is any non-blank text, `null` and `{}` included.
+    let manual = "(a.manual_values IS NULL OR trim(a.manual_values) IN ('', '{}', 'null') OR a.manual_values IS b.manual_values)";
+    let text = |x: &str| format!("(a.{x} IS NULL OR trim(a.{x}) = '' OR a.{x} IS b.{x})");
     let differs: bool = c.query_row(&format!(
         "SELECT EXISTS(SELECT 1 FROM exchange_account_rows m JOIN account_transactions a ON a.id = m.account_transaction_id \
            JOIN account_transactions b ON b.id = ({}) WHERE m.account_id = ?1 AND NOT ( \
              a.entry_type IS b.entry_type AND a.base_currency IS b.base_currency AND a.base_amount IS b.base_amount \
              AND a.quote_currency IS b.quote_currency AND a.quote_amount IS b.quote_amount AND a.fee_currency IS b.fee_currency \
-             AND a.fee_amount IS b.fee_amount AND a.transacted_at IS b.transacted_at AND json(a.raw_data) IS json(b.raw_data) \
+             AND a.fee_amount IS b.fee_amount AND a.transacted_at IS b.transacted_at \
+             AND CASE WHEN json_valid(a.raw_data) AND json_valid(b.raw_data) THEN json(a.raw_data) IS json(b.raw_data) ELSE 0 END \
              AND NOT {} AND NOT {} AND NOT {origins} \
              AND {} AND {} AND {} AND (a.base_asset_id IS NULL OR a.base_asset_id IS b.base_asset_id) \
              AND (a.transaction_id IS NULL OR a.transaction_id IS b.transaction_id) \
              AND (COALESCE(a.transfer_link_rejected, 0) = 0 OR COALESCE(b.transfer_link_rejected, 0) = 1) \
              AND (a.linked_transaction_id IS NULL OR EXISTS (SELECT 1 FROM exchange_account_rows lt JOIN account_transactions bl ON bl.id = b.linked_transaction_id \
                   WHERE lt.account_transaction_id = a.linked_transaction_id AND lt.account_id = ?1 AND bl.user_id = {user} AND bl.exchange_id = {exchange} AND {} AND {} = lt.venue_tx_id))))",
-        twin("b2"), crate::merge::not_synced("a"), crate::merge::not_synced("b"), blank("manual_values"), blank("description"), blank("group_id"),
+        twin("b2"), crate::merge::not_synced("a"), crate::merge::not_synced("b"), manual, text("description"), text("group_id"),
         theirs.rows("bl"), theirs.row_id("bl")), [k], |r| r.get(0))?;
     if differs { return Ok(Err(Kept::Differs)); }
     // A transfer link of K's stays inside K and W holds the same link between the twins (above); no other row links to one
@@ -116,24 +120,29 @@ pub fn check(c: &Connection, k: i64, w: i64, now: DateTime<Utc>) -> rusqlite::Re
                                    [k, w], |r| r.get(0))?;
     if prints { return Ok(Err(Kept::Unproven)); }
 
-    // Balances: what K last held, W holds now, asset for asset (both directions, within the venues' rounding).
-    let held = |a: i64| -> rusqlite::Result<std::collections::HashMap<i64, f64>> {
-        let mut q = c.prepare("SELECT asset_id, sum(CAST(free AS REAL) + CAST(locked AS REAL)) FROM exchange_account_balances WHERE account_id = ?1 GROUP BY asset_id")?;
-        let out = q.query_map([a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+    // Balances: what K last held is what W's current key read, complete, at its current credential (so the account W
+    // reads today is the one K repeats, not only the one W's older rows came from): asset for asset, free and locked
+    // apart, within the venues' rounding, both directions; and no price K holds that W lacks.
+    if crate::sync::cache::balances_read_at(c, &rw).map_err(|e| rusqlite::Error::InvalidParameterName(format!("{e:?}")))?.is_none() { return Ok(Err(Kept::Balances)); }
+    type Held = std::collections::HashMap<i64, (f64, f64, bool)>;
+    let held = |a: i64| -> rusqlite::Result<Held> {
+        let mut q = c.prepare("SELECT asset_id, sum(CAST(free AS REAL)), sum(CAST(locked AS REAL)), max(usd_price IS NOT NULL) FROM exchange_account_balances WHERE account_id = ?1 GROUP BY asset_id")?;
+        let out = q.query_map([a], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?.collect();
         out
     };
     let (hk, hw) = (held(k)?, held(w)?);
+    let near = |a: f64, b: f64| (a - b).abs() <= identity::ROUNDING * a.abs().max(b.abs());
     for asset in hk.keys().chain(hw.keys()) {
-        let (a, b) = (*hk.get(asset).unwrap_or(&0.0), *hw.get(asset).unwrap_or(&0.0));
-        if (a - b).abs() > identity::ROUNDING * a.abs().max(b.abs()) { return Ok(Err(Kept::Balances)); }
+        let (a, b) = (hk.get(asset).copied().unwrap_or((0.0, 0.0, false)), hw.get(asset).copied().unwrap_or((0.0, 0.0, false)));
+        if !near(a.0, b.0) || !near(a.1, b.1) || (a.2 && !b.2) { return Ok(Err(Kept::Balances)); }
     }
-    // Snapshots: every day K has, W has with the same figures. A partial day of the last two is the day's live point (a
-    // read's, each account's own moment), which W keeps its own of.
+    // Snapshots: every day K has, W has, with the same figures; a partial day of the last two is the day's live point (a
+    // read's, each account's own moment), whose figures may differ (W keeps its own of that day).
     let recent = (now - Duration::days(2)).date_naive().to_string();
     let snapshots: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM exchange_account_snapshots a WHERE a.account_id = ?1 AND NOT (a.partial AND a.date >= ?3) AND NOT EXISTS ( \
-           SELECT 1 FROM exchange_account_snapshots b WHERE b.account_id = ?2 AND b.date = a.date AND a.value_usd IS b.value_usd AND a.invested_usd IS b.invested_usd \
-           AND a.held_value_usd IS b.held_value_usd AND a.held_cost_usd IS b.held_cost_usd AND a.partial IS b.partial))",
+        "SELECT EXISTS(SELECT 1 FROM exchange_account_snapshots a WHERE a.account_id = ?1 AND NOT EXISTS ( \
+           SELECT 1 FROM exchange_account_snapshots b WHERE b.account_id = ?2 AND b.date = a.date AND ((a.partial AND a.date >= ?3) OR (a.value_usd IS b.value_usd \
+           AND a.invested_usd IS b.invested_usd AND a.held_value_usd IS b.held_value_usd AND a.held_cost_usd IS b.held_cost_usd AND a.partial IS b.partial))))",
         params![k, w, recent], |r| r.get(0))?;
     if snapshots { return Ok(Err(Kept::Snapshots)); }
     Ok(Ok((rk, rw)))
@@ -157,40 +166,47 @@ pub fn join(c: &Connection, k: i64, w: i64, now: DateTime<Utc>) -> Result<Result
     Ok(Ok(rows))
 }
 
-/// Every candidate of every user, each in its own immediate transaction. Returns the joins made, as (user, K, W, rows).
-pub fn run_all(c: &Connection, now: DateTime<Utc>) -> Result<Vec<(i64, i64, i64, usize)>, crate::engine::EngineError> {
+/// Every user's candidates (`candidates`), the users with an account 2+.
+pub fn all_candidates(c: &Connection) -> rusqlite::Result<Vec<(i64, i64, i64)>> {
     if !identity::numbered(c)? { return Ok(vec![]); }
-    let users: Vec<i64> = {
-        let mut q = c.prepare("SELECT DISTINCT user_id FROM exchange_accounts WHERE number > 1 AND removed_at IS NULL ORDER BY user_id")?;
-        let out = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-        out
-    };
-    let mut done = vec![];
-    for user in users {
-        let mut joined = vec![];
-        for (k, w) in candidates(c, user)? {
-            if joined.contains(&k) || joined.contains(&w) { continue; }
-            // Named as the user saw them, before K goes (`Kraken 2`, `Kraken`).
-            let names = (identity::label(c, k)?.plain(), identity::label(c, w)?.plain());
-            let tx = crate::engine::model::immediate(c)?;
-            match join(&tx, k, w, now)? {
-                Ok(rows) => {
-                    tx.commit()?;
-                    crate::engine::log(&format!("[accounts] {} joined {} (user {user}): {rows} copied rows removed", names.0, names.1));
-                    done.push((user, k, w, rows));
-                    joined.push(k);
-                }
-                Err(kept) => {
-                    drop(tx);
-                    crate::engine::log(&format!("[accounts] {} kept beside {} (user {user}): {kept:?}", names.0, names.1));
-                }
-            }
+    let mut q = c.prepare("SELECT DISTINCT user_id FROM exchange_accounts WHERE number > 1 AND removed_at IS NULL ORDER BY user_id")?;
+    let users: Vec<i64> = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let mut out = vec![];
+    for user in users { for (k, w) in candidates(c, user)? { out.push((user, k, w)); } }
+    Ok(out)
+}
+
+/// One candidate in its own immediate transaction, logged. Some(rows) when joined.
+pub fn join_one(c: &Connection, user: i64, k: i64, w: i64, now: DateTime<Utc>) -> Result<Option<usize>, crate::engine::EngineError> {
+    // Named as the user saw them, before K goes (`Kraken 2`, `Kraken`).
+    let names = (identity::label(c, k)?.plain(), identity::label(c, w)?.plain());
+    let tx = crate::engine::model::immediate(c)?;
+    match join(&tx, k, w, now)? {
+        Ok(rows) => {
+            tx.commit()?;
+            crate::engine::log(&format!("[accounts] {} joined {} (user {user}): {rows} copied rows removed", names.0, names.1));
+            Ok(Some(rows))
         }
+        Err(kept) => {
+            drop(tx);
+            if kept != Kept::Gone { crate::engine::log(&format!("[accounts] {} kept beside {} (user {user}): {kept:?}", names.0, names.1)); }
+            Ok(None)
+        }
+    }
+}
+
+/// Every candidate, one after another (tests, and the job's order). Returns the joins made, as (user, K, W, rows).
+pub fn run_all(c: &Connection, now: DateTime<Utc>) -> Result<Vec<(i64, i64, i64, usize)>, crate::engine::EngineError> {
+    let mut done: Vec<(i64, i64, i64, usize)> = vec![];
+    for (user, k, w) in all_candidates(c)? {
+        if done.iter().any(|d| d.1 == k || d.1 == w) { continue; }
+        if let Some(rows) = join_one(c, user, k, w, now)? { done.push((user, k, w, rows)); }
     }
     Ok(done)
 }
 
-/// The job: hourly, at every start and after a completed ledger sync (`sync::jobs`). Joins wake the user's tracker.
+/// The job: hourly, at every start and after a completed ledger sync (`sync::jobs`). Each candidate is its own database
+/// unit (a stop lands between them); a join wakes its user's tracker and history at once.
 pub struct Copies;
 impl crate::jobs::Job for Copies {
     fn spec(&self) -> crate::jobs::Spec {
@@ -200,11 +216,21 @@ impl crate::jobs::Job for Copies {
     fn run<'a>(&'a self, cx: crate::jobs::Cx<'a>, _wakes: Vec<crate::jobs::Wake>) -> crate::jobs::JobFuture<'a> {
         Box::pin(async move {
             use crate::jobs::Outcome;
-            let now = cx.clock.now();
-            let done = match cx.db.run(move |c, _| run_all(c, now).map_err(|e| format!("{e:?}"))).await { Ok(d) => d, Err(e) => return Outcome::Failed(e) };
-            if done.is_empty() { return Outcome::NothingNew; }
-            for (user, _, _, _) in &done { cx.wakers.wake(crate::tracker::jobs::TRACKER_LEDGER, Some(&user.to_string()), None); }
-            Outcome::Done
+            let listed = match cx.db.run(|c, _| all_candidates(c).map_err(|e| e.to_string())).await { Ok(l) => l, Err(e) => return Outcome::Failed(e) };
+            let mut joined: Vec<i64> = vec![];
+            for (user, k, w) in listed {
+                if joined.contains(&k) || joined.contains(&w) { continue; }
+                let now = cx.clock.now();
+                match cx.db.run(move |c, _| join_one(c, user, k, w, now).map_err(|e| format!("{e:?}"))).await {
+                    Ok(Some(_)) => {
+                        joined.push(k);
+                        for job in [crate::tracker::jobs::TRACKER_LEDGER, crate::tracker::jobs::PORTFOLIO_BACKFILL] { cx.wakers.wake(job, Some(&user.to_string()), None); }
+                    }
+                    Ok(None) => {}
+                    Err(e) => return Outcome::Failed(e),
+                }
+            }
+            if joined.is_empty() { Outcome::NothingNew } else { Outcome::Done }
         })
     }
 }
