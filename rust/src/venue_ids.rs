@@ -212,7 +212,7 @@ const TRADES: &str = "a.entry_type IN (0, 1, 2, 3) AND COALESCE(a.raw_data, '{}'
 /// conflict check use: built from the venue's own ids, every part present. MEXC's and Bitrue's `{symbol}-{orderId}-{id}`
 /// with a part missing (`BTCEUR--`, `BTCEUR-1-`) is none, nor is a Coinbase swap leg whose own id is missing (`-in`,
 /// `-out`: nothing before the suffix).
-fn native(id: &str) -> String { format!("({id} <> '' AND {id} NOT LIKE '%--%' AND {id} NOT LIKE '%-' AND {id} NOT LIKE '-%')") }
+pub(crate) fn native(id: &str) -> String { format!("({id} <> '' AND {id} NOT LIKE '%--%' AND {id} NOT LIKE '%-' AND {id} NOT LIKE '-%')") }
 /// The facts as stored (amounts read exactly: a REAL by its own digits, never through a cast to text).
 const FACTS: &str = "a.entry_type, a.base_currency, a.base_amount, a.quote_currency, a.quote_amount, substr(a.transacted_at, 1, 19)";
 /// A stored amount exactly: an integer or an integral REAL as its integer (as SQL's `IS` compares them), another REAL by

@@ -627,6 +627,8 @@ fn scheduler_service<'a>(env: &dyn Fn(&str) -> Option<String>, paths: &Paths, en
     registered.push(deltabadger::tax::job::job(feed, LiveFactory::new(), deltabadger::tax::job::tmp_dir(env)));
     registered.push(Box::new(deltabadger::sync::binance_repair::HistoryRepair::new(LiveFactory::new()).beside()));
     registered.push(Box::new(deltabadger::identity::Discovery { venues: LiveFactory::new() }));
+    // An account that only repeats another one (its key deleted, every record already on the other) joins it.
+    registered.push(Box::new(deltabadger::copies::Copies));
     // The self-hosted catalogue (Ibkr plan R2): the bundle at every start, the public snapshot daily.
     registered.extend(jobs::reference::catalogue_jobs(env, std::path::PathBuf::from(jobs::reference::BUNDLE), jobs::reference::LiveFetch::default()));
     registered.push(Box::new(deltabadger::sync::jobs::IbkrActivation { venues: LiveFactory::new() }));
@@ -647,6 +649,7 @@ fn scheduler_service<'a>(env: &dyn Fn(&str) -> Option<String>, paths: &Paths, en
     scheduler.wakers().wake(jobs::reference::BOOTSTRAP, None, None);
     scheduler.wakers().wake(deltabadger::sync::binance_repair::JOB, Some(&deltabadger::sync::binance_repair::REPAIR_VERSION.to_string()), None);
     scheduler.wakers().wake(deltabadger::sync::binance_order_links::JOB, None, None);
+    scheduler.wakers().wake(deltabadger::copies::JOB, None, None);
     // #710 7b rule 7 (r6): the IBKR keys whose login's latest read was never acted on (bound before 7b, or cut short) are
     // checked at start, and registrations IBKR activated meanwhile are finished.
     scheduler.wakers().wake(deltabadger::sync::jobs::IBKR_ACTIVATION, None, None);
