@@ -37,6 +37,7 @@ en:
             merge_withdrawal_key_html: "Once joined, these withdrawal rules would send with a different withdrawal key: %{rules}. Remove the withdrawal key of %{duplicate} or %{survivor} and Deltabadger joins them on its own. Then add the key again."
             merge_foreign_order: "an order already recorded on this exchange"
             merge_kucoin_import: "%{account} holds an imported KuCoin export, which Deltabadger can't join"
+            merge_withdrawal_rule: "the %{symbol} withdrawal rule of %{account}"
             merge_order_unchecked_html: "An order of %{account} was placed with an earlier key, so Deltabadger can't check it with its current key: %{rows}. Save the key it was placed with again and Deltabadger joins the accounts on its own."
             merge_unreadable_html: "%{account} has no working key that can read its balances, so Deltabadger can't check it. Fix or add one and Deltabadger joins the accounts on its own."
             merge_trading_key_html: "The trading key of %{survivor} isn't working, so open orders can't move to it. Fix it and Deltabadger joins %{duplicate} and %{survivor} on its own."

@@ -37,6 +37,7 @@ sk:
             merge_withdrawal_key_html: "Po zlúčení by tieto pravidlá na výbery používali iný kľúč na výbery: %{rules}. Odstráň kľúč na výbery pri %{duplicate} alebo %{survivor} a Deltabadger účty zlúči sám. Potom kľúč pridaj znova."
             merge_foreign_order: "príkaz, ktorý je už na tejto burze zaznamenaný"
             merge_kucoin_import: "%{account} obsahuje importovaný export z KuCoinu, ktorý Deltabadger nedokáže zlúčiť"
+            merge_withdrawal_rule: "pravidlo výberu %{symbol} v %{account}"
             merge_order_unchecked_html: "Príkaz na %{account} bol zadaný skorším kľúčom, takže ho Deltabadger nemôže overiť tým súčasným: %{rows}. Ulož znova kľúč, ktorým bol zadaný, a Deltabadger účty zlúči sám."
             merge_unreadable_html: "%{account} nemá žiadny funkčný kľúč, ktorý by čítal jeho zostatky, takže ho Deltabadger nemôže overiť. Oprav alebo pridaj kľúč a Deltabadger účty zlúči sám."
             merge_trading_key_html: "Obchodný kľúč %{survivor} nefunguje, takže naň otvorené príkazy nemôžu prejsť. Oprav ho a Deltabadger %{duplicate} a %{survivor} zlúči sám."

@@ -37,6 +37,7 @@ de:
             merge_withdrawal_key_html: "Nach dem Zusammenführen würden diese Auszahlungsregeln über einen anderen Auszahlungsschlüssel laufen: %{rules}. Entferne den Auszahlungsschlüssel von %{duplicate} oder %{survivor}, dann führt Deltabadger die Konten von selbst zusammen. Füge den Schlüssel danach wieder hinzu."
             merge_foreign_order: "eine Order, die auf dieser Börse bereits erfasst ist"
             merge_kucoin_import: "%{account} enthält einen importierten KuCoin-Export, den Deltabadger nicht zusammenführen kann"
+            merge_withdrawal_rule: "die Auszahlungsregel für %{symbol} bei %{account}"
             merge_order_unchecked_html: "Eine Order von %{account} wurde mit einem früheren Schlüssel platziert, daher kann Deltabadger sie mit dem aktuellen Schlüssel nicht prüfen: %{rows}. Hinterlege wieder den Schlüssel, mit dem sie platziert wurde, dann führt Deltabadger die Konten von selbst zusammen."
             merge_unreadable_html: "%{account} hat keinen funktionierenden Schlüssel, der seine Guthaben lesen kann, deshalb kann Deltabadger es nicht prüfen. Repariere einen oder füge einen hinzu, dann führt Deltabadger die Konten von selbst zusammen."
             merge_trading_key_html: "Der Trading-Schlüssel von %{survivor} funktioniert nicht, deshalb können offene Orders nicht zu ihm wechseln. Repariere ihn, dann führt Deltabadger %{duplicate} und %{survivor} von selbst zusammen."

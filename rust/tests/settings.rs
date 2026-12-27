@@ -1134,6 +1134,29 @@ async fn credential_replacement_without_unresolved_orders_succeeds() {
     server.verify().await;
 }
 
+/// A standalone order whose outcome nobody settled (an unanswered send, or one a restart cut off) keeps its account's key:
+/// neither a replacement nor a removal goes through while it exists, and nothing changes.
+#[tokio::test(flavor="current_thread")]
+async fn an_uncertain_standalone_order_keeps_its_key() {
+    for outcome in [r#"{"kind":"ambiguous"}"#, r#"{"kind":"unknown"}"#] {
+        let server=MockServer::start().await;
+        Mock::given(method("GET")).and(path("/v2/account")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":common::alpaca_key::ACCOUNT_A,"status":"ACTIVE","cash":"0"}))).mount(&server).await;
+        let mut h=Harness::new(server.uri()).await;h.link();
+        h.c.execute("INSERT INTO exchange_accounts(user_id,exchange_id,number,created_at,updated_at)VALUES(?1,?2,1,'2026-01-01','2026-01-01')",(h.seed.user_id,h.seed.exchange_id)).unwrap();
+        let account=h.c.last_insert_rowid();
+        h.c.execute("INSERT INTO rust_api_orders(user_id,bot_id,side,amount,amount_type,supplied,state,outcome,created_at,send_by)VALUES(?1,NULL,'buy','10','quote','{}','done',?2,'2026-09-20 10:00:00','2026-09-20 10:01:00')",rusqlite::params![h.seed.user_id,outcome]).unwrap();
+        let order=h.c.last_insert_rowid();
+        h.c.execute("INSERT INTO rust_api_order_standalone(order_id,account_id,exchange_id,ticker_id,order_type,surface,external_id,order_snapshot)VALUES(?1,?2,?3,?4,'market','rest',NULL,'{}')",(order,account,h.seed.exchange_id,h.seed.ticker_id)).unwrap();
+        let before=h.snapshot();
+        let r=h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]","account-b-key"),("api_key[secret]","account-b-secret"),("api_key[passphrase]","paper")],Csrf::Header).await;
+        assert_eq!(r.status,422,"{outcome}: a replacement waits");
+        let r=h.submit("DELETE",&format!("/settings/destroy_api_key/{}",h.seed.api_key_id),&[],Csrf::Header).await;
+        assert_ne!(r.status,200,"{outcome}: a removal waits");
+        assert_eq!(h.snapshot(),before,"{outcome}: nothing changed");
+        assert_eq!(h.c.query_row("SELECT count(*) FROM api_keys WHERE id=?1",[h.seed.api_key_id],|r|r.get::<_,i64>(0)).unwrap(),1);
+    }
+}
+
 #[tokio::test(flavor="current_thread")]
 async fn credential_fence_covers_every_writer_intents_and_tracked_open_orders() {
     let server=MockServer::start().await;
@@ -1249,12 +1272,19 @@ async fn a_blocked_pair_shows_its_reason() {
     second_account(&h);
     let (one,two):(i64,i64)=h.c.query_row("SELECT min(id),max(id) FROM exchange_accounts WHERE user_id=?1 AND exchange_id=?2",(h.seed.user_id,h.seed.exchange_id),|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     h.c.execute("INSERT INTO exchange_account_standings(duplicate_id,survivor_id,user_id,exchange_id,since,basis)VALUES(?1,?2,?3,?4,'2026-09-01 00:00:00','{}')",(two,one,h.seed.user_id,h.seed.exchange_id)).unwrap();
-    deltabadger::merge::block(&h.c,h.seed.user_id,two,"unreadable",&[one.to_string()],chrono::Utc::now()).unwrap();
+    let tag=deltabadger::merge::standing_tag(&h.c,h.seed.user_id,two).unwrap().unwrap();
+    deltabadger::merge::block(&h.c,h.seed.user_id,two,&tag,"unreadable",&[one.to_string()],chrono::Utc::now()).unwrap();
     let page=h.browser.get(&h.app,"/settings/api_keys").await;
     let at=page.body.find("data-duplicate-account").expect("the pair's row");
     let row=&page.body[at..(at+1200).min(page.body.len())];
     assert!(row.contains("has no working key that can read its balances")&&row.contains("joins the accounts on its own"),"{row}");
     assert!(!row.contains("<button"),"{row}");
+    // A withdrawal rule the two hold differently, in the user's words, its account by its label.
+    deltabadger::merge::block(&h.c,h.seed.user_id,two,&tag,"conflict",&[format!("{}{two}:BTC",deltabadger::merge::WITHDRAWAL_RULE)],chrono::Utc::now()).unwrap();
+    let page=h.browser.get(&h.app,"/settings/api_keys").await;
+    let at=page.body.find("data-duplicate-account").expect("the pair's row");
+    let row=&page.body[at..(at+1200).min(page.body.len())];
+    assert!(row.contains("the BTC withdrawal rule of ")&&!row.contains("withdrawal_rule:"),"{row}");
     deltabadger::merge::unblock(&h.c,two).unwrap();
     assert!(!h.browser.get(&h.app,"/settings/api_keys").await.body.contains("data-duplicate-account"));
 }

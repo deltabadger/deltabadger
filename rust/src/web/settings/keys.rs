@@ -988,6 +988,10 @@ fn merge_reason(c: &Connection, ctx: &Ctx, d: i64, s: i64, kind: &str, lines: &[
             // Another user's order and a KuCoin export, in the user's words (`merge::FOREIGN_ORDER`, `merge::KUCOIN_IMPORT`).
             let rows: Vec<String> = lines.iter().map(|r| if r == crate::merge::FOREIGN_ORDER { i18n::t(ctx.locale, "settings.accounts.merge_foreign_order", &[]) }
                 else if let Some(account) = r.strip_prefix(crate::merge::KUCOIN_IMPORT) { i18n::t(ctx.locale, "settings.accounts.merge_kucoin_import", &[("account", i18n::Arg::Text(account))]) }
+                else if let Some((account, symbol)) = r.strip_prefix(crate::merge::WITHDRAWAL_RULE).and_then(|t| t.split_once(':')) {
+                    let account = label(Some(&account.to_string())).unwrap_or_default();
+                    i18n::t(ctx.locale, "settings.accounts.merge_withdrawal_rule", &[("account", i18n::Arg::Text(&account)), ("symbol", i18n::Arg::Text(symbol))])
+                }
                 else { r.clone() }).collect();
             let rows = rows.join("; ");
             i18n::t(ctx.locale, "settings.accounts.merge_conflict_html", &pair(&duplicate, &survivor, vec![("rows", i18n::Arg::Text(&rows))]))
@@ -1763,7 +1767,8 @@ pub fn store_status(c:&crate::engine::model::FencedTransaction<'_>,status:&crate
 
 /// D-KEY-REPLACE-WAITS waits only on what is still open (#710 7a): before a key of (`user`, `exchange`) is replaced or
 /// removed, every placed standalone order of its live accounts not yet known terminal is read as Merge's pre-flight reads
-/// it, and one found ended is recorded. One still open or unread keeps the key waiting (`settling`).
+/// it, and one found ended is recorded. One still open or unread keeps the key waiting (`settling`); so does a standalone
+/// order of uncertain outcome, which nothing reads here (`merge::in_flight_with` refuses the save under the lock).
 /// A key save's destination snapshot (`snap`), taken BEFORE any venue read the save makes (the pre-flight's
 /// `settle_standalone` here; the identity read and validation after it), so a slot another request changes meanwhile is
 /// found changed under the write lock and never overwritten (#710 7a rule F4). Every key save starts here.
@@ -1788,7 +1793,7 @@ async fn merge_preflight(app: &App, d: i64, s: i64) -> Result<crate::merge::Pref
     crate::web::bot::cancel::on_own_connection(app, move |c, app, runtime| {
         let factory = crate::web::bot::cancel::live_factory(c, app);
         let now = || app.now();
-        Ok(crate::merge::preflight(c, &app.cipher, &factory, runtime, d, s, &now, None)?)
+        Ok(crate::merge::preflight(c, &app.cipher, &factory, runtime, d, s, &now)?)
     }).await
 }
 

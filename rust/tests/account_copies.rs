@@ -399,7 +399,7 @@ fn pairs_are_tried_oldest_first() {
     let alpaca = Two::venue(c, &seed::cipher(), &kraken.seeded, "Exchanges::Alpaca", "Alpaca");
     common::two_accounts::stamp_ledgers(c, kraken.seeded.user_id);
     for two in [&kraken, &alpaca] { two.fingerprint(c, 0, Some("fp")); two.fingerprint(c, 1, Some("fp")); }
-    let order = |c: &Connection| deltabadger::merge::auto_pairs(c).unwrap().into_iter().map(|(_, d, _)| d).collect::<Vec<_>>();
+    let order = |c: &Connection| deltabadger::merge::auto_pairs(c).unwrap().into_iter().map(|(_, d, _, _)| d).collect::<Vec<_>>();
     assert_eq!(order(c), vec![kraken.id(1), alpaca.id(1)]);
     deltabadger::merge::stamp_tried(c, kraken.id(1), kraken.id(0), now()).unwrap();
     assert_eq!(order(c), vec![alpaca.id(1), kraken.id(1)], "the tried pair goes after the untried one");

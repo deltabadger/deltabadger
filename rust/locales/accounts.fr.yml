@@ -37,6 +37,7 @@ fr:
             merge_withdrawal_key_html: "Une fois les comptes réunis, ces règles de retrait passeraient par une autre clé de retrait : %{rules}. Supprime la clé de retrait de %{duplicate} ou de %{survivor} et Deltabadger réunira les comptes tout seul. Rajoute ensuite la clé."
             merge_foreign_order: "un ordre déjà enregistré sur cette plateforme"
             merge_kucoin_import: "%{account} contient un export KuCoin importé, que Deltabadger ne peut pas réunir"
+            merge_withdrawal_rule: "la règle de retrait %{symbol} de %{account}"
             merge_order_unchecked_html: "Un ordre de %{account} a été passé avec une clé précédente, Deltabadger ne peut donc pas le vérifier avec la clé actuelle : %{rows}. Enregistre à nouveau la clé qui l’a passé et Deltabadger réunira les comptes tout seul."
             merge_unreadable_html: "%{account} n’a aucune clé valide capable de lire ses soldes, Deltabadger ne peut donc pas le vérifier. Corrige-en une ou ajoutes-en une et Deltabadger réunira les comptes tout seul."
             merge_trading_key_html: "La clé de trading de %{survivor} ne fonctionne pas, les ordres ouverts ne peuvent donc pas passer dessus. Corrige-la et Deltabadger réunira %{duplicate} et %{survivor} tout seul."

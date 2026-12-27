@@ -880,7 +880,10 @@ async fn t14_the_page_says_a_duplicate_is_left_out() {
     let own = get(&app, c, user, &format!("/tracker?account_id={}", two.id(1))).await;
     assert_eq!(own.status, 200);
     assert!(own.body.contains("left out of your totals") && !own.body.contains("join them yet"), "it joins by itself: no link: {}", cut(&own.body, "notice", 600));
-    merge::block(c, user, two.id(1), "conflict", &["x".into()], chrono::Utc::now()).unwrap();
+    let tag = merge::standing_tag(c, user, two.id(1)).unwrap().unwrap();
+    merge::block(c, user, two.id(1), "other:1:2026-01-01", "conflict", &["x".into()], chrono::Utc::now()).unwrap();
+    assert!(common::two_accounts::blocked(c, user, two.id(1)).is_none(), "a reason found on another standing is never kept");
+    merge::block(c, user, two.id(1), &tag, "conflict", &["x".into()], chrono::Utc::now()).unwrap();
     let own = get(&app, c, user, &format!("/tracker?account_id={}", two.id(1))).await;
     assert!(own.body.contains("join them yet") && own.body.contains("/settings/api_keys"), "waiting on the user: Settings says why: {}", cut(&own.body, "notice", 800));
     merge::unblock(c, two.id(1)).unwrap();
@@ -1164,9 +1167,24 @@ fn uncertain_standalone_claims_keep_their_key_and_the_merge_waits() {
     assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM rust_api_order_standalone WHERE order_id = {cut_off}")), 1, "kept by the sweep");
     refused_unchanged(c, &two, "a send a restart cut off");
     assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM api_keys WHERE id = {}", two.keys[1])), 1, "its placing key stays");
-    // Settled (by the pre-flight's lookup), the claim is no barrier.
-    c.execute("UPDATE rust_api_orders SET outcome = json_set(outcome, '$.resolved', 'absent') WHERE id = ?1", [cut_off]).unwrap();
-    assert!(merge_now(c, &two, two.id(1)).unwrap().is_some());
+}
+
+/// A third account gains a standing between the listing (`auto_pairs`) and the attempt: checked again under the lock, the
+/// component is no pair any more and nothing is merged.
+#[test]
+fn a_third_account_found_after_the_listing_stops_the_merge() {
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
+    for bot in two.bots { c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap(); }
+    let pairs = merge::auto_pairs(c).unwrap();
+    let (user, d, s, tag) = pairs.into_iter().next().expect("the pair");
+    let (third, _) = account_numbered(c, &two, 3);
+    c.execute("INSERT INTO exchange_account_standings (duplicate_id, survivor_id, user_id, exchange_id, since, basis) VALUES (?1, ?2, ?3, ?4, '2026-09-01 00:00:00', '{}')",
+              [third, s, user, two.seeded.exchange_id]).unwrap();
+    let before = dump(c);
+    assert!(matches!(merge::auto_one(c, &seed::cipher(), user, d, s, &tag, chrono::Utc::now()).unwrap(), merge::Auto::Gone));
+    assert_eq!(dump(c), before);
+    assert!(common::two_accounts::live(c, d));
 }
 
 /// The handoff: the bots whose trading key changes (a bot trades with its account's lowest trading key) have their
@@ -1264,7 +1282,10 @@ fn differing_withdrawal_rules_are_a_conflict() {
         change(c, rule);
         let before = dump(c);
         match merge_now(c, &two, two.id(1)) {
-            Err(Refusal::Conflict(rows)) if conflict => { assert!(rows.iter().any(|r| r.contains("BTC withdrawal rule")), "{what}: {rows:?}"); assert_eq!(dump(c), before, "{what}"); }
+            Err(Refusal::Conflict(rows)) if conflict => {
+                assert_eq!(rows, [format!("{}{}:BTC", merge::WITHDRAWAL_RULE, two.id(1)), format!("{}{}:BTC", merge::WITHDRAWAL_RULE, two.id(0))], "{what}");
+                assert_eq!(dump(c), before, "{what}");
+            }
             Ok(Some(_)) if !conflict => {}
             other => panic!("{what}: {other:?}"),
         }

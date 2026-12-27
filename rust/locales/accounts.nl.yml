@@ -37,6 +37,7 @@ nl:
             merge_withdrawal_key_html: "Na het samenvoegen zouden deze opnameregels een andere opnamesleutel gebruiken: %{rules}. Verwijder de opnamesleutel van %{duplicate} of %{survivor}, dan voegt Deltabadger de accounts vanzelf samen. Voeg de sleutel daarna weer toe."
             merge_foreign_order: "een order die al op deze exchange is vastgelegd"
             merge_kucoin_import: "%{account} bevat een geïmporteerde KuCoin-export, die Deltabadger niet kan samenvoegen"
+            merge_withdrawal_rule: "de opnameregel voor %{symbol} van %{account}"
             merge_order_unchecked_html: "Een order van %{account} is met een eerdere sleutel geplaatst, dus Deltabadger kan die niet controleren met de huidige sleutel: %{rows}. Sla de sleutel waarmee hij is geplaatst opnieuw op, dan voegt Deltabadger de accounts vanzelf samen."
             merge_unreadable_html: "%{account} heeft geen werkende sleutel die de saldi kan lezen, dus Deltabadger kan het niet controleren. Herstel er een of voeg er een toe, dan voegt Deltabadger de accounts vanzelf samen."
             merge_trading_key_html: "De tradingsleutel van %{survivor} werkt niet, dus open orders kunnen er niet naartoe. Herstel hem, dan voegt Deltabadger %{duplicate} en %{survivor} vanzelf samen."

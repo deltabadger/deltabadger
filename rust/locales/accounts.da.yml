@@ -37,6 +37,7 @@ da:
             merge_withdrawal_key_html: "Efter sammenlægningen ville disse udbetalingsregler bruge en anden udbetalingsnøgle: %{rules}. Fjern udbetalingsnøglen for %{duplicate} eller %{survivor}, så lægger Deltabadger selv kontiene sammen. Tilføj derefter nøglen igen."
             merge_foreign_order: "en ordre, der allerede er registreret på denne børs"
             merge_kucoin_import: "%{account} har en importeret KuCoin-eksport, som Deltabadger ikke kan lægge sammen"
+            merge_withdrawal_rule: "udbetalingsreglen for %{symbol} på %{account}"
             merge_order_unchecked_html: "En ordre på %{account} blev lagt med en tidligere nøgle, så Deltabadger kan ikke tjekke den med den nuværende: %{rows}. Gem den nøgle, den blev lagt med, igen, så lægger Deltabadger selv kontiene sammen."
             merge_unreadable_html: "%{account} har ingen fungerende nøgle, der kan læse saldiene, så Deltabadger kan ikke tjekke den. Ret eller tilføj en nøgle, så lægger Deltabadger selv kontiene sammen."
             merge_trading_key_html: "Handelsnøglen for %{survivor} virker ikke, så åbne ordrer kan ikke flyttes over på den. Ret den, så lægger Deltabadger selv %{duplicate} og %{survivor} sammen."

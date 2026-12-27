@@ -202,7 +202,9 @@ pub fn join_one(c: &Connection, user: i64, k: i64, w: i64, now: DateTime<Utc>) -
         }
         Err(kept) => {
             drop(tx);
-            if kept != Kept::Gone { crate::engine::log(&format!("[accounts] {} kept beside {} (user {user}): {kept:?}", names.0, names.1)); }
+            // The kind only: a named record carries its date and amount.
+            let kind = match &kept { Kept::Named(_) => "Named".to_string(), k => format!("{k:?}") };
+            if kept != Kept::Gone { crate::engine::log(&format!("[accounts] {} kept beside {} (user {user}): {kind}", names.0, names.1)); }
             Ok(None)
         }
     }
@@ -266,30 +268,41 @@ impl Copies {
     async fn merge_phase(&self, cx: &crate::jobs::Cx<'_>, budget: std::time::Instant) -> Result<usize, String> {
         use crate::merge::{self, Auto, Preflight, Refusal};
         let pairs = cx.db.run(|c, _| merge::auto_pairs(c).map_err(|e| e.to_string())).await?;
-        if pairs.is_empty() { return Ok(0); }
-        let (path, cipher) = cx.db.run(|c, cipher| Ok((c.path().filter(|p| !p.is_empty()).map(str::to_owned), cipher.clone()))).await?;
-        let Some(path) = path else { return Ok(0) };
         let mut merged = 0;
-        for (user, d, s) in pairs {
-            if std::time::Instant::now() >= budget { break; }
-            let now = cx.clock.now();
-            cx.db.run(move |c, _| merge::stamp_tried(c, d, s, now)).await?;
-            let (path, cipher, venues) = (path.clone(), cipher.clone(), self.venues.clone());
+        for (user, d, s, tag) in pairs {
+            // A pair that could not finish one venue read is left untried, at the front for the next run.
+            if std::time::Instant::now() + crate::venue::http::TOTAL_TIMEOUT >= budget { break; }
+            cx.db.run({ let now = cx.clock.now(); move |c, _| merge::stamp_tried(c, d, s, now) }).await?;
             let until = budget.min(std::time::Instant::now() + PAIR_BUDGET);
-            let runtime = tokio::runtime::Handle::current();
-            let checked = tokio::task::spawn_blocking(move || -> Result<Preflight, String> {
-                let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| e.to_string())?;
-                crate::store::configure(&c).map_err(|e| format!("{e:?}"))?;
-                let factory = venues.unwrap_or_else(|| crate::venue::alpaca::LiveFactory::for_install(&c, &cipher));
-                merge::preflight(&c, &cipher, &factory, &runtime, d, s, &|| now, Some(until)).map_err(|e| format!("{e:?}"))
-            }).await.map_err(|e| e.to_string())??;
-            let block = |kind: &'static str, lines: Vec<String>| cx.db.run(move |c, _| merge::block(c, user, d, kind, &lines, now));
+            // The reads planned on the job's connection; each venue read awaited here (a stopped run drops it and sends
+            // nothing more), each record its own unit.
+            let venues = self.venues.clone();
+            let planned = cx.db.run(move |c, cipher| {
+                let factory = venues.unwrap_or_else(|| crate::venue::alpaca::LiveFactory::for_install(c, cipher));
+                merge::preflight_reads(c, cipher, &factory, d, s).map_err(|e| format!("{e:?}"))
+            }).await?;
+            let checked = match planned {
+                Err(answer) => answer,
+                Ok(reads) => {
+                    let mut answer = Preflight::Clear;
+                    for read in reads {
+                        let open = std::time::Instant::now() + crate::venue::http::TOTAL_TIMEOUT > until;
+                        let Some(terminal) = (if open { None } else { merge::read_terminal(&read, cx.clock.now()).await }) else { answer = Preflight::InFlight; break };
+                        if !cx.db.run(move |c, _| merge::record_read(c, &read, terminal).map_err(|e| format!("{e:?}"))).await? { answer = Preflight::InFlight; break; }
+                    }
+                    answer
+                }
+            };
+            // The time the Merge and what follows it are written at, read after the venue reads.
+            let now = cx.clock.now();
+            let block = |kind: &'static str, lines: Vec<String>| { let tag = tag.clone(); cx.db.run(move |c, _| merge::block(c, user, d, &tag, kind, &lines, now)) };
             match checked {
                 Preflight::Clear => {}
                 Preflight::InFlight => { cx.db.run(move |c, _| merge::unblock(c, d)).await?; continue; }
                 Preflight::Unchecked(account, order) => { block("unchecked", vec![account, order]).await?; continue; }
             }
-            match cx.db.run(move |c, cipher| merge::auto_one(c, cipher, user, d, s, now).map_err(|e| format!("{e:?}"))).await? {
+            let attempt = tag.clone();
+            match cx.db.run(move |c, cipher| merge::auto_one(c, cipher, user, d, s, &attempt, now).map_err(|e| format!("{e:?}"))).await? {
                 Auto::Merged { merged: done, wakes } => {
                     merged += 1;
                     for key in &done.deleted_keys { crate::venue::ibkr::forget(*key); }

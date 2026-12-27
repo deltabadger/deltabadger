@@ -37,6 +37,7 @@ ru:
             merge_withdrawal_key_html: "После объединения эти правила вывода стали бы использовать другой ключ для вывода: %{rules}. Удалите ключ для вывода у %{duplicate} или %{survivor}, и Deltabadger сам объединит аккаунты. Потом добавьте ключ снова."
             merge_foreign_order: "ордер, который уже записан на этой бирже"
             merge_kucoin_import: "В %{account} есть импортированная выгрузка KuCoin, которую Deltabadger не может объединить"
+            merge_withdrawal_rule: "правило вывода %{symbol} в %{account}"
             merge_order_unchecked_html: "Ордер по %{account} был размещён с прежним ключом, поэтому Deltabadger не может проверить его текущим: %{rows}. Сохраните снова ключ, с которым он был размещён, и Deltabadger сам объединит аккаунты."
             merge_unreadable_html: "У %{account} нет рабочего ключа, который может читать балансы, поэтому Deltabadger не может его проверить. Исправьте или добавьте ключ, и Deltabadger сам объединит аккаунты."
             merge_trading_key_html: "Торговый ключ %{survivor} не работает, поэтому открытые ордера не могут перейти на него. Исправьте его, и Deltabadger сам объединит %{duplicate} и %{survivor}."

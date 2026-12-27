@@ -37,6 +37,7 @@ sv:
             merge_withdrawal_key_html: "Efter sammanslagningen skulle de här uttagsreglerna använda en annan uttagsnyckel: %{rules}. Ta bort uttagsnyckeln för %{duplicate} eller %{survivor} så slår Deltabadger ihop kontona av sig själv. Lägg sedan till nyckeln igen."
             merge_foreign_order: "en order som redan är registrerad på den här börsen"
             merge_kucoin_import: "%{account} har en importerad KuCoin-export som Deltabadger inte kan slå ihop"
+            merge_withdrawal_rule: "uttagsregeln för %{symbol} på %{account}"
             merge_order_unchecked_html: "En order på %{account} lades med en tidigare nyckel, så Deltabadger kan inte kontrollera den med den nuvarande: %{rows}. Spara nyckeln den lades med igen så slår Deltabadger ihop kontona av sig själv."
             merge_unreadable_html: "%{account} har ingen fungerande nyckel som kan läsa saldona, så Deltabadger kan inte kontrollera det. Laga eller lägg till en nyckel så slår Deltabadger ihop kontona av sig själv."
             merge_trading_key_html: "Handelsnyckeln för %{survivor} fungerar inte, så öppna order kan inte flyttas till den. Laga den så slår Deltabadger ihop %{duplicate} och %{survivor} av sig själv."

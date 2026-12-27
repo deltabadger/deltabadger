@@ -243,7 +243,8 @@ async fn history_fallback_reads_only_the_missing_orders_current_placement_time()
 }
 
 /// r5 #5: a standalone API order has no bot row: its request's time bounds the history walk, so a Merge's pre-flight finds
-/// a fill only the history holds.
+/// a fill only the history holds. Only the venue's account's order counts: another account's order of the same id at
+/// another date is never taken for it, and a venue of no account reads none.
 #[tokio::test]
 async fn a_standalone_orders_fill_is_found_by_history_from_its_request_time() {
     let dir = tempfile::tempdir().unwrap();
@@ -251,17 +252,23 @@ async fn a_standalone_orders_fill_is_found_by_history_from_its_request_time() {
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch("CREATE TABLE exchanges (id INTEGER PRIMARY KEY, type TEXT UNIQUE);
         CREATE TABLE transactions (id INTEGER PRIMARY KEY, exchange_id INTEGER, external_id TEXT, created_at TEXT);
+        CREATE TABLE exchange_account_transactions (transaction_id INTEGER, account_id INTEGER);
         CREATE TABLE rust_api_orders (id INTEGER PRIMARY KEY, created_at TEXT);
-        CREATE TABLE rust_api_order_standalone (order_id INTEGER, exchange_id INTEGER, external_id TEXT);
+        CREATE TABLE rust_api_order_standalone (order_id INTEGER, account_id INTEGER, exchange_id INTEGER, external_id TEXT);
         INSERT INTO exchanges VALUES (9, 'Exchanges::Bybit');
-        INSERT INTO rust_api_orders VALUES (5, '2026-08-01 00:00:00');
-        INSERT INTO rust_api_order_standalone VALUES (5, 9, 'api-id');").unwrap();
+        INSERT INTO rust_api_orders VALUES (5, '2026-08-01 00:00:00'), (6, '2026-08-20 00:00:00');
+        INSERT INTO rust_api_order_standalone VALUES (5, 31, 9, 'api-id'), (6, 32, 9, 'api-id');").unwrap();
     let at: DateTime<Utc> = "2026-08-01T00:00:00Z".parse().unwrap();
+    let scope = |account| deltabadger::venue_ids::Scope::of_member(&c, 1, 9, Some(account)).unwrap();
     let (t, v) = venue(json!({"GET /v5/order/realtime":[reply(json!([]))], "GET /v5/order/history":[reply(json!([raw_order("api-id")]))]}));
-    let v = v.with_history_db(path, at + chrono::Duration::days(2));
+    let v = v.with_history_db(path.clone(), at + chrono::Duration::days(2)).with_order_scope(scope(31));
     assert_eq!(v.orders(&["api-id".into()]).await.unwrap(), vec![bybit::parse_order("api-id", &raw_order("api-id")).unwrap()]);
     let history = &t.requests()[1];
-    assert_eq!(history.query.iter().find(|(k, _)| *k == "startTime").unwrap().1, (at - chrono::Duration::hours(1)).timestamp_millis().to_string());
+    assert_eq!(history.query.iter().find(|(k, _)| *k == "startTime").unwrap().1, (at - chrono::Duration::hours(1)).timestamp_millis().to_string(), "account 31's own date, not 32's later one");
+    let (t, v) = venue(json!({"GET /v5/order/realtime":[reply(json!([]))]}));
+    let v = v.with_history_db(path, at + chrono::Duration::days(2));
+    assert!(v.orders(&["api-id".into()]).await.is_err(), "no account: no placement time");
+    assert_eq!(t.requests().len(), 1, "and no history walk");
 }
 
 #[tokio::test]

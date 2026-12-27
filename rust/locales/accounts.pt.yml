@@ -37,6 +37,7 @@ pt:
             merge_withdrawal_key_html: "Depois de juntar as contas, estas regras de levantamento passariam a usar outra chave de levantamento: %{rules}. Remove a chave de levantamento de %{duplicate} ou de %{survivor} e o Deltabadger junta as contas sozinho. Depois volta a adicionar a chave."
             merge_foreign_order: "uma ordem já registada nesta corretora"
             merge_kucoin_import: "%{account} tem uma exportação da KuCoin importada, que o Deltabadger não consegue juntar"
+            merge_withdrawal_rule: "a regra de levantamento de %{symbol} de %{account}"
             merge_order_unchecked_html: "Uma ordem de %{account} foi colocada com uma chave anterior, por isso o Deltabadger não a consegue verificar com a atual: %{rows}. Volta a guardar a chave com que foi colocada e o Deltabadger junta as contas sozinho."
             merge_unreadable_html: "%{account} não tem nenhuma chave a funcionar que consiga ler os saldos, por isso o Deltabadger não a consegue verificar. Corrige uma ou adiciona outra e o Deltabadger junta as contas sozinho."
             merge_trading_key_html: "A chave de trading de %{survivor} não está a funcionar, por isso as ordens em aberto não podem passar para ela. Corrige-a e o Deltabadger junta %{duplicate} e %{survivor} sozinho."

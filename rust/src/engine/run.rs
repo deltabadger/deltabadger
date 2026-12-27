@@ -146,8 +146,9 @@ pub(crate) fn venue_for<F: VenueFactory>(primary: &Connection, factory: &F, ciph
     } else if exchange == crate::venue::kucoin::KUCOIN {
         factory.for_kucoin(credentials, sensitive, version.clone())
     } else { factory.for_bot_with_redaction(&exchange, credentials, sensitive) };
-    // #710: the bot's account (none for a request with no bot: `key_holder`).
-    let venue = match crate::venue_ids::Scope::of_bot(primary, bot.id)? { Some(scope) => crate::venue::Venue::for_account(venue, scope), None => venue };
+    // #710: the bot's account; a request with no bot, its key holder's (`key_holder`).
+    let scope = match bot.holder() { Some(account) => Some(crate::venue_ids::Scope::of(primary, account)?), None => crate::venue_ids::Scope::of_bot(primary, bot.id)? };
+    let venue = match scope { Some(scope) => crate::venue::Venue::for_account(venue, scope), None => venue };
     // #710 7a rule R1: a key found to open another account gets a handle that sends nothing.
     Ok((crate::venue::Handle::new(venue,version.clone()).fenced_by(primary)?,version))
 }
