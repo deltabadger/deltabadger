@@ -29,6 +29,7 @@ nl:
             no_shared_exchange: "Geen andere %{quote}-bot deelt een exchange met deze."
             other_exchange: "De nieuwe bot komt op %{exchange}."
             assets_stay: "Assets die op andere exchanges zijn gekocht, blijven waar ze zijn."
+            orders_cancelled: "Openstaande orders op %{accounts} worden in de bot geannuleerd. Staan er nog open, annuleer ze dan direct op dat account."
         dca_multi_asset:
             add_asset: "Asset toevoegen"
             add_assets: "Assets toevoegen"

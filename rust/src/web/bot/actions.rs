@@ -228,12 +228,12 @@ pub async fn index_create(State(app): State<App>, Extension(ctx): Extension<Ctx>
 pub async fn merge_new(State(app): State<App>, Extension(ctx): Extension<Ctx>) -> Result<Response,WebError> {
     let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
     let Ok(params) = ActionParams::parse_v2(&ctx.params) else { return Ok((StatusCode::BAD_REQUEST, "Bad Request\n").into_response()) };
-    let (ids, exchange) = super::merge::params(params.value());
+    let (ids, exchange, account) = super::merge::params(params.value());
     let (inner,mut view,owner) = (app.clone(),ctx.clone(),user.clone());
     let result = app.db(move |c| {
         let tx = c.unchecked_transaction()?;
         view.now = inner.now();
-        let mut merge = match super::merge::Merge::load(&tx,&view,owner.id,ids,exchange)? {
+        let mut merge = match super::merge::Merge::load(&tx,&view,owner.id,ids,exchange,account)? {
             super::merge::Loaded::Merge(merge) => merge,
             super::merge::Loaded::Unported(reason) => return Ok(Err(reason)),
         };
@@ -256,10 +256,10 @@ pub async fn merge_create(State(app): State<App>, Extension(ctx): Extension<Ctx>
     use super::merge::{perform, Merged};
     let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
     let Ok(params) = ActionParams::parse_v2(&ctx.params) else { return Ok((StatusCode::BAD_REQUEST, "Bad Request\n").into_response()) };
-    let (ids, exchange) = super::merge::params(params.value());
+    let (ids, exchange, account) = super::merge::params(params.value());
     let (inner, view) = (app.clone(), ctx.clone());
     let result = app.db(move |c| {
-        let merged = perform(c, &view, user.id, ids, exchange)?;
+        let merged = perform(c, &view, user.id, ids, exchange, account)?;
         // In the App::db job, after the commit, as every writer wakes the engine.
         if let Merged::Done(id) = merged { inner.wake_engine(); inner.figure_service.mark(id); inner.figure_service.mark_owner(user.id); }
         Ok(merged)

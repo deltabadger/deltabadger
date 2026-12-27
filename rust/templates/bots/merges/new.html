@@ -33,6 +33,9 @@
 {% if assets_stay %}
             <p class="text-inactive">{{ v.t("bot.merge.assets_stay")|safe }}</p>
 {% endif %}
+{% if let Some(line) = orders_cancelled %}
+            <p class="text-danger">{{ line }}</p>
+{% endif %}
           <p class="text-danger mb-3">{{ v.t("bot.merge.deleted_note")|safe }}</p>
           <div class="modal__footer">
             <button name="button" type="button" class="rbutton rbutton--secondary" data-action="modal--base#animateOutCloseAndCleanUp">

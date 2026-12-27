@@ -28,6 +28,7 @@ sv:
             no_shared_exchange: "Ingen annan %{quote}-bot delar börs med den här."
             other_exchange: "Den nya boten hamnar på %{exchange}."
             assets_stay: "Tillgångar köpta på andra börser stannar där de är."
+            orders_cancelled: "Öppna ordrar på %{accounts} avbryts i boten. Om några fortfarande är öppna, avbryt dem direkt på det kontot."
         dca_multi_asset:
             add_asset: "Lägg till tillgång"
             add_assets: "Lägg till tillgångar"

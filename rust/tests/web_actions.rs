@@ -440,6 +440,14 @@ mod action_draft {
                     resolved.as_object_mut().ok_or("case object")?.insert(key.into(), state);
                 }
             }
+            // The owner's rule (#710 left orders): a bot with open orders moves, cancelling them in itself on save
+            // (write::leave_orders); 2.x refused. Only an IBKR bot's own orders still refuse (tests/two_accounts_names_merge.rs).
+            if field(&resolved, "name") == "orders/exchange/update" {
+                let case = resolved.as_object_mut().ok_or("case object")?;
+                case.insert("errors".into(), json!([]));
+                case.insert("sentence".into(), json!(""));
+                case.insert("valid".into(), json!(true));
+            }
             let case = &resolved;
             let name = field(case, "name");
             let id = field(case, "bot_id").as_i64().ok_or("bot_id")?;
@@ -2653,7 +2661,8 @@ mod merge {
             Ok(Self { _dir: dir, c, ctx, s, bots })
         }
         fn merge(&self) -> Result<Merged> { self.merge_onto(None) }
-        fn merge_onto(&self, exchange: Option<i64>) -> Result<Merged> { Ok(perform(&self.c, &self.ctx, self.s.user_id, self.bots.clone(), exchange).map_err(|e| format!("{e:?}"))?) }
+        fn merge_onto(&self, exchange: Option<i64>) -> Result<Merged> { self.merge_to(exchange, None) }
+        fn merge_to(&self, exchange: Option<i64>, account: Option<i64>) -> Result<Merged> { Ok(perform(&self.c, &self.ctx, self.s.user_id, self.bots.clone(), exchange, account).map_err(|e| format!("{e:?}"))?) }
         fn transient(&self, id: i64, key: &str, value: Value) -> Result {
             self.c.execute("UPDATE bots SET transient_data=json_set(transient_data,?1,json(?2)) WHERE id=?3", (format!("$.{key}"), value.to_string(), id))?;
             Ok(())
@@ -2706,12 +2715,146 @@ mod merge {
         Ok(second)
     }
 
-    /// #710: two accounts of one exchange hold apart what each bot bought: their bots are never merged.
+    /// A waiting order of `bot` placed on account `account` (its membership written as placement writes it).
+    fn waiting_on(f: &Fixture, bot: i64, account: i64, external: &str) -> Result<i64> {
+        let asset: i64 = f.c.query_row("SELECT asset_id FROM bot_index_assets WHERE bot_id=?1 ORDER BY id LIMIT 1", [bot], |r| r.get(0))?;
+        let symbol: String = f.c.query_row("SELECT symbol FROM assets WHERE id=?1", [asset], |r| r.get(0))?;
+        let scope = deltabadger::venue_ids::Scope::of(&f.c, &deltabadger::identity::Account::by_id(&f.c, account)?.ok_or("no account")?)?;
+        let id = seed::insert_stock_tx(&f.c, &f.s, bot, asset, &symbol, &seed::TxSpec { status: 0, external_status: Some(1), external_id: scope.stored(Some(external)).map(str::to_string), order_type: 1,
+            amount: Some("2"), quote_amount: None, price: Some("10"), quote_amount_exec: Some("5"), amount_exec: Some("0.5"), created_at: "2026-09-10 11:00:00".into() });
+        deltabadger::venue_ids::after_order_insert(&f.c, &scope, id, Some(external)).map_err(|e| format!("{e:?}"))?;
+        Ok(id)
+    }
+    /// Account 1's row (made as a takeover's FILL makes it, where the install has none yet).
+    fn first_account(f: &Fixture) -> Result<i64> {
+        let first = deltabadger::identity::Account::first(&f.c, f.s.user_id, f.s.exchange_id)?.ensure(&f.c, harness::at(NOW))?;
+        Ok(first.id.ok_or("no account row")?)
+    }
+    fn external_status(f: &Fixture, tx: i64) -> Result<i64> { Ok(f.c.query_row("SELECT external_status FROM transactions WHERE id=?1", [tx], |r| r.get(0))?) }
+    fn left_lines(f: &Fixture, bot: i64) -> Result<Vec<Value>> {
+        let mut s = f.c.prepare("SELECT details FROM bot_activity_logs WHERE bot_id=?1 AND event='orders_cancelled_left_account' ORDER BY id")?;
+        let lines = s.query_map([bot], |r| r.get::<_, String>(0))?.map(|d| Ok(serde_json::from_str(&d?)?)).collect::<Result<Vec<Value>>>()?;
+        Ok(lines)
+    }
+
+    /// The owner's rule (#710): bots on two accounts of one exchange merge onto the account picked (here account 2); the
+    /// open order there is kept and still polled, the one on account 1 is cancelled in the merged bot with one line.
     #[test]
-    fn bots_on_two_accounts_of_one_exchange_are_not_merged() -> Result {
+    fn bots_on_two_accounts_merge_onto_the_account_picked() -> Result {
         let f = Fixture::new(1, 1)?;
-        second_account(&f, &f.bots[..1])?;
-        f.refused_unchanged("These bots trade on different accounts of one exchange, so they can't be merged.")
+        let first = first_account(&f)?;
+        let second = second_account(&f, &f.bots[1..])?;
+        let on_first = waiting_on(&f, f.bots[0], first, "on-first")?;
+        let on_second = waiting_on(&f, f.bots[1], second, "on-second")?;
+        // Account 2's own key, which polls the order it keeps.
+        f.c.execute("INSERT INTO api_keys (user_id, exchange_id, key, secret, passphrase, status, key_type, created_at, updated_at) SELECT user_id, exchange_id, key || '-2', secret, passphrase, status, key_type, created_at, updated_at FROM api_keys WHERE id = ?1", [f.s.api_key_id])?;
+        let key = f.c.last_insert_rowid();
+        deltabadger::identity::Account::by_id(&f.c, second)?.ok_or("no account")?.add_key(&f.c, key)?;
+        let id = match f.merge_to(Some(f.s.exchange_id), Some(second))? { Merged::Done(id) => id, Merged::Refused(text) => return Err(text.into()), Merged::Unported(why) => return Err(why.into()) };
+        assert_eq!(deltabadger::identity::account_of_bot(&f.c, id)?, Some(second));
+        assert_eq!((external_status(&f, on_first)?, external_status(&f, on_second)?), (4, 1));
+        let merged = deltabadger::engine::model::load_bot(&f.c, id).map_err(|e| format!("{e:?}"))?;
+        let polled: Vec<i64> = deltabadger::engine::polling::waiting_ids(&f.c, &merged).map_err(|e| format!("{e:?}"))?.into_iter().map(|r| r.0).collect();
+        assert_eq!(polled, vec![on_second], "the kept order is the merged bot's to poll");
+        assert_eq!(left_lines(&f, id)?, vec![json!({ "account": "Alpaca 1", "destination": "Alpaca 2", "order_ids": "on-first" })]);
+        let exec: f64 = f.c.query_row("SELECT amount_exec FROM transactions WHERE id=?1", [on_first], |r| r.get(0))?;
+        assert_eq!(exec, 0.5, "what it executed stays");
+        Ok(())
+    }
+
+    /// Unpicked, two accounts' bots merge onto the anchor's account; the other's order is cancelled in the bot.
+    #[test]
+    fn bots_on_two_accounts_merge_onto_the_anchors_account_by_default() -> Result {
+        let f = Fixture::new(1, 1)?;
+        let first = first_account(&f)?;
+        let second = second_account(&f, &f.bots[1..])?;
+        let on_second = waiting_on(&f, f.bots[1], second, "on-second")?;
+        let Merged::Done(id) = f.merge()? else { return Err("expected a merge".into()) };
+        assert_eq!(deltabadger::identity::account_of_bot(&f.c, id)?, Some(first));
+        assert_eq!(external_status(&f, on_second)?, 4);
+        assert_eq!(left_lines(&f, id)?.len(), 1);
+        Ok(())
+    }
+
+    /// Onto another exchange: the sources' open orders on Alpaca are cancelled in the merged bot, named by venue.
+    #[test]
+    fn merging_onto_another_exchange_cancels_the_orders_left_in_the_bot() -> Result {
+        let f = Fixture::new(1, 1)?;
+        f.c.execute("INSERT INTO exchanges (type, name, maker_fee, taker_fee, created_at, updated_at) VALUES ('Exchanges::Kraken', 'Kraken', '0.1', '0.1', ?1, ?1)", [NOW])?;
+        let kraken = f.c.last_insert_rowid();
+        f.c.execute_batch(&format!("CREATE TEMP TABLE listed AS SELECT * FROM tickers WHERE exchange_id = {}; UPDATE listed SET id = NULL, exchange_id = {kraken}; \
+                                    INSERT INTO tickers SELECT * FROM listed; DROP TABLE listed;", f.s.exchange_id))?;
+        let order = waiting_on(&f, f.bots[0], first_account(&f)?, "resting")?;
+        let id = match f.merge_onto(Some(kraken))? { Merged::Done(id) => id, Merged::Refused(text) => return Err(text.into()), Merged::Unported(why) => return Err(why.into()) };
+        let exchange: i64 = f.c.query_row("SELECT exchange_id FROM bots WHERE id=?1", [id], |r| r.get(0))?;
+        assert_eq!(exchange, kraken);
+        assert_eq!(external_status(&f, order)?, 4);
+        assert_eq!(left_lines(&f, id)?, vec![json!({ "account": "Alpaca", "destination": "Kraken", "order_ids": "resting" })]);
+        Ok(())
+    }
+
+    /// The modal lists each account of the venue, the picked one selected, says which orders it cancels, and its Confirm
+    /// posts that account: the merged bot lands on account 2.
+    #[tokio::test]
+    async fn the_modal_offers_each_account_and_its_confirm_posts_the_one_shown() -> Result {
+        use deltabadger::web::bot::merge::{modal, Loaded, Merge};
+        let f = Fixture::new(1, 1)?;
+        let first = first_account(&f)?;
+        let second = second_account(&f, &f.bots[1..])?;
+        waiting_on(&f, f.bots[0], first, "on-first")?;
+        let e = f.s.exchange_id;
+        let Loaded::Merge(mut merge) = Merge::load(&f.c, &f.ctx, f.s.user_id, f.bots.clone(), Some(e), Some(second)).map_err(|e| format!("{e:?}"))? else { return Err("expected a merge".into()) };
+        let page = modal(&f.c, &f.ctx, &mut merge, "token").map_err(|e| format!("{e:?}"))?;
+        assert!(page.contains(&format!("<option value=\"{e}:{first}\">Alpaca 1</option>")), "{page}");
+        assert!(page.contains(&format!("<option selected=\"selected\" value=\"{e}:{second}\">Alpaca 2</option>")), "{page}");
+        assert!(page.contains("Open orders on Alpaca 1 will be cancelled in the bot."), "{page}");
+        assert!(page.contains(&format!("name=\"exchange_id\" value=\"{e}:{second}\"")), "{page}");
+        // Unpicked: the anchor's account, the selector still shown.
+        let Loaded::Merge(mut merge) = Merge::load(&f.c, &f.ctx, f.s.user_id, f.bots.clone(), None, None).map_err(|e| format!("{e:?}"))? else { return Err("expected a merge".into()) };
+        let page = modal(&f.c, &f.ctx, &mut merge, "token").map_err(|e| format!("{e:?}"))?;
+        assert!(page.contains(&format!("<option selected=\"selected\" value=\"{e}:{first}\">Alpaca 1</option>")) && page.contains("<select"), "{page}");
+        // The real request: the modal for account 2, then its Confirm.
+        let hash = deltabadger::crypto::hash_password("Correct-horse-9").map_err(|e| format!("{e:?}"))?;
+        f.c.execute("UPDATE users SET encrypted_password=?1,confirmed_at=created_at", [hash])?;
+        let app = harness::app(f._dir.path(), "engine-test-secret", harness::TestClock::at(NOW))
+            .with_figure_source(deltabadger::web::figure::loading::Source::Disabled).map_err(|e| format!("{e:?}"))?;
+        let mut browser = harness::Browser::default();
+        browser.get(&app, "/login").await;
+        assert_eq!(browser.post(&app, "/login", &[("user[email]", "o@example.com"), ("user[password]", "Correct-horse-9")]).await.status, 303);
+        let query = format!("/bots/merge/new?ids[]={}&ids[]={}&exchange_id={e}:{second}", f.bots[0], f.bots[1]);
+        let shown = browser.get(&app, &query).await;
+        assert_eq!(shown.status, 200, "{}", shown.body);
+        let value = shown.body.split("name=\"exchange_id\" value=\"").nth(1).and_then(|v| v.split('"').next()).ok_or("no exchange field")?.to_string();
+        assert_eq!(value, format!("{e}:{second}"));
+        let (a, b) = (f.bots[0].to_string(), f.bots[1].to_string());
+        let answer = browser.post(&app, "/bots/merge", &[("exchange_id", &value), ("ids[]", &a), ("ids[]", &b)]).await;
+        assert!(answer.status < 400, "{} {}", answer.status, answer.body);
+        let merged: i64 = f.c.query_row("SELECT max(id) FROM bots", [], |r| r.get(0))?;
+        assert_eq!(deltabadger::identity::account_of_bot(&f.c, merged)?, Some(second));
+        Ok(())
+    }
+
+    /// A picked account that is not a live one of the venue refuses the merge, writing nothing.
+    #[test]
+    fn an_account_not_of_the_venue_refuses() -> Result {
+        let f = Fixture::new(1, 1)?;
+        let before = f.snapshot()?;
+        match f.merge_to(Some(f.s.exchange_id), Some(9999))? { Merged::Refused(text) => assert_eq!(text, "One of these bots is gone. Pick again."), _ => return Err("expected a refusal".into()) }
+        assert_eq!(f.snapshot()?, before);
+        Ok(())
+    }
+
+    /// A replaced key's unidentified orders stay unidentified on the merged bot, the kept ones only.
+    #[test]
+    fn unverified_orders_move_to_the_merged_bot() -> Result {
+        let f = Fixture::new(1, 1)?;
+        let first = first_account(&f)?;
+        let kept = waiting_on(&f, f.bots[0], first, "kept")?;
+        f.transient(f.bots[0], "rust_orders_unverified", json!([kept, 424242]))?;
+        let Merged::Done(id) = f.merge()? else { return Err("expected a merge".into()) };
+        let set: Value = f.c.query_row("SELECT json_extract(transient_data,'$.rust_orders_unverified') FROM bots WHERE id=?1", [id], |r| r.get::<_, String>(0)).map(|s| serde_json::from_str(&s).unwrap())?;
+        assert_eq!(set, json!([kept]));
+        Ok(())
     }
 
     /// #710: bots that all trade on account 2 merge into a bot on account 2.
@@ -2772,7 +2915,7 @@ mod merge {
         let ibkr = f.c.last_insert_rowid();
         f.c.execute_batch(&format!("CREATE TEMP TABLE listed AS SELECT * FROM tickers WHERE exchange_id = {}; UPDATE listed SET id = NULL, exchange_id = {ibkr}; \
                                     INSERT INTO tickers SELECT * FROM listed; DROP TABLE listed;", f.s.exchange_id))?;
-        let Loaded::Merge(mut merge) = Merge::load(&f.c, &f.ctx, f.s.user_id, f.bots.clone(), None).map_err(|e| format!("{e:?}"))? else { return Err("expected a merge".into()) };
+        let Loaded::Merge(mut merge) = Merge::load(&f.c, &f.ctx, f.s.user_id, f.bots.clone(), None, None).map_err(|e| format!("{e:?}"))? else { return Err("expected a merge".into()) };
         let page = modal(&f.c, &f.ctx, &mut merge, "token").map_err(|e| format!("{e:?}"))?;
         assert!(page.contains("Alpaca") && !page.contains("Interactive Brokers") && !page.contains("<select"), "{page}");
         f.refused_onto(Some(ibkr), "This app can't run that yet: a bot on an exchange other than ")?;
@@ -3333,7 +3476,7 @@ mod split {
         seed::insert_member(&f.c, other, other_asset, other_ticker, 1.0, true, "2026-09-01 14:00:00", None);
         f.order(other, Some(other_asset), "S5X0", 0, "REGULAR", "1", "100", "100", "2026-09-02 13:00:00")?;
         let expected = (&profit(&f.books(children[1])?) + &profit(&f.books(other)?)).unwrap();
-        let Merged::Done(merged) = merge(&f.c, &f.ctx, f.s.user_id, vec![children[1], other], None).map_err(|e| format!("{e:?}"))? else { return Err("expected a merge".into()) };
+        let Merged::Done(merged) = merge(&f.c, &f.ctx, f.s.user_id, vec![children[1], other], None, None).map_err(|e| format!("{e:?}"))? else { return Err("expected a merge".into()) };
         assert_eq!(profit(&f.books(merged)?), expected);
         Ok(())
     }

@@ -29,6 +29,7 @@ pl:
             no_shared_exchange: "Żaden inny bot na %{quote} nie ma z nim wspólnej giełdy."
             other_exchange: "Nowy bot będzie na %{exchange}."
             assets_stay: "Aktywa kupione na innych giełdach zostają tam, gdzie są."
+            orders_cancelled: "Otwarte zlecenia na %{accounts} zostaną anulowane w bocie. Jeśli któreś są nadal otwarte, anuluj je bezpośrednio na tym koncie."
         dca_multi_asset:
             add_asset: "Dodaj aktywo"
             add_assets: "Dodaj aktywa"
