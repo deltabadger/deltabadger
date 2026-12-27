@@ -242,6 +242,28 @@ async fn history_fallback_reads_only_the_missing_orders_current_placement_time()
     assert_eq!(t.requests().len(), 4, "an unknown placement cannot start a history walk");
 }
 
+/// r5 #5: a standalone API order has no bot row: its request's time bounds the history walk, so a Merge's pre-flight finds
+/// a fill only the history holds.
+#[tokio::test]
+async fn a_standalone_orders_fill_is_found_by_history_from_its_request_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("primary.sqlite3");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch("CREATE TABLE exchanges (id INTEGER PRIMARY KEY, type TEXT UNIQUE);
+        CREATE TABLE transactions (id INTEGER PRIMARY KEY, exchange_id INTEGER, external_id TEXT, created_at TEXT);
+        CREATE TABLE rust_api_orders (id INTEGER PRIMARY KEY, created_at TEXT);
+        CREATE TABLE rust_api_order_standalone (order_id INTEGER, exchange_id INTEGER, external_id TEXT);
+        INSERT INTO exchanges VALUES (9, 'Exchanges::Bybit');
+        INSERT INTO rust_api_orders VALUES (5, '2026-08-01 00:00:00');
+        INSERT INTO rust_api_order_standalone VALUES (5, 9, 'api-id');").unwrap();
+    let at: DateTime<Utc> = "2026-08-01T00:00:00Z".parse().unwrap();
+    let (t, v) = venue(json!({"GET /v5/order/realtime":[reply(json!([]))], "GET /v5/order/history":[reply(json!([raw_order("api-id")]))]}));
+    let v = v.with_history_db(path, at + chrono::Duration::days(2));
+    assert_eq!(v.orders(&["api-id".into()]).await.unwrap(), vec![bybit::parse_order("api-id", &raw_order("api-id")).unwrap()]);
+    let history = &t.requests()[1];
+    assert_eq!(history.query.iter().find(|(k, _)| *k == "startTime").unwrap().1, (at - chrono::Duration::hours(1)).timestamp_millis().to_string());
+}
+
 #[tokio::test]
 async fn realtime_and_client_recovery_do_not_read_placement_times() {
     let dir = tempfile::tempdir().unwrap();

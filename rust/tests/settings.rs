@@ -1209,20 +1209,54 @@ async fn credential_fence_covers_every_writer_intents_and_tracked_open_orders() 
     assert!(tokio::time::timeout(std::time::Duration::ZERO,wake.notified()).await.is_ok());
 }
 
-/// A key save waits on an order still polled only on KuCoin, whose HF and UTA orders are read only under the key that
-/// placed them; elsewhere the new key reads it. A removal waits everywhere.
+/// A key save waits on an order still polled only where its key alone reads it: a KuCoin HF or UTA order (read only under
+/// the key that placed it); a classic KuCoin order and any other venue's are read by the new key. A removal waits everywhere.
 #[tokio::test(flavor="current_thread")]
-async fn only_kucoin_keeps_a_key_save_waiting_on_a_polled_order() {
+async fn only_a_kucoin_routed_order_keeps_a_key_save_waiting() {
     let server=MockServer::start().await;
     let h=Harness::new(server.uri()).await;
     let bot=common::seed::insert_bot(&h.c,&h.seed,&common::seed::BotSpec::weekly(60.0,"2026-09-01 00:00:00"));
-    common::seed::insert_tx(&h.c,&h.seed,bot,&common::seed::TxSpec{status:0,external_status:Some(1),external_id:Some("order-a".into()),order_type:1,amount:Some("0.001"),quote_amount:None,price:Some("50000"),
+    let order=common::seed::insert_tx(&h.c,&h.seed,bot,&common::seed::TxSpec{status:0,external_status:Some(1),external_id:Some("order-a".into()),order_type:1,amount:Some("0.001"),quote_amount:None,price:Some("50000"),
         quote_amount_exec:Some("0"),amount_exec:Some("0"),created_at:"2026-09-10 00:00:00".into()});
     let account=deltabadger::identity::Account::first(&h.c,h.seed.user_id,h.seed.exchange_id).unwrap();
     let waits=|polled:bool|deltabadger::merge::settling(&h.c,&account,polled).unwrap();
     assert_eq!((waits(false),waits(true)),(false,true));
     h.c.execute("UPDATE exchanges SET type='Exchanges::Kucoin' WHERE id=?1",[h.seed.exchange_id]).unwrap();
-    assert_eq!((waits(false),waits(true)),(true,true));
+    assert_eq!((waits(false),waits(true)),(false,true),"a classic KuCoin order");
+    deltabadger::app_config::set_plain(&h.c,&format!("{}{order}",deltabadger::venue::kucoin::ORDER_RECORD),r#"{"family":"Uta","symbol":"BTC-USDT","sell":false,"limit":true}"#,chrono::Utc::now()).unwrap();
+    assert_eq!((waits(false),waits(true)),(true,true),"a UTA order");
+}
+
+/// #710: Settings offers no Merge: a duplicate joins by itself (`copies::Copies`); its row shows only while the pair waits
+/// on the user, with the reason, and never a button.
+#[tokio::test(flavor="current_thread")]
+async fn settings_has_no_merge_button() {
+    let server=MockServer::start().await;
+    let mut h=Harness::new(server.uri()).await;
+    second_account(&h);
+    let (one,two):(i64,i64)=h.c.query_row("SELECT min(id),max(id) FROM exchange_accounts WHERE user_id=?1 AND exchange_id=?2",(h.seed.user_id,h.seed.exchange_id),|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    h.c.execute("INSERT INTO exchange_account_standings(duplicate_id,survivor_id,user_id,exchange_id,since,basis)VALUES(?1,?2,?3,?4,'2026-09-01 00:00:00','{}')",(two,one,h.seed.user_id,h.seed.exchange_id)).unwrap();
+    let page=h.browser.get(&h.app,"/settings/api_keys").await;
+    assert_eq!(page.status,200);
+    assert!(!page.body.contains("merge_account")&&!page.body.contains("data-duplicate-account"),"no button, and no row for a pair that joins by itself");
+}
+
+/// #710: a pair that waits on the user shows its reason in Settings, in the user's words.
+#[tokio::test(flavor="current_thread")]
+async fn a_blocked_pair_shows_its_reason() {
+    let server=MockServer::start().await;
+    let mut h=Harness::new(server.uri()).await;
+    second_account(&h);
+    let (one,two):(i64,i64)=h.c.query_row("SELECT min(id),max(id) FROM exchange_accounts WHERE user_id=?1 AND exchange_id=?2",(h.seed.user_id,h.seed.exchange_id),|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    h.c.execute("INSERT INTO exchange_account_standings(duplicate_id,survivor_id,user_id,exchange_id,since,basis)VALUES(?1,?2,?3,?4,'2026-09-01 00:00:00','{}')",(two,one,h.seed.user_id,h.seed.exchange_id)).unwrap();
+    deltabadger::merge::block(&h.c,h.seed.user_id,two,"unreadable",&[one.to_string()],chrono::Utc::now()).unwrap();
+    let page=h.browser.get(&h.app,"/settings/api_keys").await;
+    let at=page.body.find("data-duplicate-account").expect("the pair's row");
+    let row=&page.body[at..(at+1200).min(page.body.len())];
+    assert!(row.contains("has no working key that can read its balances")&&row.contains("joins the accounts on its own"),"{row}");
+    assert!(!row.contains("<button"),"{row}");
+    deltabadger::merge::unblock(&h.c,two).unwrap();
+    assert!(!h.browser.get(&h.app,"/settings/api_keys").await.body.contains("data-duplicate-account"));
 }
 
 /// #710 slice 2: a second account on the seeded exchange, inserted directly (no path makes one yet): number 1 holds the

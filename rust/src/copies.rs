@@ -3,7 +3,8 @@
 //! with no key to read it again. Here such an account K is removed when everything it holds is already on another live
 //! account W of the same exchange, record for record: nothing of K moves to W, K's copies are deleted and K is
 //! tombstoned (its number never reused). An account with a key, a bot, an order, a rule or anything else of its own is
-//! never touched; two accounts that both have keys keep the duplicate standing and Settings' Merge (`merge::run`).
+//! never touched. Two accounts with keys that a stored standing proves one are merged by the same job, after the copies
+//! (`merge::auto_one`): nothing is offered to the user, who sees a reason in Settings only while the pair waits on them.
 use crate::identity::{self, AccountRow};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection};
@@ -217,9 +218,16 @@ pub fn run_all(c: &Connection, now: DateTime<Utc>) -> Result<Vec<(i64, i64, i64,
     Ok(done)
 }
 
-/// The job: hourly, at every start and after a completed ledger sync (`sync::jobs`). Each candidate is its own database
-/// unit (a stop lands between them); a join wakes its user's tracker and history at once.
-pub struct Copies;
+/// The job: hourly, at every start, after a completed ledger sync and after a balance read of a user with a standing
+/// (`sync::jobs`). The copies first (local, cheap), then the proved pairs (`merge_phase`). Each candidate is its own
+/// database unit (a stop lands between them); a join or a merge wakes its user's tracker and history at once.
+/// `venues`: the pre-flight's (tests: mock hosts); None reads through the install's own (`LiveFactory::for_install`).
+#[derive(Default)]
+pub struct Copies { pub venues: Option<crate::venue::alpaca::LiveFactory> }
+/// Time a pair's pre-flight may take in one run; a pair cut short goes to the back (`merge::TRIED`).
+const PAIR_BUDGET: std::time::Duration = std::time::Duration::from_secs(180);
+/// What a run leaves of its deadline unspent: no pair starts, no venue read leaves, inside it.
+const RESERVE: std::time::Duration = std::time::Duration::from_secs(120);
 impl crate::jobs::Job for Copies {
     fn spec(&self) -> crate::jobs::Spec {
         crate::jobs::Spec { name: JOB, scope: None, schedule: Some(crate::jobs::schedule::Schedule::EveryHours { every: 1, minute: 41 }),
@@ -228,6 +236,7 @@ impl crate::jobs::Job for Copies {
     fn run<'a>(&'a self, cx: crate::jobs::Cx<'a>, _wakes: Vec<crate::jobs::Wake>) -> crate::jobs::JobFuture<'a> {
         Box::pin(async move {
             use crate::jobs::Outcome;
+            let budget = std::time::Instant::now() + crate::jobs::DEADLINE.saturating_sub(RESERVE);
             let listed = match cx.db.run(|c, _| all_candidates(c).map_err(|e| e.to_string())).await { Ok(l) => l, Err(e) => return Outcome::Failed(e) };
             let mut joined: Vec<i64> = vec![];
             for (user, k, w) in listed {
@@ -242,7 +251,94 @@ impl crate::jobs::Job for Copies {
                     Err(e) => return Outcome::Failed(e),
                 }
             }
-            if joined.is_empty() { Outcome::NothingNew } else { Outcome::Done }
+            // A copy a merge makes joinable joins at the next run.
+            let merged = match self.merge_phase(&cx, budget).await { Ok(n) => n, Err(e) => return Outcome::Failed(e) };
+            if joined.is_empty() && merged == 0 { Outcome::NothingNew } else { Outcome::Done }
         })
+    }
+}
+
+impl Copies {
+    /// Every proved pair (`merge::auto_pairs`, least recently tried first), each stamped tried before any venue read: the
+    /// pre-flight on a connection of its own, then `merge::auto_one`, then the after-commit work. A refusal writes nothing;
+    /// one only the user can resolve is kept for Settings (`merge::block`), any other is tried again next run. Returns the
+    /// merges made.
+    async fn merge_phase(&self, cx: &crate::jobs::Cx<'_>, budget: std::time::Instant) -> Result<usize, String> {
+        use crate::merge::{self, Auto, Preflight, Refusal};
+        let pairs = cx.db.run(|c, _| merge::auto_pairs(c).map_err(|e| e.to_string())).await?;
+        if pairs.is_empty() { return Ok(0); }
+        let (path, cipher) = cx.db.run(|c, cipher| Ok((c.path().filter(|p| !p.is_empty()).map(str::to_owned), cipher.clone()))).await?;
+        let Some(path) = path else { return Ok(0) };
+        let mut merged = 0;
+        for (user, d, s) in pairs {
+            if std::time::Instant::now() >= budget { break; }
+            let now = cx.clock.now();
+            cx.db.run(move |c, _| merge::stamp_tried(c, d, s, now)).await?;
+            let (path, cipher, venues) = (path.clone(), cipher.clone(), self.venues.clone());
+            let until = budget.min(std::time::Instant::now() + PAIR_BUDGET);
+            let runtime = tokio::runtime::Handle::current();
+            let checked = tokio::task::spawn_blocking(move || -> Result<Preflight, String> {
+                let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| e.to_string())?;
+                crate::store::configure(&c).map_err(|e| format!("{e:?}"))?;
+                let factory = venues.unwrap_or_else(|| crate::venue::alpaca::LiveFactory::for_install(&c, &cipher));
+                merge::preflight(&c, &cipher, &factory, &runtime, d, s, &|| now, Some(until)).map_err(|e| format!("{e:?}"))
+            }).await.map_err(|e| e.to_string())??;
+            let block = |kind: &'static str, lines: Vec<String>| cx.db.run(move |c, _| merge::block(c, user, d, kind, &lines, now));
+            match checked {
+                Preflight::Clear => {}
+                Preflight::InFlight => { cx.db.run(move |c, _| merge::unblock(c, d)).await?; continue; }
+                Preflight::Unchecked(account, order) => { block("unchecked", vec![account, order]).await?; continue; }
+            }
+            match cx.db.run(move |c, cipher| merge::auto_one(c, cipher, user, d, s, now).map_err(|e| format!("{e:?}"))).await? {
+                Auto::Merged { merged: done, wakes } => {
+                    merged += 1;
+                    for key in &done.deleted_keys { crate::venue::ibkr::forget(*key); }
+                    cx.wakers.wake_engine();
+                    for (key, ledger, balances) in wakes {
+                        if ledger { cx.wakers.wake(crate::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), None); }
+                        if balances { cx.wakers.wake(crate::sync::jobs::BALANCE_SYNC, Some(&key.to_string()), None); }
+                    }
+                    for job in [crate::tracker::jobs::TRACKER_LEDGER, crate::tracker::jobs::PORTFOLIO_BACKFILL] { cx.wakers.wake(job, Some(&user.to_string()), None); }
+                }
+                Auto::Gone => { cx.db.run(move |c, _| merge::unblock(c, d)).await?; }
+                Auto::Refused(Refusal::InFlight) => { cx.db.run(move |c, _| merge::unblock(c, d)).await?; }
+                // The syncs the live check needs, each at most hourly per standing; a Binance ledger is read whole.
+                Auto::Refused(Refusal::Stale(wake)) => {
+                    let due = cx.db.run(move |c, _| {
+                        merge::unblock(c, d)?;
+                        let tx = crate::engine::model::immediate(c).map_err(|e| format!("{e:?}"))?;
+                        let mut due = vec![];
+                        for (job, key) in wake {
+                            if !merge::wake_due(&tx, user, d, job, key, now)? { continue; }
+                            if job == crate::sync::jobs::LEDGER_SYNC { crate::sync::binance_pairs::want_wide(&tx, key, now).map_err(|e| e.0)?; }
+                            due.push((job, key));
+                        }
+                        tx.commit().map_err(|e| e.to_string())?;
+                        Ok(due)
+                    }).await?;
+                    for (job, key) in due { cx.wakers.wake(job, Some(&key.to_string()), None); }
+                }
+                // KuCoin's routed orders: their bots asked again under the placing key (still live), committed apart from the
+                // Merge, so a stopped bot's order is read again and the wait ends.
+                Auto::Refused(Refusal::Routed(bots)) => {
+                    cx.db.run(move |c, _| {
+                        merge::unblock(c, d)?;
+                        let tx = crate::engine::model::immediate(c).map_err(|e| format!("{e:?}"))?;
+                        for bot in bots { merge::refresh_bot(&tx, bot, false).map_err(|e| format!("{e:?}"))?; }
+                        tx.commit().map_err(|e| e.to_string())
+                    }).await?;
+                    cx.wakers.wake_engine();
+                }
+                Auto::Refused(Refusal::TradingKey(account)) => block("trading_key", vec![account.to_string()]).await?,
+                Auto::Refused(Refusal::Unreadable(account)) => block("unreadable", vec![account.to_string()]).await?,
+                Auto::Refused(Refusal::WithdrawalKeys(rules)) => block("withdrawal_keys", rules).await?,
+                Auto::Refused(Refusal::Conflict(rows)) => block("conflict", rows).await?,
+                Auto::Refused(Refusal::Db(e)) => return Err(format!("{e:?}")),
+                // A check that could not complete is tried again; a bot the merged account could not run is the user's to fix.
+                Auto::Guard(crate::engine::eligibility::Refusal::Failed(_)) => {}
+                Auto::Guard(refusal) => block("guard", vec![refusal.reason()]).await?,
+            }
+        }
+        Ok(merged)
     }
 }

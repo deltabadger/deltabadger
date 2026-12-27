@@ -449,11 +449,14 @@ fn duplicate_notice(c: &Connection, ctx: &Ctx, owner: i64, scope: &Scope) -> Res
         Scope::EmptyLegacyExchange(_) => vec![],
     };
     if shown.is_empty() { return Ok((String::new(), false)); }
-    let merge = format!("<a href=\"{}\" data-turbo-frame=\"_top\">{}</a>", escape(&ctx.path("/settings/api_keys")), ctx.t("tracker.merge_in_settings"));
+    // A pair joins by itself (`copies::Copies`); Settings says why only for one that waits on the user (`merge::blocked`).
+    let blocked: Vec<i64> = crate::merge::blocked(c, owner)?.into_iter().map(|(d, _, _, _)| d).collect();
+    let why = format!(" <a href=\"{}\" data-turbo-frame=\"_top\">{}</a>", escape(&ctx.path("/settings/api_keys")), ctx.t("tracker.merge_blocked"));
     let mut lines = String::new();
     for (d, s) in &shown {
+        let link = if blocked.contains(d) { why.as_str() } else { "" };
         let (d, s) = (crate::identity::label(c, *d)?.html(), crate::identity::label(c, *s)?.html());
-        lines.push_str(&format!("    <p class=\"notice__line\">{} {merge}</p>\n",
+        lines.push_str(&format!("    <p class=\"notice__line\">{}{link}</p>\n",
                                 i18n::t(ctx.locale, "tracker.duplicate_account_html", &[("duplicate", Arg::Html(&d)), ("survivor", Arg::Html(&s))])));
     }
     Ok((format!("<div class=\"widget notice\" role=\"status\">\n{lines}</div>\n"), scope.account().is_some()))

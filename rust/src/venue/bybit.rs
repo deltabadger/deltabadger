@@ -113,6 +113,15 @@ impl<T: Transport> BybitVenue<T> {
                 "SELECT created_at FROM transactions WHERE exchange_id = (SELECT id FROM exchanges WHERE type = ?1) AND {} = ?2 {mine}",
                 crate::venue_ids::order_id(&c, "transactions").map_err(|_| unreadable())?),
                 rusqlite::params![BYBIT, id], |r| r.get(0)).optional().map_err(|_| unreadable())?;
+            // A standalone API order (no bot row): its request's time, which a Merge's pre-flight reads it by.
+            let at = match at {
+                Some(at) => Some(at),
+                None if crate::engine::rules::table_exists(&c, "rust_api_order_standalone").map_err(|_| unreadable())? => c.query_row(
+                    "SELECT o.created_at FROM rust_api_order_standalone s JOIN rust_api_orders o ON o.id = s.order_id \
+                     WHERE s.exchange_id = (SELECT id FROM exchanges WHERE type = ?1) AND s.external_id = ?2 ORDER BY o.id DESC LIMIT 1",
+                    rusqlite::params![BYBIT, id], |r| r.get(0)).optional().map_err(|_| unreadable())?,
+                None => None,
+            };
             at.map(|at| crate::codec::parse_time(&at).map_err(|_| unreadable())).transpose()
         }).await.map_err(|_| unreadable())?
     }

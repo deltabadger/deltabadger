@@ -141,17 +141,20 @@ fn atomically<T>(c: &Connection, f: impl FnOnce() -> Result<T, EngineError>) -> 
 
 /// A placed standalone order: kept as the log an API cancel reads (D-ORDER-STANDALONE-LOG).
 const RETAINED: &str = "(bot_id IS NULL AND state = 'done' AND json_extract(outcome, '$.kind') = 'placed')";
+/// A standalone order whose send may have reached its venue (`ambiguous`, or `unknown` after a restart), kept with its
+/// account link until a Merge's pre-flight settles it (`merge::uncertain_standalone`): its placing key waits on it.
+const UNCERTAIN: &str = "(bot_id IS NULL AND state = 'done' AND json_extract(outcome, '$.kind') IN ('ambiguous', 'unknown') AND json_extract(outcome, '$.resolved') IS NULL)";
 
 /// A standalone side row whose request row is gone.
 const ORPHANS: &str = "DELETE FROM rust_api_order_standalone WHERE order_id NOT IN (SELECT id FROM rust_api_orders)";
 
-/// The web read the answer. A placed standalone order stays (RETAINED).
+/// The web read the answer. A placed standalone order stays (RETAINED), and one of uncertain outcome (UNCERTAIN).
 /// A20d: a key's link goes with its order row, first and in one unit, because order ids are reused.
 pub fn forget(c: &Connection, id: i64) -> Result<(), EngineError> {
     atomically(c, || {
         c.execute(&format!("DELETE FROM rust_idempotency_orders WHERE order_id = ?1 AND order_id IN \
-                            (SELECT id FROM rust_api_orders WHERE id = ?1 AND state IN ('done', 'withdrawn') AND NOT {RETAINED})"), [id])?;
-        if c.execute(&format!("DELETE FROM rust_api_orders WHERE id = ?1 AND state IN ('done', 'withdrawn') AND NOT {RETAINED}"), [id])? == 1 {
+                            (SELECT id FROM rust_api_orders WHERE id = ?1 AND state IN ('done', 'withdrawn') AND NOT {RETAINED} AND NOT {UNCERTAIN})"), [id])?;
+        if c.execute(&format!("DELETE FROM rust_api_orders WHERE id = ?1 AND state IN ('done', 'withdrawn') AND NOT {RETAINED} AND NOT {UNCERTAIN}"), [id])? == 1 {
             c.execute("DELETE FROM rust_api_order_standalone WHERE order_id = ?1", [id])?;
         }
         Ok(())
@@ -260,7 +263,7 @@ pub fn sweep_at_start(c: &Connection, built: DateTime<Utc>) -> Result<(), Engine
         settle(tx)?;
         crate::web::rest_idempotency::sweep_dead_claims(tx, built).map_err(|e| EngineError::Data(format!("idempotency keys: {e:?}")))?;
         let before = built.checked_sub_signed(Duration::hours(KEEP_HOURS)).ok_or_else(super::schedule::time_range_error)?;
-        let old = format!("SELECT id FROM rust_api_orders WHERE state IN ('done', 'withdrawn') AND created_at < ?1 AND NOT {RETAINED}");
+        let old = format!("SELECT id FROM rust_api_orders WHERE state IN ('done', 'withdrawn') AND created_at < ?1 AND NOT {RETAINED} AND NOT {UNCERTAIN}");
         tx.execute(&format!("DELETE FROM rust_idempotency_orders WHERE order_id IN ({old})"), [format_time(before)])?;
         tx.execute(&format!("DELETE FROM rust_api_orders WHERE id IN ({old})"), [format_time(before)])?;
         tx.execute(ORPHANS, [])?;

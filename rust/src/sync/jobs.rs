@@ -762,8 +762,17 @@ impl<C: Connect> Job for BalanceSync<C> {
             // far off is read now, so the two stay comparable.
             if outcome == Outcome::Done {
                 let (key, at) = (self.key_id, cx.clock.now());
-                match cx.db.run(move |c, _| crate::identity::after_balance_read(c, key, at).map_err(|e| e.to_string())).await {
-                    Ok(partners) => for partner in partners { cx.wakers.wake(BALANCE_SYNC, Some(&partner.to_string()), None); },
+                match cx.db.run(move |c, _| {
+                    let partners = crate::identity::after_balance_read(c, key, at).map_err(|e| e.to_string())?;
+                    // A standing pair's live check needs both reads: the merge job tries the user's pairs with this one.
+                    let standing = crate::identity::standings_ready(c).map_err(|e| e.to_string())? && c.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM exchange_account_standings x JOIN api_keys k ON k.user_id = x.user_id WHERE k.id = ?1)", [key], |r| r.get::<_, bool>(0)).map_err(|e| e.to_string())?;
+                    Ok((partners, standing))
+                }).await {
+                    Ok((partners, standing)) => {
+                        for partner in partners { cx.wakers.wake(BALANCE_SYNC, Some(&partner.to_string()), None); }
+                        if standing { cx.wakers.wake(crate::copies::JOB, None, None); }
+                    }
                     Err(e) => crate::engine::log(&format!("[sync] standing of key {key} not reconsidered: {e}")),
                 }
             }
@@ -788,7 +797,7 @@ pub fn register<C: Connect + Clone + 'static>(c: &Connection, venues: &C, prices
     for key in balance_reading_keys(c)? { jobs.push(Box::new(BalanceSync::new(venues.clone(), prices.clone(), key))); }
     jobs.push(Box::new(ScopeFactory { venues: venues.clone(), prices }));
     // A completed ledger sync wakes it: registered wherever the syncs are.
-    jobs.push(Box::new(crate::copies::Copies));
+    jobs.push(Box::new(crate::copies::Copies::default()));
     Ok(jobs)
 }
 

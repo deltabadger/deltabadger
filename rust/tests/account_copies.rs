@@ -2,7 +2,8 @@
 //! anything of its own, or any record the two disagree on, keeps it.
 mod common;
 use common::seed;
-use common::two_accounts::Two;
+use common::two_accounts::{blocked, fresh, now_text, run_copies, Two};
+use deltabadger::jobs::Outcome;
 use deltabadger::copies::{self, Kept};
 use deltabadger::store::{self, Paths};
 use rusqlite::{params, Connection};
@@ -222,4 +223,186 @@ fn balances_that_moved_after_the_copys_last_read_are_joined() {
     c.execute(&format!("UPDATE exchange_account_balances SET free = '2.5' WHERE account_id = {}", two.id(0)), []).unwrap();
     assert_eq!(copies::run_all(c, now()).unwrap().len(), 1);
     assert!(!live(c, two.id(1)));
+}
+
+// ---- a proved pair merges by itself (merge::auto_one, run by the same job after the copies) ----
+
+
+/// Kraken with two keyed accounts a stored standing proves one (equal fingerprints), each read just now.
+fn proved() -> (tempfile::TempDir, store::Opened, Two) {
+    let (d, o) = install();
+    let c = &o.primary;
+    let two = Two::kraken(c, &seed::cipher());
+    common::two_accounts::stamp_ledgers(c, two.seeded.user_id);
+    two.fingerprint(c, 0, Some("fp"));
+    two.fingerprint(c, 1, Some("fp"));
+    read_now(c, &two);
+    (d, o, two)
+}
+/// Every sync of the pair just ran, as the syncs a stale pair wakes leave it.
+fn read_now(c: &Connection, two: &Two) {
+    fresh(c, two.seeded.user_id, two.seeded.exchange_id, &now_text());
+    deltabadger::identity::reconsider(c, two.seeded.user_id, two.seeded.exchange_id, now()).unwrap();
+}
+fn standing(c: &Connection, two: &Two) -> bool { !deltabadger::identity::duplicates(c, two.seeded.user_id).unwrap().is_empty() }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_proved_pair_merges_by_itself() {
+    let (_d, o, two) = proved();
+    let c = &o.primary;
+    assert!(standing(c, &two));
+    let (outcome, wakers) = run_copies(c, None).await;
+    assert_eq!(outcome, Outcome::Done);
+    assert!(!live(c, two.id(1)), "the duplicate is tombstoned");
+    assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM api_keys WHERE id = {}", two.keys[1])), 0, "its key went (the survivor's correct one stays)");
+    assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM exchange_account_bots WHERE account_id = {}", two.id(1))), 0, "its bot trades on the survivor");
+    assert!(wakers.contains(&(deltabadger::tracker::jobs::TRACKER_LEDGER.to_string(), Some(two.seeded.user_id.to_string()))), "the user's figures are rebuilt: {wakers:?}");
+    assert_eq!(one::<i64>(c, "SELECT count(*) FROM app_configs WHERE key LIKE 'rust_merge_%'"), 0, "nothing of the pair is kept");
+    assert!(blocked(c, two.seeded.user_id, two.id(1)).is_none());
+    assert_eq!(run_copies(c, None).await.0, Outcome::NothingNew, "nothing left to merge");
+}
+
+/// Each refusal writes nothing and keeps both accounts; one the user resolves is kept for Settings, any other is not; the
+/// next run after the cause is gone merges.
+#[tokio::test(flavor = "current_thread")]
+async fn each_refusal_keeps_both_and_retries() {
+    let user_of = |two: &Two| two.seeded.user_id;
+    // In flight: a placement intent. Nothing for the user to do.
+    let (_d, o, two) = proved();
+    let c = &o.primary;
+    c.execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rust_placement', json('{\"x\":1}')) WHERE id = ?1", [two.bots[1]]).unwrap();
+    assert_eq!(run_copies(c, None).await.0, Outcome::NothingNew);
+    assert!(live(c, two.id(1)) && blocked(c, user_of(&two), two.id(1)).is_none(), "in flight: kept, no reason shown");
+    c.execute("UPDATE bots SET transient_data = json_remove(transient_data, '$.rust_placement') WHERE id = ?1", [two.bots[1]]).unwrap();
+    read_now(c, &two);
+    assert_eq!(run_copies(c, None).await.0, Outcome::Done);
+    assert!(!live(c, two.id(1)), "merged once it settled");
+
+    // Stale: the syncs the live check needs are woken, once an hour.
+    let (_d, o, two) = proved();
+    let c = &o.primary;
+    fresh(c, user_of(&two), two.seeded.exchange_id, &(chrono::Utc::now() - chrono::Duration::hours(1)).format("%Y-%m-%d %H:%M:%S").to_string());
+    let (outcome, wakers) = run_copies(c, None).await;
+    assert_eq!(outcome, Outcome::NothingNew);
+    assert!(live(c, two.id(1)) && blocked(c, user_of(&two), two.id(1)).is_none());
+    let woken = |wakers: &Vec<(String, Option<String>)>| two.keys.iter().filter(|k| wakers.contains(&(deltabadger::sync::jobs::LEDGER_SYNC.to_string(), Some(k.to_string())))).count();
+    assert_eq!(woken(&wakers), 2, "both ledger syncs woken");
+    let (_, wakers) = run_copies(c, None).await;
+    assert_eq!(woken(&wakers), 0, "not again within the hour");
+    read_now(c, &two);
+    assert_eq!(run_copies(c, None).await.0, Outcome::Done);
+    assert!(!live(c, two.id(1)));
+
+    // A conflict: the user's to resolve; the reason names the records.
+    let (_d, o, two) = proved();
+    let c = &o.primary;
+    two.order(c, 0, common::two_accounts::SHARED_ORDER, 0, Some(2));
+    two.order(c, 1, common::two_accounts::SHARED_ORDER, 0, Some(2));
+    run_copies(c, None).await;
+    let (kind, lines) = blocked(c, user_of(&two), two.id(1)).expect("a reason for Settings");
+    assert_eq!(kind, "conflict");
+    assert!(lines.iter().any(|l| l.contains("2026-09-02 buy")), "{lines:?}");
+    assert!(live(c, two.id(1)));
+    c.execute("DELETE FROM transactions", []).unwrap();
+    c.execute("DELETE FROM exchange_account_transactions", []).unwrap();
+    read_now(c, &two);
+    assert_eq!(run_copies(c, None).await.0, Outcome::Done);
+    assert!(!live(c, two.id(1)) && blocked(c, user_of(&two), two.id(1)).is_none());
+
+    // Withdrawal keys: a rule of the duplicate's would withdraw with the survivor's key.
+    let (_d, o, two) = proved();
+    let c = &o.primary;
+    c.execute("INSERT INTO api_keys (user_id, exchange_id, key, secret, status, key_type, created_at, updated_at) VALUES (?1, ?2, 'w-0', 'w', 1, 1, '2026-01-01', '2026-01-01')",
+              [two.seeded.user_id, two.seeded.exchange_id]).unwrap();
+    two.accounts[0].add_key(c, c.last_insert_rowid()).unwrap();
+    two.fingerprint(c, 0, Some("fp"));
+    let rule = two.rule(c, &seed::cipher(), 1, two.seeded.btc, 0);
+    read_now(c, &two);
+    run_copies(c, None).await;
+    assert_eq!(blocked(c, user_of(&two), two.id(1)).map(|b| b.0).as_deref(), Some("withdrawal_keys"));
+    assert!(live(c, two.id(1)));
+    c.execute("UPDATE exchange_account_rules SET status = 3 WHERE id = ?1", [rule]).unwrap();
+    read_now(c, &two);
+    assert_eq!(run_copies(c, None).await.0, Outcome::Done);
+    assert!(!live(c, two.id(1)));
+
+    // Unreadable: no key can read the survivor's balances.
+    let (_d, o, two) = proved();
+    let c = &o.primary;
+    c.execute("UPDATE api_keys SET status = 2 WHERE id = ?1", [two.keys[0]]).unwrap();
+    run_copies(c, None).await;
+    assert_eq!(blocked(c, user_of(&two), two.id(1)), Some(("unreadable".to_string(), vec![two.id(0).to_string()])));
+    c.execute("UPDATE api_keys SET status = 1 WHERE id = ?1", [two.keys[0]]).unwrap();
+    two.fingerprint(c, 0, Some("fp"));
+    read_now(c, &two);
+    assert_eq!(run_copies(c, None).await.0, Outcome::Done);
+    assert!(!live(c, two.id(1)));
+}
+
+/// A bot's resting order is no wait: it moves with its bot, and is handed to the kept trading key as a key replacement
+/// hands it (a refresh request, marked unverified until the kept key identifies it).
+#[tokio::test(flavor = "current_thread")]
+async fn a_resting_bot_order_moves_with_its_bot() {
+    let (_d, o, two) = proved();
+    let c = &o.primary;
+    let order = two.order(c, 1, "open-2", 0, Some(1));
+    assert_eq!(run_copies(c, None).await.0, Outcome::Done);
+    assert!(!live(c, two.id(1)));
+    let data = |bot: i64, path: &str| one::<Option<String>>(c, &format!("SELECT CAST(json_extract(transient_data, '{path}') AS TEXT) FROM bots WHERE id = {bot}"));
+    assert_eq!(data(two.bots[1], "$.rust_open_orders_handoff").as_deref(), Some("1"));
+    assert!(data(two.bots[1], "$.rust_orders_unverified").is_some_and(|ids| ids.contains(&order.to_string())));
+    assert!(data(two.bots[0], "$.rust_open_orders_handoff").is_none(), "the survivor's bot keeps its key: nothing handed");
+    assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM exchange_account_transactions WHERE account_id = {}", two.id(1))), 0, "the order is the survivor's");
+}
+
+/// A placed standalone order is read from its venue through the job's venues: resting, the pair waits (nothing written,
+/// no reason shown); once the venue says filled it is recorded terminal and the pair merges, its log on the survivor.
+#[tokio::test(flavor = "current_thread")]
+async fn a_filled_standalone_order_is_recorded_then_merged() {
+    use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+    let (_d, o) = install();
+    let c = &o.primary;
+    let kraken = Two::kraken(c, &seed::cipher());
+    let alpaca = Two::venue(c, &seed::cipher(), &kraken.seeded, "Exchanges::Alpaca", "Alpaca");
+    alpaca.fingerprint(c, 0, Some("fp"));
+    alpaca.fingerprint(c, 1, Some("fp"));
+    // The fixture's EUR-quoted bots cannot run on Alpaca (the eligibility guard refuses a merge while they are scheduled).
+    for bot in alpaca.bots { c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap(); }
+    let order = alpaca.standalone(c, 1, "done", Some(r#"{"kind":"placed","order_id":"L-1"}"#), Some("L-1"));
+    let server = MockServer::start().await;
+    let answer = |status: &str| ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "L-1", "client_order_id": "c", "status": status, "symbol": "BTC/EUR",
+        "side": "buy", "type": "limit", "order_type": "limit", "qty": "0.001", "filled_qty": if status == "filled" { "0.001" } else { "0" }, "filled_avg_price": if status == "filled" { Some("60000") } else { None },
+        "limit_price": "60000", "asset_class": "crypto"}));
+    Mock::given(matchers::method("GET")).and(matchers::path("/v2/orders/L-1")).respond_with(answer("new")).up_to_n_times(1).mount(&server).await;
+    Mock::given(matchers::method("GET")).and(matchers::path("/v2/orders/L-1")).respond_with(answer("filled")).mount(&server).await;
+    let uri = server.uri();
+    let venues = || Some(deltabadger::venue::alpaca::LiveFactory::for_install(c, &seed::cipher()).on_hosts(deltabadger::venue::alpaca::Hosts { paper: uri.clone(), live: uri.clone(), data: uri.clone() }));
+    fresh(c, alpaca.seeded.user_id, alpaca.seeded.exchange_id, &now_text());
+    deltabadger::identity::reconsider(c, alpaca.seeded.user_id, alpaca.seeded.exchange_id, now()).unwrap();
+    run_copies(c, venues()).await;
+    assert!(live(c, alpaca.id(1)) && blocked(c, alpaca.seeded.user_id, alpaca.id(1)).is_none(), "resting: the pair waits");
+    assert!(one::<Option<String>>(c, &format!("SELECT json_extract(outcome, '$.terminal') FROM rust_api_orders WHERE id = {order}")).is_none());
+    fresh(c, alpaca.seeded.user_id, alpaca.seeded.exchange_id, &now_text());
+    assert_eq!(run_copies(c, venues()).await.0, Outcome::Done);
+    assert!(!live(c, alpaca.id(1)));
+    assert_eq!(one::<String>(c, &format!("SELECT json_extract(outcome, '$.terminal') FROM rust_api_orders WHERE id = {order}")), "filled");
+    assert_eq!(one::<i64>(c, &format!("SELECT account_id FROM rust_api_order_standalone WHERE order_id = {order}")), alpaca.id(0), "its log is the survivor's");
+    common::drop_mock_server(server).await;
+}
+
+/// The pairs least recently tried go first (never tried before any): a pair cut short by its venue goes to the back.
+#[test]
+fn pairs_are_tried_oldest_first() {
+    let (_d, o) = install();
+    let c = &o.primary;
+    let kraken = Two::kraken(c, &seed::cipher());
+    let alpaca = Two::venue(c, &seed::cipher(), &kraken.seeded, "Exchanges::Alpaca", "Alpaca");
+    common::two_accounts::stamp_ledgers(c, kraken.seeded.user_id);
+    for two in [&kraken, &alpaca] { two.fingerprint(c, 0, Some("fp")); two.fingerprint(c, 1, Some("fp")); }
+    let order = |c: &Connection| deltabadger::merge::auto_pairs(c).unwrap().into_iter().map(|(_, d, _)| d).collect::<Vec<_>>();
+    assert_eq!(order(c), vec![kraken.id(1), alpaca.id(1)]);
+    deltabadger::merge::stamp_tried(c, kraken.id(1), kraken.id(0), now()).unwrap();
+    assert_eq!(order(c), vec![alpaca.id(1), kraken.id(1)], "the tried pair goes after the untried one");
+    deltabadger::merge::stamp_tried(c, alpaca.id(1), alpaca.id(0), now() + chrono::Duration::seconds(1)).unwrap();
+    assert_eq!(order(c), vec![kraken.id(1), alpaca.id(1)], "then the oldest attempt first");
 }

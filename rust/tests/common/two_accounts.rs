@@ -214,3 +214,24 @@ impl Two {
         row
     }
 }
+
+/// One run of the account_copies job (`copies::Copies`: the copies, then the proved pairs), the pre-flight reading through
+/// `venues` (None: the install's own), on a connection of its own to `c`'s install, at the system clock: its outcome and
+/// the wakes it left (job, scope).
+pub async fn run_copies(c: &Connection, venues: Option<deltabadger::venue::alpaca::LiveFactory>) -> (deltabadger::jobs::Outcome, Vec<(String, Option<String>)>) {
+    use deltabadger::jobs::Job;
+    let conn = Connection::open(c.path().expect("an install file")).unwrap();
+    deltabadger::store::configure(&conn).unwrap();
+    let db = deltabadger::jobs::Db::new(conn, seed::cipher());
+    let wakers = deltabadger::jobs::Wakers::default();
+    let outcome = deltabadger::copies::Copies { venues }.run(deltabadger::jobs::Cx { db, clock: &deltabadger::engine::SystemClock, wakers: wakers.clone() }, vec![]).await;
+    (outcome, wakers.pending())
+}
+/// The pair's reason kept for Settings (`merge::blocked`): its kind and lines, if it waits on the user.
+pub fn blocked(c: &Connection, user: i64, d: i64) -> Option<(String, Vec<String>)> {
+    deltabadger::merge::blocked(c, user).unwrap().into_iter().find(|(x, _, _, _)| *x == d).map(|(_, _, kind, lines)| (kind, lines))
+}
+/// Whether account `id` is live (not tombstoned).
+pub fn live(c: &Connection, id: i64) -> bool { c.query_row("SELECT removed_at IS NULL FROM exchange_accounts WHERE id = ?1", [id], |r| r.get(0)).unwrap() }
+/// Now, as the fixtures write times.
+pub fn now_text() -> String { chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string() }
