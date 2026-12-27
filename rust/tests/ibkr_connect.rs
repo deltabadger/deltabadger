@@ -68,9 +68,11 @@ async fn a_new_connection_makes_its_keys_inline_and_serves_their_public_halves()
     assert_ne!(signing, encryption);
     let page = fx.page().await;
     assert!(page.contains("artifact=signing") && page.contains("api_key[access_token]"), "the downloads, the portal steps and the paste form");
-    for (artifact, expected) in [("signing", signer::public_pem(&signing).unwrap()), ("encryption", signer::public_pem(&encryption).unwrap()), ("dhparam", dh.clone())] {
+    for (artifact, name, expected) in [("signing", "signing_public_key", signer::public_pem(&signing).unwrap()), ("encryption", "encryption_public_key", signer::public_pem(&encryption).unwrap()),
+                                       ("dhparam", "diffie_hellman_parameters", dh.clone())] {
         let answer = fx.browser.send(&fx.app, "GET", &format!("/settings/ibkr_connect/download?artifact={artifact}"), None, Csrf::None, &[]).await;
         assert_eq!((answer.status, answer.body.as_str()), (200, expected.as_str()), "{artifact}");
+        assert!(answer.header("content-disposition").is_some_and(|h| h.contains(&format!("filename=\"{name}.pem\""))), "{artifact}: {:?}", answer.headers);
         assert!(!answer.body.contains("PRIVATE"));
     }
     // Starting again keeps the keys the user may have uploaded already.
@@ -180,18 +182,26 @@ fn in_sheet(body: &str) -> bool {
         && body.contains("id=\"ibkr-connect-wizard\"") && body.contains("set-api set-api--connect") && body.contains("Interactive Brokers")
 }
 
+/// The sheet with no connection yet: nothing to press, its form starts one as soon as it is shown.
+fn starts_itself(body: &str) -> bool { body.contains("data-form--submit-on-connect-value=\"true\"") && !body.contains("Start setup") }
+
 /// D-TRACKER-IBKR-SHEET: the tracker's IBKR links open the sheet with the connection in each of its states, whatever key type
 /// the link names; the generic key form never reads IBKR's material.
 #[tokio::test(flavor = "current_thread")]
 async fn the_tracker_ibkr_link_opens_the_sheet_in_every_state() {
     let mut fx = hosted().await;
     let (status, body) = fx.chip("").await;
-    assert!(status == 200 && in_sheet(&body) && body.contains("Start setup"), "None: {body}");
+    assert!(status == 200 && in_sheet(&body) && starts_itself(&body), "None: {body}");
     // Started from the sheet: back to the sheet, on the downloads.
     let answer = fx.sheet_post("/settings/ibkr_connect", &[]).await;
     assert_eq!((answer.status, location(&answer)), (302, Some(fx.sheet_url())));
     let (_, body) = fx.chip("").await;
     assert!(in_sheet(&body) && body.contains("artifact=signing") && body.contains("name=\"api_key[access_token]\"") && body.contains("rinput"), "Downloads: {body}");
+    // The walkthrough in the order it is done, each control in its step.
+    let steps = ["ndcdyn.interactivebrokers.com/oauth/", "www.interactivebrokers.co.uk/oauth/", "name=\"api_key[key]\"", "download-all#download", "name=\"api_key[access_token]\"", "name=\"api_key[secret]\"", "name=\"commit\""];
+    let at: Vec<usize> = steps.iter().map(|s| body.find(s).unwrap_or_else(|| panic!("{s}: {body}"))).collect();
+    assert!(at.is_sorted(), "{at:?}: {body}");
+    assert_eq!(body.matches("data-download-all-target=\"file\"").count(), 3);
     let recent = "2026-09-09 00:00:00";
     fx.c.execute("UPDATE api_keys SET status = 3, updated_at = ?1", [recent]).unwrap();
     let (_, body) = fx.chip("&key_type=trading").await;
@@ -207,6 +217,40 @@ async fn the_tracker_ibkr_link_opens_the_sheet_in_every_state() {
     fx.c.execute("UPDATE api_keys SET rsa_signature_key = ?1, rsa_encryption_key = ?1, dh_param = ?1", [&unreadable]).unwrap();
     let (status, body) = fx.chip("&key_type=trading").await;
     assert!(status == 200 && in_sheet(&body) && body.contains("be used now") && body.contains(">Disconnect</button>"), "Unusable: {body}");
+}
+
+/// The venue step's IBKR tile (`untargeted`) on a new install: the connection it starts is the one the sheet then shows, never
+/// a second fresh one beside it. An unfinished connection opened again goes on where it was.
+#[tokio::test(flavor = "current_thread")]
+async fn the_ibkr_tile_goes_on_with_the_connection_it_started() {
+    let mut fx = hosted().await;
+    let exchange = fx.exchange.to_string();
+    fx.page().await;
+    let picked = fx.browser.send(&fx.app, "POST", "/tracker/pick_exchange", Some(&[("exchange_id", exchange.as_str()), ("untargeted", "1")]), Csrf::Header, &[]).await;
+    assert_eq!(picked.status, 302);
+    let answer = fx.sheet_post("/settings/ibkr_connect", &[]).await;
+    assert_eq!((answer.status, location(&answer)), (302, Some(fx.sheet_url())));
+    for status in [0, 3] {
+        fx.c.execute("UPDATE api_keys SET status = ?1, updated_at = '2026-09-09 00:00:00'", [status]).unwrap();
+        let (_, body) = fx.chip("").await;
+        assert!(in_sheet(&body) && body.contains("api_key[access_token]") && !body.contains("name=\"registration\""), "status {status}: {body}");
+    }
+    assert_eq!(fx.c.query_row("SELECT count(*) FROM ibkr_registrations", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+/// Start over from the sheet stays in the sheet, which starts again on new keys.
+#[tokio::test(flavor = "current_thread")]
+async fn start_over_from_the_sheet_stays_in_it() {
+    let mut fx = hosted().await;
+    fx.sheet_post("/settings/ibkr_connect", &[]).await;
+    let old = fx.key().map(|k| k.1);
+    let answer = fx.sheet_post("/settings/ibkr_connect", &[("_method", "delete")]).await;
+    assert_eq!((answer.status, location(&answer)), (302, Some(fx.sheet_url())));
+    assert!(fx.key().is_none());
+    let (_, body) = fx.chip("").await;
+    assert!(in_sheet(&body) && starts_itself(&body), "{body}");
+    fx.sheet_post("/settings/ibkr_connect", &[]).await;
+    assert_ne!(fx.key().map(|k| k.1), old);
 }
 
 /// Off the data API's container IBKR is offered only to a user who has its key (as `/settings/ibkr_connect`): with none, the
@@ -264,7 +308,7 @@ async fn disconnect_from_the_sheet_finishes_on_the_tracker_unless_refused() {
             assert_eq!(fx.c.query_row("SELECT count(*) FROM account_transactions", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "the ledger kept");
             assert!(tracker.body.contains("data-broken=\"true\"") && tracker.body.contains(&link), "{}", tracker.body);
             let (_, body) = fx.chip("").await;
-            assert!(in_sheet(&body) && body.contains("Start setup"), "{body}");
+            assert!(in_sheet(&body) && starts_itself(&body), "{body}");
         } else {
             assert!(!tracker.body.contains("data-broken=\"true\""), "{}", tracker.body);
         }

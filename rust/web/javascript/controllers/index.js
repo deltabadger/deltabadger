@@ -59,6 +59,9 @@ application.register("countdown", CountdownController)
 import DonutChartController from "./donut_chart_controller"
 application.register("donut-chart", DonutChartController)
 
+import DownloadAllController from "./download_all_controller"
+application.register("download-all", DownloadAllController)
+
 import DropdownController from "./dropdown_controller"
 application.register("dropdown", DropdownController)
 

@@ -679,12 +679,15 @@ turbo-frame.sitem
         gap: 0.5rem
     b
         color: var(--ink)
-    a
+    a:not(.rbutton)
         color: var(--link) !important
         text-decoration: underline
         &:hover
             color: var(--link-hover)
             text-decoration: none
+    // A step's own control (a field, a download), under its sentence.
+    li > .rinput, li > .rbutton
+        margin-top: 0.75rem
 .shelp__title, .sheet__pane .set-api--connect .set-api__eyebrow
     margin: 0
     font-size: 1.75rem
@@ -766,6 +769,9 @@ turbo-frame.sitem
             grid-column: 1 / -1
         .set-api__form
             display: contents
+            // A walkthrough with the fields in its steps: more between two steps than within one.
+            .set-api__instructions > ol
+                gap: 1.75rem
         .set-api__brand
             grid-row: 1
             grid-column: 1
@@ -804,6 +810,11 @@ turbo-frame.sitem
             grid-row: 1
             grid-column: 2
             justify-content: flex-end
+        // Connect after the fields, where the first line's corner holds another action (IBKR's Start over).
+        .set-api__submit
+            display: flex
+            justify-content: flex-end
+            margin-top: 0.75rem
         .set-api__mode
             grid-row: 2
             grid-column: 1

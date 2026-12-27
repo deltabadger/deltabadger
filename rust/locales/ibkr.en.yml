@@ -41,4 +41,14 @@ en:
             manage: 'Manage connection'
             connect_cta: 'Connect IBKR'
             rejected: 'IBKR rejected these credentials. Double-check the consumer key, access token and secret.'
+            # The tracker's sheet: one numbered walkthrough, each control inside the step that needs it.
+            sheet:
+                preparing: 'Preparing your keys…'
+                open_portal_html: 'Open the <a href="%{url}" target="_blank" rel="noopener">IBKR portal</a> in a private browser window and log in to the account you want to connect.'
+                check_address_html: 'Check the address bar: it must show <b>%{recommended}</b>. If it doesn’t, or an upload fails with “Failed to set Key - failed to put consumer info”, use <a href="%{url}" target="_blank" rel="noopener">%{alternative}</a> instead.'
+                consumer_key_html: 'Make up a <b>Consumer Key</b> of exactly 9 letters, A to Z. Enter it in the portal and here:'
+                upload_html: 'Download the 3 key files and upload each one to its field in the portal:'
+                download: 'Download files'
+                tokens_html: 'Copy the <b>Access Token</b> and <b>Access Token Secret</b> from the portal:'
+                single_key: 'Once connected, don’t save the portal form again: it replaces this key and breaks the connection.'
             validation_failed: 'Could not validate the connection — please try again.'

@@ -10,6 +10,9 @@ import { Controller } from "@hotwired/stimulus";
 // Connects to data-controller="form--submit"
 export default class extends Controller {
   static targets = ["trigger"]
+  static values = { onConnect: Boolean } // submitted as soon as it is shown, with nothing to press
+
+  connect() { if (this.onConnectValue) this.#send(); }
 
   submit(event) {
     const thumb = event?.type === "segmented:change" && event.target.querySelector(".segmented__thumb");
