@@ -965,10 +965,46 @@ pub fn list(c: &Connection, ctx: &Ctx, csrf: &str, user: i64) -> Result<String, 
             super::sections::Key { id, name, name_id, read_only: kind == 2, withdrawal: kind == 1, instructions }
         })
         .collect();
-    // #710 (PLAN-710-6 §6.1): one Merge row per duplicate, above the keys.
-    let duplicates = crate::identity::duplicates(c, user)?.into_iter()
-        .map(|(d, s)| Ok((crate::identity::label(c, d)?.html(), crate::identity::label(c, s)?.html(), d, s))).collect::<rusqlite::Result<Vec<_>>>()?;
+    // #710: a duplicate merges by itself (`copies::Copies`); its row stays, above the keys, only while it waits on the user,
+    // with the reason (`merge::blocked`).
+    let duplicates = crate::merge::blocked(c, user)?.into_iter()
+        .map(|(d, s, kind, lines)| Ok((crate::identity::label(c, d)?.html(), crate::identity::label(c, s)?.html(), merge_reason(c, ctx, d, s, &kind, &lines)?)))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(super::sections::api_keys(ctx, csrf, &keys, &duplicates))
+}
+/// Why duplicate `d` and survivor `s` wait on the user (`merge::blocked`), as an HTML line in the user's words.
+fn merge_reason(c: &Connection, ctx: &Ctx, d: i64, s: i64, kind: &str, lines: &[String]) -> rusqlite::Result<String> {
+    let (duplicate, survivor) = (crate::identity::label(c, d)?.plain(), crate::identity::label(c, s)?.plain());
+    let label = |id: Option<&String>| -> rusqlite::Result<String> {
+        Ok(match id.and_then(|t| t.parse::<i64>().ok()) { Some(id) => crate::identity::label(c, id)?.plain(), None => String::new() })
+    };
+    fn pair<'a>(duplicate: &'a str, survivor: &'a str, rest: Vec<(&'static str, i18n::Arg<'a>)>) -> Vec<(&'static str, i18n::Arg<'a>)> {
+        let mut a = vec![("duplicate", i18n::Arg::Text(duplicate)), ("survivor", i18n::Arg::Text(survivor))];
+        a.extend(rest);
+        a
+    }
+    Ok(match kind {
+        "conflict" => {
+            // Another user's order and a KuCoin export, in the user's words (`merge::FOREIGN_ORDER`, `merge::KUCOIN_IMPORT`).
+            let rows: Vec<String> = lines.iter().map(|r| if r == crate::merge::FOREIGN_ORDER { i18n::t(ctx.locale, "settings.accounts.merge_foreign_order", &[]) }
+                else if let Some(account) = r.strip_prefix(crate::merge::KUCOIN_IMPORT) { i18n::t(ctx.locale, "settings.accounts.merge_kucoin_import", &[("account", i18n::Arg::Text(account))]) }
+                else if let Some((account, symbol)) = r.strip_prefix(crate::merge::WITHDRAWAL_RULE).and_then(|t| t.split_once(':')) {
+                    let account = label(Some(&account.to_string())).unwrap_or_default();
+                    i18n::t(ctx.locale, "settings.accounts.merge_withdrawal_rule", &[("account", i18n::Arg::Text(&account)), ("symbol", i18n::Arg::Text(symbol))])
+                }
+                else { r.clone() }).collect();
+            let rows = rows.join("; ");
+            i18n::t(ctx.locale, "settings.accounts.merge_conflict_html", &pair(&duplicate, &survivor, vec![("rows", i18n::Arg::Text(&rows))]))
+        }
+        "withdrawal_keys" => { let rules = lines.join("; "); i18n::t(ctx.locale, "settings.accounts.merge_withdrawal_key_html", &pair(&duplicate, &survivor, vec![("rules", i18n::Arg::Text(&rules))])) }
+        "unreadable" => { let account = label(lines.first())?; i18n::t(ctx.locale, "settings.accounts.merge_unreadable_html", &[("account", i18n::Arg::Text(&account))]) }
+        "trading_key" => i18n::t(ctx.locale, "settings.accounts.merge_trading_key_html", &pair(&duplicate, &survivor, vec![])),
+        "unchecked" => {
+            let (account, order) = (lines.first().cloned().unwrap_or_default(), lines.get(1).cloned().unwrap_or_default());
+            i18n::t(ctx.locale, "settings.accounts.merge_order_unchecked_html", &[("account", i18n::Arg::Text(&account)), ("rows", i18n::Arg::Text(&order))])
+        }
+        _ => i18n::escape(&refusal_text(ctx, &lines.join("; "))),
+    })
 }
 /// settings/widgets/_market_data: the container's market data source, the one section Connect holds (D-BROKERS-AS-VENUES).
 /// `show_coingecko_form`: 2.x's `@show_coingecko_form`, a switch to CoinGecko with no key to use. `platform_errors`: 2.x's
@@ -1729,16 +1765,10 @@ pub fn store_status(c:&crate::engine::model::FencedTransaction<'_>,status:&crate
     crate::identity::write_status(c,id,status.value,&format_time(at),true,false)?;Ok(())
 }
 
-/// The pre-flight of a Merge (PLAN-710-6 §6.1), outside the lock: every placed standalone order of either account not yet
-/// known terminal is read from its venue under its account's current trading key, by its stored route. Each one found
-/// ended is recorded (`$.terminal`) in a credential-fenced write; false at the first one open or unreadable.
-/// What the pre-flight found: every standalone order settled at its venue (`Clear`), one still open or unread
-/// (`InFlight`), or one placed under another credential than its account's current trading key (`Unchecked`: the current
-/// key may be another wallet, whose answer is never taken for it), named by its account and its order.
-enum Preflight { Clear, InFlight, Unchecked(String, String) }
 /// D-KEY-REPLACE-WAITS waits only on what is still open (#710 7a): before a key of (`user`, `exchange`) is replaced or
 /// removed, every placed standalone order of its live accounts not yet known terminal is read as Merge's pre-flight reads
-/// it, and one found ended is recorded. One still open or unread keeps the key waiting (`settling`).
+/// it, and one found ended is recorded. One still open or unread keeps the key waiting (`settling`); so does a standalone
+/// order of uncertain outcome, which nothing reads here (`merge::in_flight_with` refuses the save under the lock).
 /// A key save's destination snapshot (`snap`), taken BEFORE any venue read the save makes (the pre-flight's
 /// `settle_standalone` here; the identity read and validation after it), so a slot another request changes meanwhile is
 /// found changed under the write lock and never overwritten (#710 7a rule F4). Every key save starts here.
@@ -1758,155 +1788,13 @@ async fn settle_standalone(app: &App, user: i64, exchange: i64) -> Result<(), We
     for a in accounts { merge_preflight(app, a, a).await?; }
     Ok(())
 }
-async fn merge_preflight(app: &App, d: i64, s: i64) -> Result<Preflight, WebError> {
+/// The Merge pre-flight (`merge::preflight`) of account pair (`d`, `s`) on a connection of its own, with the web's venues.
+async fn merge_preflight(app: &App, d: i64, s: i64) -> Result<crate::merge::Preflight, WebError> {
     crate::web::bot::cancel::on_own_connection(app, move |c, app, runtime| {
-        use crate::venue::{OrderStatus, Venue};
         let factory = crate::web::bot::cancel::live_factory(c, app);
-        let mut q = c.prepare(&format!("SELECT o.id, x.account_id, x.external_id, x.identity, x.order_snapshot, o.credential_version, o.created_at, o.side, o.amount \
-                                         FROM rust_api_orders o JOIN rust_api_order_standalone x ON x.order_id = o.id \
-                                         WHERE o.id IN ({} UNION {}) ORDER BY o.id", crate::merge::unsettled_standalone(d), crate::merge::unsettled_standalone(s)))?;
-        type Row = (i64, i64, Option<String>, Option<String>, Option<String>, Option<String>, String, String, String);
-        let orders: Vec<Row> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?.collect::<Result<_, _>>()?;
-        drop(q);
-        for (id, account_id, external, identity, snapshot, placed_under, placed_at, side, amount) in orders {
-            let date = placed_at.chars().take(10).collect::<String>();
-            let (Some(external), Some(account)) = (external, Account::by_id(c, account_id)?) else { return Ok(Preflight::InFlight) };
-            // The cancel's route (bot_api::orders): the identity and snapshot stored at the claim.
-            let parse = |t: Option<String>| t.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-            let mut intent = parse(identity).unwrap_or_else(|| serde_json::json!({}));
-            let snapshot = parse(snapshot).unwrap_or_default();
-            for field in ["symbol", "side", "limit"] { intent[field] = snapshot[field].clone(); }
-            let order = crate::venue::OrderRef { external_id: external, record: crate::venue::kucoin::record_of(&intent) };
-            let venue = crate::engine::run::venue_for_key(c, &factory, &app.cipher, account)?;
-            // The handle's producer: the trading key's version the read is made under, which the record is fenced by.
-            let Some(version) = venue.producer() else { return Ok(Preflight::InFlight) };
-            // Only the credential it was placed under can speak for it.
-            // Its stamp names this key, and the key's material has not changed since it was placed (a re-encryption of the
-            // same material changes the stamp only: `identity::write_credential` records a real change).
-            let placed = parse(placed_under).and_then(|v| crate::engine::model::CredentialVersion::from_stamp(&v));
-            let changed: Option<String> = crate::app_config::get_plain(c, &crate::identity::credential_changed_key(version.id)).map_err(WebError::Config)?;
-            let same = placed.as_ref().is_some_and(|p| p.cache_stamp() == version.cache_stamp()
-                || (p.id == version.id && changed.as_deref().is_none_or(|t| t < placed_at.as_str())));
-            if !same {
-                return Ok(Preflight::Unchecked(crate::identity::label(c, account_id)?.plain(), format!("{date} {side} {amount}")));
-            }
-            let version = Some(version);
-            let read = runtime.block_on(tokio::time::timeout(crate::venue::http::TOTAL_TIMEOUT, venue.order_with(&order, |_, _, _| Ok(true))));
-            // The poll's reading (`OrderState::settled`): a KuCoin zero-fill answer old enough is final.
-            let status = match read { Ok(Ok((states, _))) => states.first().map(|o| o.clone().settled(app.now()).status), _ => None };
-            let terminal = match status { Some(OrderStatus::Closed) => "filled", Some(OrderStatus::Cancelled) => "cancelled", Some(OrderStatus::Failed) => "rejected", _ => return Ok(Preflight::InFlight) };
-            match crate::engine::model::credential_write(c, &version, |tx| Ok(crate::merge::record_terminal(tx, id, terminal)?)) {
-                Ok(_) => {}
-                Err(crate::engine::EngineError::CredentialsChanged) => return Ok(Preflight::InFlight),
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(Preflight::Clear)
+        let now = || app.now();
+        Ok(crate::merge::preflight(c, &app.cipher, &factory, runtime, d, s, &now)?)
     }).await
-}
-
-/// Settings' Merge (PLAN-710-6 §6.1): duplicate `<id>` joins its survivor (`merge::run`, one transaction on the engine's
-/// write path), answered as a delete: the key list replaced and a flash, or a 422 flash naming why nothing changed.
-pub async fn merge(app: App, ctx: Ctx) -> Result<Response, WebError> {
-    let Some(user) = ctx.user().cloned() else { return Ok(auth::unauthenticated(&ctx)) };
-    let Some(id) = ctx.params.route_path.rsplit('/').next().and_then(|s| s.parse::<i64>().ok()) else { return Ok(crate::web::layout::missing()) };
-    let user_id = user.id;
-    // The survivor the confirmation named: another one derived by now is no Merge the user confirmed.
-    let Some(posted) = ctx.params.form("survivor_id").and_then(|s| s.parse::<i64>().ok()) else { return Ok(crate::web::layout::missing()) };
-    let names = app.db(move |c| {
-        let Some((d, s)) = crate::identity::duplicates(c, user_id)?.into_iter().find(|(d, _)| *d == id) else { return Ok(None) };
-        Ok(Some((d, s, crate::identity::label(c, d)?.plain(), crate::identity::label(c, s)?.plain())))
-    }).await?;
-    let Some((d, s, duplicate, survivor)) = names else { return Ok(crate::web::layout::missing()) };
-    if s != posted { return Ok(crate::web::layout::missing()); }
-    fn args<'a>(duplicate: &'a str, survivor: &'a str, rows: Option<&'a str>) -> Vec<(&'static str, i18n::Arg<'a>)> {
-        let mut out = vec![("duplicate", i18n::Arg::Text(duplicate)), ("survivor", i18n::Arg::Text(survivor))];
-        if let Some(rows) = rows { out.push(("rows", i18n::Arg::Text(rows))); }
-        out
-    }
-    let refused = |ctx: &Ctx, text: String| -> Result<Response, WebError> {
-        Ok((StatusCode::UNPROCESSABLE_ENTITY, [(header::CONTENT_TYPE, turbo::CONTENT_TYPE)],
-            turbo::prepend_flash(flash::render(&flash::take(&ctx.session, &[(flash::ALERT, text)]))?.trim_end())).into_response())
-    };
-    match merge_preflight(&app, d, s).await? {
-        Preflight::Clear => {}
-        Preflight::InFlight => return refused(&ctx, i18n::t(ctx.locale, "settings.accounts.merge_in_flight_html", &args(&duplicate, &survivor, None))),
-        Preflight::Unchecked(account, order) => return refused(&ctx, i18n::t(ctx.locale, "settings.accounts.merge_order_unchecked_html",
-                                                                             &[("account", i18n::Arg::Text(&account)), ("rows", i18n::Arg::Text(&order))])),
-    }
-    let inner = app.clone();
-    let v = ctx.clone();
-    let csrf = ctx.csrf_token();
-    enum Done { Missing, Merged(crate::merge::Merged, String, Vec<(i64, bool, bool)>, (String, String)), InFlight, Stale(Vec<(&'static str, i64)>), WithdrawalKeys(Vec<String>), Unreadable(String),
-                Conflict(Vec<String>), Refused(String) }
-    let done = app.db(move |c| {
-        let tx = crate::engine::model::immediate(c)?;
-        // The names as they read in the transaction, before the duplicate is removed.
-        let labels = (crate::identity::label(&tx, id)?.plain(), crate::identity::label(&tx, posted)?.plain());
-        let merged = match crate::merge::run(&tx, &inner.cipher, user_id, id, posted, inner.now()) {
-            Ok(None) => return Ok(Done::Missing),
-            Ok(Some(merged)) => merged,
-            Err(crate::merge::Refusal::InFlight) => return Ok(Done::InFlight),
-            Err(crate::merge::Refusal::Stale(wake)) => return Ok(Done::Stale(wake)),
-            Err(crate::merge::Refusal::WithdrawalKeys(rules)) => return Ok(Done::WithdrawalKeys(rules)),
-            Err(crate::merge::Refusal::Unreadable(account)) => return Ok(Done::Unreadable(crate::identity::label(&tx, account)?.plain())),
-            Err(crate::merge::Refusal::Conflict(rows)) => return Ok(Done::Conflict(rows)),
-            Err(crate::merge::Refusal::Db(e)) => return Err(e.into()),
-        };
-        // Only the merging user's bots and rules decide: another user's neither block a Merge nor reach its answer.
-        if let Err(refusal) = eligibility::guard_user(&tx, &inner.cipher, user_id) { return Ok(Done::Refused(refusal.reason())); }
-        let body = list(&tx, &v, &csrf, user_id)?;
-        // Only the keys the scheduler reads with (a trading key before a read-only one): a sync of another key would stamp
-        // the account's balances as a producer the freshness check does not expect.
-        let ledger = crate::sync::ledger_reading_keys(&tx).map_err(|e| WebError::Config(e.0))?;
-        let balances = crate::sync::balance_reading_keys(&tx).map_err(|e| WebError::Config(e.0))?;
-        let wakes: Vec<(i64, bool, bool)> = merged.kept_keys.iter().map(|k| (*k, ledger.contains(k), balances.contains(k))).collect();
-        tx.commit()?;
-        Ok(Done::Merged(merged, body, wakes, labels))
-    }).await?;
-    match done {
-        Done::Missing => Ok(crate::web::layout::missing()),
-        Done::InFlight => refused(&ctx, i18n::t(ctx.locale, "settings.accounts.merge_in_flight_html", &args(&duplicate, &survivor, None))),
-        Done::Stale(wake) => {
-            // The live check: the syncs that read both accounts again, then the user tries again. A Binance ledger is read whole.
-            let (keys, now) = (wake.clone(), app.now());
-            app.db(move |c| {
-                let tx = crate::engine::model::immediate(c)?;
-                for (_, key) in keys.iter().filter(|(job, _)| *job == crate::sync::jobs::LEDGER_SYNC) { crate::sync::binance_pairs::want_wide(&tx, *key, now).map_err(|e| WebError::Config(e.0))?; }
-                Ok(tx.commit()?)
-            }).await?;
-            let jobs = app.job_wakers()?;
-            for (job, key) in wake { jobs.wake(job, Some(&key.to_string()), None); }
-            refused(&ctx, i18n::t(ctx.locale, "settings.accounts.merge_checking_html", &args(&duplicate, &survivor, None)))
-        }
-        Done::WithdrawalKeys(rules) => {
-            let mut a = args(&duplicate, &survivor, None);
-            let rules = rules.join("; ");
-            a.push(("rules", i18n::Arg::Text(&rules)));
-            refused(&ctx, i18n::t(ctx.locale, "settings.accounts.merge_withdrawal_key_html", &a))
-        }
-        Done::Unreadable(account) => refused(&ctx, i18n::t(ctx.locale, "settings.accounts.merge_unreadable_html", &[("account", i18n::Arg::Text(&account))])),
-        Done::Conflict(rows) => {
-            // Another user's order, in the user's words (`merge::FOREIGN_ORDER`).
-            let rows: Vec<String> = rows.into_iter().map(|r| if r == crate::merge::FOREIGN_ORDER { i18n::t(ctx.locale, "settings.accounts.merge_foreign_order", &[]) }
-                else if let Some(account) = r.strip_prefix(crate::merge::KUCOIN_IMPORT) { i18n::t(ctx.locale, "settings.accounts.merge_kucoin_import", &[("account", i18n::Arg::Text(account))]) } else { r }).collect();
-            refused(&ctx, i18n::t(ctx.locale, "settings.accounts.merge_conflict_html", &args(&duplicate, &survivor, Some(&rows.join("; ")))))
-        }
-        Done::Refused(reason) => refused(&ctx, refusal_text(&ctx, &reason)),
-        Done::Merged(merged, body, wakes, (duplicate, survivor)) => {
-            for key in &merged.deleted_keys { crate::venue::ibkr::forget(*key); }
-            app.wake_engine();
-            let jobs = app.job_wakers()?;
-            for (key, ledger, balances) in wakes {
-                if ledger { jobs.wake(crate::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), None); }
-                if balances { jobs.wake(crate::sync::jobs::BALANCE_SYNC, Some(&key.to_string()), None); }
-            }
-            for job in [crate::tracker::jobs::TRACKER_LEDGER, crate::tracker::jobs::PORTFOLIO_BACKFILL] { jobs.wake(job, Some(&user_id.to_string()), None); }
-            let text = i18n::t(ctx.locale, "settings.accounts.merged_html", &args(&duplicate, &survivor, None));
-            Ok(([(header::CONTENT_TYPE, turbo::CONTENT_TYPE)],
-                format!("{}{}", turbo::stream("replace", "api_keys", &body), turbo::prepend_flash(flash::render(&[flash::Message { style: "primary", text }])?.trim_end()))).into_response())
-        }
-    }
 }
 
 #[cfg(test)]

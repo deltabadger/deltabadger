@@ -22,7 +22,28 @@ pub enum Refusal {
     Unreadable(i64),
     /// Records the two disagree on, each named by its date, type, amount and asset.
     Conflict(Vec<String>),
+    /// A bot with an order still waiting would switch to the kept trading key, and that key (of the survivor, named) is
+    /// not correct or is fenced: the order would be read by a key that cannot answer for it.
+    TradingKey(i64),
+    /// KuCoin HF or UTA orders (or adopted ones of no proven route) still waiting, read only under the key they were
+    /// placed with: the bots holding them, whose orders are asked again until they settle.
+    Routed(Vec<i64>),
     Db(crate::engine::EngineError),
+}
+impl Refusal {
+    /// The refusal's kind and how many lines it holds, for a log: never its lines (dates, amounts, assets).
+    pub fn summary(&self) -> String {
+        match self {
+            Refusal::InFlight => "in flight".into(),
+            Refusal::Stale(w) => format!("not read lately ({} syncs)", w.len()),
+            Refusal::WithdrawalKeys(r) => format!("withdrawal keys ({} rules)", r.len()),
+            Refusal::Unreadable(_) => "unreadable".into(),
+            Refusal::Conflict(r) => format!("conflict ({} records)", r.len()),
+            Refusal::TradingKey(_) => "trading key".into(),
+            Refusal::Routed(b) => format!("routed orders ({} bots)", b.len()),
+            Refusal::Db(_) => "database".into(),
+        }
+    }
 }
 impl From<rusqlite::Error> for Refusal { fn from(e: rusqlite::Error) -> Self { Self::Db(e.into()) } }
 impl From<crate::engine::EngineError> for Refusal { fn from(e: crate::engine::EngineError) -> Self { Self::Db(e) } }
@@ -32,6 +53,9 @@ pub const FOREIGN_ORDER: &str = "\u{0}foreign_order";
 /// The conflict line naming an account that holds a KuCoin export's source rows, the account's plain label after it (#710
 /// 7a: Merge does not join two accounts' KuCoin export imports; shown in the user's words).
 pub const KUCOIN_IMPORT: &str = "\u{0}kucoin_import:";
+/// The conflict line naming a withdrawal rule the two accounts hold differently: `<account id>:<asset symbol>` after it
+/// (shown in the user's words, the account by its label).
+pub const WITHDRAWAL_RULE: &str = "\u{0}withdrawal_rule:";
 
 /// What a Merge did: the accounts, and the keys it deleted and kept (the caller's after-commit work).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,18 +64,37 @@ pub struct Merged { pub duplicate: i64, pub survivor: i64, pub deleted_keys: Vec
 /// Whether a bot of `account` settles an order: a placement intent (an ambiguous placement's marker included) or, when
 /// `polled`, an order still polled (the key delete's check, #710 §4.2). A key SAVE passes `polled` false: an order still
 /// polled is read by whatever trading key the account holds, so a new key takes it over (the one a deleted key's orders
-/// can only be read with) instead of waiting on it for ever. Not on KuCoin: an HF or UTA order is read only under the key it
-/// was placed with (`KucoinVenue::routed_ref`), so its key still waits.
+/// can only be read with) instead of waiting on it for ever. On KuCoin an HF or UTA order is read only under the key it
+/// was placed with (`KucoinVenue::routed_ref`), and an adopted one of no proven route may be one: those still wait; a
+/// classic order is read by any key of the account and is handed over.
 pub fn settling(c: &Connection, account: &Account, polled: bool) -> Result<bool, crate::engine::EngineError> {
-    let kucoin: bool = c.query_row("SELECT type = ?2 FROM exchanges WHERE id = ?1", rusqlite::params![account.exchange_id, crate::venue::kucoin::KUCOIN], |r| r.get(0)).optional()?.unwrap_or(false);
-    let polled = polled || kucoin;
     let mut stmt = c.prepare(&format!("SELECT b.id FROM bots b WHERE {} ORDER BY b.id", account.bots("b")))?;
     let ids = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
     for id in ids {
         let bot = crate::engine::model::load_bot(c, id)?;
         if bot.rust_placement().is_some() || (polled && !crate::engine::polling::waiting_ids(c, &bot)?.is_empty()) { return Ok(true); }
     }
-    Ok(false)
+    Ok(!polled && !routed(c, account)?.is_empty())
+}
+
+/// The bots of `account` (on KuCoin) with an order still waiting that only its placing key reads: an HF or UTA record, or
+/// an adopted order whose route is unproven (`reconcile::ORIGIN`). Empty on any other venue.
+pub fn routed(c: &Connection, account: &Account) -> Result<Vec<i64>, crate::engine::EngineError> {
+    let kucoin: bool = c.query_row("SELECT type = ?2 FROM exchanges WHERE id = ?1", rusqlite::params![account.exchange_id, crate::venue::kucoin::KUCOIN], |r| r.get(0)).optional()?.unwrap_or(false);
+    if !kucoin { return Ok(vec![]); }
+    let mut stmt = c.prepare(&format!("SELECT b.id FROM bots b WHERE {} ORDER BY b.id", account.bots("b")))?;
+    let ids = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+    let mut out = vec![];
+    for id in ids {
+        let bot = crate::engine::model::load_bot(c, id)?;
+        for (tx, _, _) in crate::engine::polling::waiting_ids(c, &bot)? {
+            let record = crate::venue::kucoin::order_record(c, tx).map_err(crate::engine::EngineError::Data)?;
+            let unproven = crate::app_config::get_plain(c, &format!("{}{tx}", crate::engine::reconcile::ORIGIN)).map_err(crate::engine::EngineError::Data)?
+                .is_some_and(|v| v.contains("\"unproven\""));
+            if record.as_ref().is_some_and(crate::venue::kucoin::routed) || unproven { out.push(id); break; }
+        }
+    }
+    Ok(out)
 }
 
 /// After a trading key's save on `account`: every bot of it with an order still polled asks for an open-orders refresh
@@ -60,17 +103,20 @@ pub fn settling(c: &Connection, account: &Account, polled: bool) -> Result<bool,
 /// `replaced`: the save changed an existing trading key's material, so the orders waiting now are marked unverified
 /// (`polling::UNVERIFIED_KEY`) until the new key identifies them; a first key or an identical repost marks nothing.
 pub fn refresh_polled(c: &Connection, account: &Account, replaced: bool) -> Result<(), crate::engine::EngineError> {
-    let mut stmt = c.prepare(&format!("SELECT b.id, b.user_id FROM bots b WHERE {} ORDER BY b.id", account.bots("b")))?;
-    let bots = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-    for (id, user) in bots {
-        let bot = crate::engine::model::load_bot(c, id)?;
-        if crate::engine::polling::waiting_ids(c, &bot)?.is_empty() { continue; }
-        // Recorded with the save or the save fails: a stopped bot's order is read again only through it.
-        if !crate::engine::polling::want_refresh(c, id, user)? { return Err(crate::engine::EngineError::Data(format!("bot {id}: no refresh request could be recorded"))); }
-        c.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{}', 1) WHERE id = ?1", crate::engine::polling::HANDOFF_KEY), [id])?;
-        // Every order waiting now, whatever an earlier key identified (A→B→C: C must identify them again).
-        if replaced { crate::engine::polling::set_unverified(c, id, &crate::engine::polling::waiting_ids(c, &bot)?.into_iter().map(|r| r.0).collect::<Vec<_>>())?; }
-    }
+    let mut stmt = c.prepare(&format!("SELECT b.id FROM bots b WHERE {} ORDER BY b.id", account.bots("b")))?;
+    let bots = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+    for id in bots { refresh_bot(c, id, replaced)?; }
+    Ok(())
+}
+/// `refresh_polled` for bot `id` alone (a Merge's bots whose trading key changes; a routed order's bot asked again).
+pub fn refresh_bot(c: &Connection, id: i64, replaced: bool) -> Result<(), crate::engine::EngineError> {
+    let bot = crate::engine::model::load_bot(c, id)?;
+    if crate::engine::polling::waiting_ids(c, &bot)?.is_empty() { return Ok(()); }
+    // Recorded with the save or the save fails: a stopped bot's order is read again only through it.
+    if !crate::engine::polling::want_refresh(c, id, bot.user_id)? { return Err(crate::engine::EngineError::Data(format!("bot {id}: no refresh request could be recorded"))); }
+    c.execute(&format!("UPDATE bots SET transient_data = json_set(transient_data, '$.{}', 1) WHERE id = ?1", crate::engine::polling::HANDOFF_KEY), [id])?;
+    // Every order waiting now, whatever an earlier key identified (A→B→C: C must identify them again).
+    if replaced { crate::engine::polling::set_unverified(c, id, &crate::engine::polling::waiting_ids(c, &bot)?.into_iter().map(|r| r.0).collect::<Vec<_>>())?; }
     Ok(())
 }
 
@@ -311,8 +357,12 @@ pub fn run(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, duplicate_
     let (sd, ss) = (rd.venue_ids(), rs.venue_ids());
     let exchange = rd.exchange_id;
 
-    // 1. In flight.
-    if in_flight(c, cipher, user, &[rd, rs])?.is_some() { return Err(Refusal::InFlight); }
+    // 1. In flight. An order still polled is no wait: it is handed to the kept trading key as a key replacement hands it
+    // (below). KuCoin's routed orders wait, their bots asked again by the caller so the wait ends; a standalone order of
+    // uncertain outcome waits (`in_flight_with`), its placing key kept meanwhile.
+    let held: Vec<i64> = [routed(c, &ad)?, routed(c, &as_)?].concat();
+    if !held.is_empty() { return Err(Refusal::Routed(held)); }
+    if in_flight_with(c, cipher, user, &[rd, rs], false)?.is_some() { return Err(Refusal::InFlight); }
     // Withdrawal keys: each live rule withdraws with its account's key as the withdrawal engine picks it
     // (`engine::model::withdrawal_key_id`); read now, and again on the merged key set below. D's rules step 5 drops beside
     // S's live one of their asset withdraw no more.
@@ -400,6 +450,23 @@ pub fn run(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, duplicate_
         let held: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM import_rows WHERE account_id = ?1)", [account], |r| r.get(0))?;
         if held { conflicts.push(format!("{KUCOIN_IMPORT}{}", identity::label(c, account)?.plain())); }
     }
+    // Withdrawal rules both hold for one type and asset: one rule only when its status, its settings and its destination
+    // (decrypted: two encryptions of one address are one address) agree; otherwise the user makes them match.
+    let mut q = c.prepare("SELECT x.status IS y.status, x.settings, y.settings, x.address, y.address, coalesce(a.symbol, '') FROM exchange_account_rules x \
+                           JOIN exchange_account_rules y ON y.account_id = ?2 AND y.type = x.type AND y.asset_id IS x.asset_id AND y.status <> 3 \
+                           LEFT JOIN assets a ON a.id = x.asset_id WHERE x.account_id = ?1 AND x.status <> 3 ORDER BY x.id")?;
+    type Pair = (bool, Option<String>, Option<String>, Option<String>, Option<String>, String);
+    let pairs: Vec<Pair> = q.query_map([d, s], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<Result<_, _>>()?;
+    drop(q);
+    let json = |t: &Option<String>| t.as_deref().map(|t| serde_json::from_str::<serde_json::Value>(t).unwrap_or_else(|_| serde_json::Value::String(t.into())));
+    let address = |t: &Option<String>| t.as_deref().map(|t| cipher.decrypt(t).map_err(|_| ()));
+    for (status, sd_, ss_, ad_, as2, symbol) in pairs {
+        let decrypted = (address(&ad_), address(&as2));
+        let same_address = !matches!(decrypted, (Some(Err(_)), _) | (_, Some(Err(_)))) && decrypted.0 == decrypted.1;
+        if !status || json(&sd_) != json(&ss_) || !same_address {
+            for account in [d, s] { conflicts.push(format!("{WITHDRAWAL_RULE}{account}:{symbol}")); }
+        }
+    }
     let plan = ledger(c, &sd, &ss)?;
     conflicts.extend(plan.conflicts.iter().cloned());
     if !conflicts.is_empty() { return Err(Refusal::Conflict(conflicts)); }
@@ -414,18 +481,41 @@ pub fn run(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, duplicate_
         out
     };
     let (keys_d, keys_s) = (keys_of(&ad)?, keys_of(&as_)?);
+    let of = |keys: &[(i64, i64, i64)], key_type: i64| -> Vec<(i64, i64)> { keys.iter().filter(|(_, t, _)| *t == key_type).map(|(id, _, st)| (*id, *st)).collect() };
+    // Each list is correct first, then by id: its first entry is its best.
+    let keep_of = |key_type: i64| match (of(&keys_s, key_type).first(), of(&keys_d, key_type).first()) {
+        (Some(&(ks, 1)), _) => Some(ks),
+        (_, Some(&(kd, 1))) => Some(kd),
+        (Some(&(ks, _)), _) => Some(ks),
+        (None, Some(&(kd, _))) => Some(kd),
+        (None, None) => None,
+    };
+    // The bots whose trading key changes (a bot trades with its account's lowest trading key, `model::credential_version`):
+    // their waiting orders are handed to the kept key after the move, as a key replacement hands them (#1225: one the kept
+    // key cannot identify is retired in the bot). A waiting order is never handed to a key that cannot answer for it.
+    let lowest = |keys: &[(i64, i64, i64)]| of(keys, 0).into_iter().map(|(id, _)| id).min();
+    let trading = keep_of(0);
+    let bots_of = |a: &Account| -> rusqlite::Result<Vec<i64>> {
+        let mut b = c.prepare(&format!("SELECT b.id FROM bots b WHERE {} ORDER BY b.id", a.bots("b")))?;
+        let out = b.query_map([], |r| r.get(0))?.collect();
+        out
+    };
+    let mut switching_bots = vec![];
+    if trading != lowest(&keys_d) { switching_bots.extend(bots_of(&ad)?); }
+    if trading != lowest(&keys_s) { switching_bots.extend(bots_of(&as_)?); }
+    let mut waiting = false;
+    for bot in &switching_bots { waiting |= !crate::engine::polling::waiting_ids(c, &crate::engine::model::load_bot(c, *bot)?)?.is_empty(); }
+    if waiting {
+        let usable = match trading {
+            Some(k) => c.query_row(&format!("SELECT k.status = 1 AND NOT {} FROM api_keys k WHERE k.id = ?1", identity::fenced_sql(c, "k")?), [k], |r| r.get::<_, bool>(0))?,
+            None => false,
+        };
+        if !usable { return Err(Refusal::TradingKey(s)); }
+    }
     let mut deleted = vec![];
     for key_type in [0, 1, 2] {
-        let of = |keys: &[(i64, i64, i64)]| -> Vec<(i64, i64)> { keys.iter().filter(|(_, t, _)| *t == key_type).map(|(id, _, st)| (*id, *st)).collect() };
-        let (mine, theirs) = (of(&keys_d), of(&keys_s));
-        // Each list is correct first, then by id: its first entry is its best.
-        let keep = match (theirs.first(), mine.first()) {
-            (Some(&(ks, 1)), _) => ks,
-            (_, Some(&(kd, 1))) => kd,
-            (Some(&(ks, _)), _) => ks,
-            (None, Some(&(kd, _))) => kd,
-            (None, None) => continue,
-        };
+        let (mine, theirs) = (of(&keys_d, key_type), of(&keys_s, key_type));
+        let Some(keep) = keep_of(key_type) else { continue };
         if mine.iter().any(|(id, _)| *id == keep) { move_key(c, keep, &as_)?; }
         for (id, _) in theirs.iter().chain(&mine).filter(|(id, _)| *id != keep) { remove_key(c, *id, Some(keep))?; deleted.push(*id); }
     }
@@ -480,6 +570,8 @@ pub fn run(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, duplicate_
     // 6. Orders, then standalone orders (their index is not unique).
     venue_ids::move_orders(c, &sd, &ss)?;
     c.execute("UPDATE rust_api_order_standalone SET account_id = ?2 WHERE account_id = ?1", [d, s])?;
+    // The handoff, now that the orders are the survivor's (`polling::waiting_ids` reads the bot's account).
+    for bot in &switching_bots { refresh_bot(c, *bot, true)?; }
 
     // 7. Ledger rows: every affected link cleared, the twins deleted (their membership with them), the rest moved, the
     // twins' merged metadata written, then the final links installed: no step meets a unique index its counterpart holds.
@@ -558,7 +650,8 @@ pub fn run(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, duplicate_
 }
 
 /// What of `accounts` is in flight, if anything: a bot settling an order; a queued or sending order (a bot's or a
-/// standalone one), a placed standalone order not found terminal or an unrecorded order still being recovered; a
+/// standalone one), a placed standalone order not found terminal, a standalone order of uncertain outcome
+/// (`uncertain_standalone`) or an unrecorded order still being recovered; a
 /// withdrawal intent of its rules or keys, or a recorder's withdrawal. Merge refuses on it; a key's replacement or
 /// removal too (#710 7a §1.1, D-KEY-REPLACE-WAITS), so no settlement runs through another wallet's key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -573,7 +666,8 @@ pub fn in_flight_with(c: &Connection, cipher: &crate::crypto::Cipher, user: i64,
     let ids = accounts.iter().map(|a| a.id.to_string()).collect::<Vec<_>>().join(", ");
     let all = |f: &dyn Fn(&Account) -> String| accounts.iter().map(|a| f(&a.account())).collect::<Vec<_>>().join(" OR ");
     let bots = format!("(SELECT b.id FROM bots b WHERE {})", all(&|a| a.bots("b")));
-    let standalone = accounts.iter().map(|a| format!("EXISTS({})", unsettled_standalone(a.id))).collect::<Vec<_>>().join(" OR ");
+    let standalone = accounts.iter().map(|a| format!("EXISTS({})", unsettled_standalone(a.id))).chain([format!("EXISTS({} AND s.account_id IN ({ids}))", uncertain_standalone())])
+        .collect::<Vec<_>>().join(" OR ");
     let orders = accounts.iter().map(|a| a.venue_ids().orders("t")).collect::<Vec<_>>().join(" OR ");
     let exchange = accounts.first().map_or(0, |a| a.exchange_id);
     let order: bool = c.query_row(&format!(
@@ -625,4 +719,231 @@ fn remove_key(c: &Connection, id: i64, keep: Option<i64>) -> rusqlite::Result<()
     c.execute("DELETE FROM exchange_account_credentials WHERE api_key_id = ?1", [id])?;
     c.execute("DELETE FROM exchange_account_keys WHERE api_key_id = ?1", [id])?;
     crate::venue::ibkr_account::forget(c, id)
+}
+
+/// SQL (alias `o`, `s`): a standalone order whose send may have reached its venue, still kept (`api_orders::uncertain`:
+/// within its hold): its account's keys are neither replaced nor removed, and a Merge waits (`in_flight_with`).
+pub fn uncertain_standalone() -> String {
+    format!("SELECT o.id FROM rust_api_orders o JOIN rust_api_order_standalone s ON s.order_id = o.id WHERE {}", crate::engine::api_orders::uncertain("o"))
+}
+
+/// What the pre-flight found: every placed standalone order settled at its venue (`Clear`), one still open or unread
+/// (`InFlight`), or one placed under another credential than its account's current trading key (`Unchecked`: the current
+/// key may be another wallet, whose answer is never taken for it), named by its account and its order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Preflight { Clear, InFlight, Unchecked(String, String) }
+
+/// One venue read of the pre-flight: standalone order `id`, read through `venue` by its stored route, under `version`.
+pub struct Read<V> { pub id: i64, order: crate::venue::OrderRef, venue: crate::venue::Handle<V>, version: crate::engine::model::CredentialVersion }
+
+/// The pre-flight's reads, or its answer without any (`preflight_reads`).
+pub type Reads<V> = Result<Vec<Read<V>>, Preflight>;
+/// The pre-flight's reads (PLAN-710-6 §6.1): every placed standalone order of accounts `d` and `s` not yet known terminal,
+/// each under its account's current trading key (`factory`). Err: the answer without any read (`InFlight`: one cannot be
+/// read now; `Unchecked`: placed under another credential).
+pub fn preflight_reads<F: crate::venue::VenueFactory>(c: &Connection, cipher: &crate::crypto::Cipher, factory: &F, d: i64, s: i64) -> Result<Reads<F::V>, crate::engine::EngineError> {
+    use crate::engine::EngineError;
+    use crate::venue::Venue;
+    let parse = |t: Option<String>| t.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let mut q = c.prepare(&format!("SELECT o.id, x.account_id, x.external_id, x.identity, x.order_snapshot, o.credential_version, o.created_at, o.side, o.amount \
+                                     FROM rust_api_orders o JOIN rust_api_order_standalone x ON x.order_id = o.id \
+                                     WHERE o.id IN ({} UNION {}) ORDER BY o.id", unsettled_standalone(d), unsettled_standalone(s)))?;
+    type Row = (i64, i64, Option<String>, Option<String>, Option<String>, Option<String>, String, String, String);
+    let orders: Vec<Row> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?.collect::<Result<_, _>>()?;
+    drop(q);
+    let mut reads = vec![];
+    for (id, account_id, external, identity_, snapshot, placed_under, placed_at, side, amount) in orders {
+        let Some(external) = external else { return Ok(Err(Preflight::InFlight)) };
+        // The cancel's route (bot_api::orders): the identity and snapshot stored at the claim.
+        let mut intent = parse(identity_).unwrap_or_else(|| serde_json::json!({}));
+        let snapshot = parse(snapshot).unwrap_or_default();
+        for field in ["symbol", "side", "limit"] { intent[field] = snapshot[field].clone(); }
+        let order = crate::venue::OrderRef { external_id: external, record: crate::venue::kucoin::record_of(&intent) };
+        let Some(account) = Account::by_id(c, account_id)? else { return Ok(Err(Preflight::InFlight)) };
+        let venue = crate::engine::run::venue_for_key(c, factory, cipher, account)?;
+        let Some(version) = venue.producer() else { return Ok(Err(Preflight::InFlight)) };
+        // Only the credential it was placed under speaks for it: its stamp names this key, and the key's material has not
+        // changed since it was placed (a re-encryption of the same material changes the stamp only:
+        // `identity::write_credential` records a real change).
+        let placed = parse(placed_under).and_then(|v| crate::engine::model::CredentialVersion::from_stamp(&v));
+        let changed: Option<String> = crate::app_config::get_plain(c, &identity::credential_changed_key(version.id)).map_err(EngineError::Data)?;
+        let same = placed.as_ref().is_some_and(|p| p.cache_stamp() == version.cache_stamp() || (p.id == version.id && changed.as_deref().is_none_or(|t| t < placed_at.as_str())));
+        if !same {
+            return Ok(Err(Preflight::Unchecked(identity::label(c, account_id)?.plain(), format!("{} {side} {amount}", placed_at.chars().take(10).collect::<String>()))));
+        }
+        reads.push(Read { id, order, venue, version });
+    }
+    Ok(Ok(reads))
+}
+
+/// The read's answer: the order's terminal status at its venue (filled, cancelled, rejected), None while open or unread.
+/// Bounded by the transport's total timeout; dropping it sends nothing more.
+pub async fn read_terminal<V: crate::venue::Venue>(read: &Read<V>, now: DateTime<Utc>) -> Option<&'static str> {
+    use crate::venue::{OrderStatus, Venue};
+    let answer = tokio::time::timeout(crate::venue::http::TOTAL_TIMEOUT, read.venue.order_with(&read.order, |_, _, _| Ok(true))).await;
+    // The poll's reading (`OrderState::settled`): a KuCoin zero-fill answer old enough is final.
+    match answer { Ok(Ok((states, _))) => match states.first().map(|o| o.clone().settled(now).status) {
+        Some(OrderStatus::Closed) => Some("filled"), Some(OrderStatus::Cancelled) => Some("cancelled"), Some(OrderStatus::Failed) => Some("rejected"), _ => None,
+    }, _ => None }
+}
+
+/// Records `terminal` for the read's order in a write fenced on the credential it was read under: false when that
+/// credential changed meanwhile (nothing written).
+pub fn record_read<V>(c: &Connection, read: &Read<V>, terminal: &str) -> Result<bool, crate::engine::EngineError> {
+    match crate::engine::model::credential_write(c, &Some(read.version.clone()), |tx| Ok(record_terminal(tx, read.id, terminal)?)) {
+        Ok(_) => Ok(true),
+        Err(crate::engine::EngineError::CredentialsChanged) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The whole pre-flight on one connection (the web's key saves, outside any lock): `runtime` blocks on each venue read.
+pub fn preflight<F: crate::venue::VenueFactory>(c: &Connection, cipher: &crate::crypto::Cipher, factory: &F, runtime: &tokio::runtime::Handle, d: i64, s: i64,
+                                               now: &dyn Fn() -> DateTime<Utc>) -> Result<Preflight, crate::engine::EngineError> {
+    let reads = match preflight_reads(c, cipher, factory, d, s)? { Ok(reads) => reads, Err(answer) => return Ok(answer) };
+    for read in &reads {
+        let Some(terminal) = runtime.block_on(read_terminal(read, now())) else { return Ok(Preflight::InFlight) };
+        if !record_read(c, read, terminal)? { return Ok(Preflight::InFlight); }
+    }
+    Ok(Preflight::Clear)
+}
+
+// ---- the automatic Merge (copies::Copies runs it) ----
+
+/// Why a proved pair waits on the user, kept per standing (`<d>:<s>:<since>`) so a reason never outlives the standing it
+/// was found on: `{kind, lines}`, shown in Settings. Not exported (derived), handed back as it is (2.x never reads it).
+pub const BLOCKED: &str = "rust_merge_blocked:";
+/// A stale pair's sync wakes, once an hour per standing, job and key (`<tag>:<job>:<key>`).
+pub const WAKE: &str = "rust_merge_wake:";
+/// When a pair was last tried (`<d>:<s>`): the oldest first, so slow pairs never starve the others.
+pub const TRIED: &str = "rust_merge_tried:";
+
+/// The standing's tag: its duplicate, survivor and entry time.
+pub fn standing_tag(c: &Connection, user: i64, d: i64) -> rusqlite::Result<Option<String>> {
+    Ok(identity::standing_of(c, user, d)?.map(|(s, _, since)| format!("{d}:{s}:{since}")))
+}
+
+/// Every user's standing pair `(user, d, s, standing tag)` a Merge may join by itself, least recently tried first: only a component of
+/// exactly two live accounts (a larger one waits, logged). Reasons and wakes of standings that are gone are swept.
+pub fn auto_pairs(c: &Connection) -> rusqlite::Result<Vec<(i64, i64, i64, String)>> {
+    if !identity::standings_ready(c)? { return Ok(vec![]); }
+    let mut q = c.prepare("SELECT x.user_id, x.duplicate_id, x.survivor_id, x.since, (SELECT count(*) FROM exchange_account_standings y WHERE y.survivor_id = x.survivor_id) \
+                           FROM exchange_account_standings x ORDER BY x.duplicate_id")?;
+    let rows: Vec<(i64, i64, i64, String, i64)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect::<Result<_, _>>()?;
+    drop(q);
+    let tags: Vec<String> = rows.iter().map(|(_, d, s, since, _)| format!("{d}:{s}:{since}")).collect();
+    let pairs: Vec<String> = rows.iter().map(|(_, d, s, _, _)| format!("{d}:{s}")).collect();
+    let mut q = c.prepare("SELECT key, value FROM app_configs WHERE key LIKE 'rust_merge_%'")?;
+    let kept: Vec<(String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    drop(q);
+    let mut tried = HashMap::new();
+    for (key, value) in kept {
+        let live = if let Some(tag) = key.strip_prefix(BLOCKED) { tags.iter().any(|t| t == tag) }
+            else if let Some(rest) = key.strip_prefix(WAKE) { tags.iter().any(|t| rest.starts_with(&format!("{t}:"))) }
+            else if let Some(pair) = key.strip_prefix(TRIED) { tried.insert(pair.to_string(), value); pairs.iter().any(|p| p == pair) }
+            else { true };
+        if !live { c.execute("DELETE FROM app_configs WHERE key = ?1", [&key])?; }
+    }
+    let mut out = vec![];
+    for (user, d, s, since, members) in rows {
+        if members != 1 {
+            crate::engine::log(&format!("[accounts] {} waits beside {} (user {user}): {} accounts are one; only a pair is joined by itself", identity::label(c, d)?.plain(), identity::label(c, s)?.plain(), members + 1));
+            continue;
+        }
+        out.push((tried.get(&format!("{d}:{s}")).cloned(), user, d, s, format!("{d}:{s}:{since}")));
+    }
+    out.sort();
+    Ok(out.into_iter().map(|(_, user, d, s, tag)| (user, d, s, tag)).collect())
+}
+
+/// The pair's attempt, stamped before any venue read: a pair cut short goes to the back.
+pub fn stamp_tried(c: &Connection, d: i64, s: i64, now: DateTime<Utc>) -> Result<(), String> {
+    crate::app_config::set_plain(c, &format!("{TRIED}{d}:{s}"), &crate::codec::format_time(now), now)
+}
+
+/// The pair waits on the user: `kind` and its `lines`, kept only while the standing `tag` it was found on is the pair's
+/// (another, or none: nothing kept).
+pub fn block(c: &Connection, user: i64, d: i64, tag: &str, kind: &str, lines: &[String], now: DateTime<Utc>) -> Result<(), String> {
+    if standing_tag(c, user, d).map_err(|e| e.to_string())?.as_deref() != Some(tag) { return Ok(()) }
+    unblock(c, d)?;
+    crate::app_config::set_plain(c, &format!("{BLOCKED}{tag}"), &serde_json::json!({"kind": kind, "lines": lines}).to_string(), now)
+}
+/// The pair no longer waits on the user (merged, gone, or waiting on something that settles by itself).
+pub fn unblock(c: &Connection, d: i64) -> Result<(), String> {
+    c.execute("DELETE FROM app_configs WHERE key LIKE ?1", [format!("{BLOCKED}{d}:%")]).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// A pair waiting on the user: duplicate, survivor, the refusal's kind, its lines.
+pub type Blocked = (i64, i64, String, Vec<String>);
+/// The user's pairs waiting on them, on their live standings.
+pub fn blocked(c: &Connection, user: i64) -> rusqlite::Result<Vec<Blocked>> {
+    let mut out = vec![];
+    for (d, s) in identity::duplicates(c, user)? {
+        let Some(tag) = standing_tag(c, user, d)? else { continue };
+        let Some(value) = crate::app_config::get_plain(c, &format!("{BLOCKED}{tag}")).map_err(rusqlite::Error::InvalidParameterName)? else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&value) else { continue };
+        let lines = v["lines"].as_array().map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        out.push((d, s, v["kind"].as_str().unwrap_or_default().to_string(), lines));
+    }
+    Ok(out)
+}
+
+/// Whether a stale pair's sync `job` of `key` is woken now: at most once an hour per standing, job and key.
+pub fn wake_due(c: &Connection, user: i64, d: i64, job: &str, key: i64, now: DateTime<Utc>) -> Result<bool, String> {
+    let Some(tag) = standing_tag(c, user, d).map_err(|e| e.to_string())? else { return Ok(false) };
+    let name = format!("{WAKE}{tag}:{job}:{key}");
+    let woke = crate::app_config::get_plain(c, &name)?.and_then(|t| crate::codec::parse_time(&t).ok());
+    if woke.is_some_and(|t| now - t < chrono::Duration::hours(1)) { return Ok(false); }
+    crate::app_config::set_plain(c, &format!("{WAKE}{tag}:{job}:{key}"), &crate::codec::format_time(now), now)?;
+    Ok(true)
+}
+
+/// What `auto_one` did.
+#[derive(Debug)]
+pub enum Auto {
+    /// Joined: what moved, and the kept keys' syncs to wake (key, ledger, balances).
+    Merged { merged: Merged, wakes: Vec<(i64, bool, bool)> },
+    /// No longer a standing pair.
+    Gone,
+    /// Nothing written.
+    Refused(Refusal),
+    /// The user's bots the merged account would leave unrunnable: nothing written.
+    Guard(crate::engine::eligibility::Refusal),
+}
+
+/// Duplicate `d` joins survivor `s` in one immediate transaction (`run`, then the user's eligibility guard), committed only
+/// when both hold, and only while the pair is still standing `tag` and its component still two accounts (checked under
+/// the lock: a third account found meanwhile waits, `auto_pairs`). Logged by the refusal's kind and size only: its lines
+/// name dates, amounts and assets.
+pub fn auto_one(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, d: i64, s: i64, tag: &str, now: DateTime<Utc>) -> Result<Auto, crate::engine::EngineError> {
+    let names = (identity::label(c, d)?.plain(), identity::label(c, s)?.plain());
+    let tx = crate::engine::model::immediate(c)?;
+    let members: i64 = tx.query_row("SELECT count(*) FROM exchange_account_standings WHERE survivor_id = ?1 OR survivor_id = ?2 OR duplicate_id = ?1", [s, d], |r| r.get(0))?;
+    if standing_tag(&tx, user, d)?.as_deref() != Some(tag) || members != 1 { return Ok(Auto::Gone); }
+    let merged = match run(&tx, cipher, user, d, s, now) {
+        Ok(None) => return Ok(Auto::Gone),
+        Ok(Some(merged)) => merged,
+        Err(Refusal::Db(e)) => return Err(e),
+        Err(refusal) => {
+            drop(tx);
+            crate::engine::log(&format!("[accounts] {} kept beside {} (user {user}): {}", names.0, names.1, refusal.summary()));
+            return Ok(Auto::Refused(refusal));
+        }
+    };
+    // Only this user's bots and rules decide: another user's neither block a Merge nor reach its answer.
+    if let Err(refusal) = crate::engine::eligibility::guard_user(&tx, cipher, user) {
+        drop(tx);
+        crate::engine::log(&format!("[accounts] {} kept beside {} (user {user}): {}", names.0, names.1, refusal.reason()));
+        return Ok(Auto::Guard(refusal));
+    }
+    // Only the keys the scheduler reads with (a trading key before a read-only one): a sync of another key would stamp the
+    // account's balances as a producer the freshness check does not expect.
+    let ledger = crate::sync::ledger_reading_keys(&tx).map_err(|e| crate::engine::EngineError::Data(e.0))?;
+    let balances = crate::sync::balance_reading_keys(&tx).map_err(|e| crate::engine::EngineError::Data(e.0))?;
+    let wakes = merged.kept_keys.iter().map(|k| (*k, ledger.contains(k), balances.contains(k))).collect();
+    unblock(&tx, d).map_err(crate::engine::EngineError::Data)?;
+    tx.execute("DELETE FROM app_configs WHERE key = ?1 OR key LIKE ?2", params![format!("{TRIED}{d}:{s}"), format!("{WAKE}{d}:%")])?;
+    tx.commit()?;
+    crate::engine::log(&format!("[accounts] {} merged into {} (user {user}): keys kept {:?}, removed {:?}", names.0, names.1, merged.kept_keys, merged.deleted_keys));
+    Ok(Auto::Merged { merged, wakes })
 }

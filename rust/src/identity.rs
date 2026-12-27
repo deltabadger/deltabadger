@@ -870,7 +870,7 @@ enum Reads { Agree, Differ, NotComparable }
 fn eng(e: crate::engine::EngineError) -> rusqlite::Error { rusqlite::Error::InvalidParameterName(format!("{e:?}")) }
 
 /// Whether this install stores standings (`exchange_account_standings`).
-fn standings_ready(c: &Connection) -> rusqlite::Result<bool> {
+pub(crate) fn standings_ready(c: &Connection) -> rusqlite::Result<bool> {
     Ok(numbered(c)? && crate::engine::rules::table_exists(c, "exchange_account_standings")?)
 }
 

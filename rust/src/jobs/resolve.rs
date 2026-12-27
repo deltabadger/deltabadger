@@ -15,7 +15,7 @@ pub fn all_with<C:Connect+Clone+'static,T:Transport+'static>(venues:C,api:Rc<Opt
             // AppPaths.tmp is the process's (the binary's env is the process env).
             if name==crate::tax::job::JOB {return Ok(crate::tax::job::job(feed.clone(),venues.clone(),crate::tax::job::tmp_dir(&|k|std::env::var(k).ok())));}
             // Woken after every completed ledger sync (sync::jobs), also where no scheduler registered it.
-            if name==crate::copies::JOB {return Ok(Box::new(crate::copies::Copies));}
+            if name==crate::copies::JOB {return Ok(Box::new(crate::copies::Copies::default()));}
             return super::reference::shared_jobs(api.clone()).into_iter().find(|job|job.spec().name==name).ok_or_else(||"unknown unscoped job".into());
         }
         let id=scope.and_then(|s|s.parse::<i64>().ok()).filter(|id|*id>0).ok_or("invalid job scope")?;

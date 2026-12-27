@@ -879,7 +879,14 @@ async fn t14_the_page_says_a_duplicate_is_left_out() {
     assert!(all.body.contains("data-grid--six"), "All keeps its figures");
     let own = get(&app, c, user, &format!("/tracker?account_id={}", two.id(1))).await;
     assert_eq!(own.status, 200);
-    assert!(own.body.contains("left out of your totals") && own.body.contains("/settings/api_keys"), "{}", cut(&own.body, "notice", 600));
+    assert!(own.body.contains("left out of your totals") && !own.body.contains("join them yet"), "it joins by itself: no link: {}", cut(&own.body, "notice", 600));
+    let tag = merge::standing_tag(c, user, two.id(1)).unwrap().unwrap();
+    merge::block(c, user, two.id(1), "other:1:2026-01-01", "conflict", &["x".into()], chrono::Utc::now()).unwrap();
+    assert!(common::two_accounts::blocked(c, user, two.id(1)).is_none(), "a reason found on another standing is never kept");
+    merge::block(c, user, two.id(1), &tag, "conflict", &["x".into()], chrono::Utc::now()).unwrap();
+    let own = get(&app, c, user, &format!("/tracker?account_id={}", two.id(1))).await;
+    assert!(own.body.contains("join them yet") && own.body.contains("/settings/api_keys"), "waiting on the user: Settings says why: {}", cut(&own.body, "notice", 800));
+    merge::unblock(c, two.id(1)).unwrap();
     assert!(!own.body.contains("data-grid--six"), "the notice replaces the duplicate's figures");
     // The survivor's key lacks a permission (its last sync says) and its import stopped: where the banner names it
     // (All), with plain-labelled buttons, the sync warning does not; on the duplicate's own scope, whose notice replaces
@@ -1100,16 +1107,16 @@ fn refused_unchanged(c: &Connection, two: &Two, what: &str) {
     assert_eq!(dump(c), before, "{what}: nothing changed");
 }
 
-/// T15: in flight, a Merge refuses and writes nothing: a placement intent on 2's bot, an open polled order on 1's bot, a
-/// withdrawal intent of 2's rule, a queued, taken or sending standalone order, a placed one the pre-flight has not seen
-/// end (the fence). A filled one does not block, and keeps its log, on S.
+/// T15: in flight, a Merge refuses and writes nothing: a placement intent on 2's bot, a withdrawal intent of 2's rule, a
+/// queued, taken or sending standalone order, a placed one the pre-flight has not seen end (the fence). A bot's order
+/// still polled is no wait (it is handed over with its bot); a filled standalone order does not block, and keeps its log,
+/// on S.
 #[test]
 fn t15_anything_in_flight_refuses_the_merge() {
     let cipher = seed::cipher();
     type Setup = fn(&Connection, &Two, &deltabadger::crypto::Cipher);
-    let setups: [(&str, Setup); 7] = [
+    let setups: [(&str, Setup); 6] = [
         ("placement intent on 2", |c, two, _| { c.execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rust_placement', json('{\"x\":1}')) WHERE id = ?1", [two.bots[1]]).unwrap(); }),
-        ("open polled order on 1", |c, two, _| { two.order(c, 0, "open-1", 0, Some(1)); }),
         ("withdrawal intent of 2's rule", |c, two, cipher| {
             let rule = two.rule(c, cipher, 1, two.seeded.btc, 0);
             c.execute("INSERT INTO rust_withdrawal_intents (owner, state, client_id, created_at, api_key_id, credential_digest, host, account_scope, key_identity, params_enc, fee_basis, budget, free_balance) \
@@ -1127,14 +1134,187 @@ fn t15_anything_in_flight_refuses_the_merge() {
     }
     let (_d, o, two) = duplicate();
     let c = &o.primary;
+    two.order(c, 0, "open-1", 0, Some(1));
+    assert!(merge_now(c, &two, two.id(1)).unwrap().is_some(), "an open polled order moves with its bot");
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
     let filled = two.standalone(c, 1, "done", Some(r#"{"kind":"placed","order_id":"F-1"}"#), Some("F-1"));
     assert_eq!(merge::record_terminal(c, filled, "filled").unwrap(), 1);
-    // An uncertain outcome the API already read (and forgot) is no barrier either (r3).
-    let ambiguous = two.standalone(c, 1, "done", Some(r#"{"kind":"ambiguous","errors":[]}"#), None);
-    deltabadger::engine::api_orders::forget(c, ambiguous).unwrap();
     assert!(merge_now(c, &two, two.id(1)).unwrap().is_some());
     let log = deltabadger::engine::api_orders::log_order(c, two.seeded.user_id, two.seeded.exchange_id, "F-1", None).unwrap().unwrap();
     assert_eq!(log.0.id, Some(two.id(0)), "the filled order's cancel log is S's");
+}
+
+/// r5 #1 / r6: a standalone order whose send may have reached the venue is kept with its account link until settled, and
+/// the Merge waits on it, its placing key kept: one the web answered `ambiguous` (the engine's timeout) and read, and a
+/// `sending` claim a restart cut off (`unknown`) once the startup sweep has run past its retention.
+#[test]
+fn uncertain_standalone_claims_keep_their_key_and_the_merge_waits() {
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
+    let recent = |hours: i64| deltabadger::codec::format_time(chrono::Utc::now() - chrono::Duration::hours(hours));
+    let timed_out = two.standalone(c, 1, "done", Some(r#"{"kind":"ambiguous","errors":["the exchange did not answer in time"]}"#), None);
+    c.execute("UPDATE rust_api_orders SET created_at = ?2, send_by = ?2 WHERE id = ?1", rusqlite::params![timed_out, recent(1)]).unwrap();
+    deltabadger::engine::api_orders::forget(c, timed_out).unwrap();
+    assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM rust_api_order_standalone WHERE order_id = {timed_out}")), 1, "kept after the web read it");
+    refused_unchanged(c, &two, "an unanswered send");
+    assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM api_keys WHERE id = {}", two.keys[1])), 1, "its placing key stays");
+
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
+    let cut_off = two.standalone(c, 1, "sending", None, None);
+    c.execute("UPDATE rust_api_orders SET created_at = '2026-01-01 00:00:00', send_by = ?2 WHERE id = ?1", rusqlite::params![cut_off, recent(23)]).unwrap();
+    deltabadger::engine::api_orders::sweep_at_start(c, chrono::Utc::now()).unwrap();
+    assert_eq!(one::<String>(c, &format!("SELECT json_extract(outcome, '$.kind') FROM rust_api_orders WHERE id = {cut_off}")), "unknown");
+    assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM rust_api_order_standalone WHERE order_id = {cut_off}")), 1, "kept by the sweep");
+    refused_unchanged(c, &two, "a send a restart cut off");
+    assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM api_keys WHERE id = {}", two.keys[1])), 1, "its placing key stays");
+    // Past its hold (`api_orders::UNCERTAIN_HOLD` after its send time) it is no barrier, and the next sweep forgets it.
+    c.execute("UPDATE rust_api_orders SET send_by = ?2 WHERE id = ?1", rusqlite::params![cut_off, recent(25)]).unwrap();
+    assert!(merge_now(c, &two, two.id(1)).unwrap().is_some(), "the merge proceeds");
+    deltabadger::engine::api_orders::sweep_at_start(c, chrono::Utc::now()).unwrap();
+    assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM rust_api_orders WHERE id = {cut_off}")), 0, "forgotten");
+}
+
+/// A third account gains a standing between the listing (`auto_pairs`) and the attempt: checked again under the lock, the
+/// component is no pair any more and nothing is merged.
+#[test]
+fn a_third_account_found_after_the_listing_stops_the_merge() {
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
+    for bot in two.bots { c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap(); }
+    let pairs = merge::auto_pairs(c).unwrap();
+    let (user, d, s, tag) = pairs.into_iter().next().expect("the pair");
+    let (third, _) = account_numbered(c, &two, 3);
+    c.execute("INSERT INTO exchange_account_standings (duplicate_id, survivor_id, user_id, exchange_id, since, basis) VALUES (?1, ?2, ?3, ?4, '2026-09-01 00:00:00', '{}')",
+              [third, s, user, two.seeded.exchange_id]).unwrap();
+    let before = dump(c);
+    assert!(matches!(merge::auto_one(c, &seed::cipher(), user, d, s, &tag, chrono::Utc::now()).unwrap(), merge::Auto::Gone));
+    assert_eq!(dump(c), before);
+    assert!(common::two_accounts::live(c, d));
+}
+
+/// The handoff: the bots whose trading key changes (a bot trades with its account's lowest trading key) have their
+/// waiting orders asked again under the kept key and marked unverified, a stopped bot's too; the others are untouched.
+/// Both choices of the kept trading key.
+#[test]
+fn the_bots_whose_trading_key_changes_hand_their_orders_over() {
+    let data = |c: &Connection, bot: i64, path: &str| one::<Option<String>>(c, &format!("SELECT CAST(json_extract(transient_data, '{path}') AS TEXT) FROM bots WHERE id = {bot}"));
+    // Both keys correct: S's stays; D's bot (stopped) switches to it.
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
+    for bot in two.bots { c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap(); }
+    two.order(c, 0, "open-1", 0, Some(1));
+    let o1 = two.order(c, 1, "open-2", 0, Some(1));
+    assert!(merge_now(c, &two, two.id(1)).unwrap().is_some());
+    assert!(data(c, two.bots[1], "$.rust_open_orders_wanted").is_some() && data(c, two.bots[1], "$.rust_open_orders_handoff").is_some());
+    assert!(data(c, two.bots[1], "$.rust_orders_unverified").is_some_and(|ids| ids.contains(&o1.to_string())));
+    assert!(data(c, two.bots[0], "$.rust_open_orders_handoff").is_none() && data(c, two.bots[0], "$.rust_orders_unverified").is_none(), "S's bot keeps its key");
+    // S's trading key incorrect (S read by a read-only key): D's moves; S's bot (stopped) switches to it, D's keeps its own.
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
+    for bot in two.bots { c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap(); }
+    typed_key(c, &two, 0, 2, 1);
+    c.execute("UPDATE api_keys SET status = 2 WHERE id = ?1", [two.keys[0]]).unwrap();
+    for n in 0..2 { two.fingerprint(c, n, Some("fp")); }
+    let s_order = two.order(c, 0, "open-1", 0, Some(1));
+    two.order(c, 1, "open-2", 0, Some(1));
+    let merged = merge_now(c, &two, two.id(1)).unwrap().unwrap();
+    assert!(merged.kept_keys.contains(&two.keys[1]), "{merged:?}");
+    assert!(data(c, two.bots[0], "$.rust_orders_unverified").is_some_and(|ids| ids.contains(&s_order.to_string())));
+    assert!(data(c, two.bots[1], "$.rust_open_orders_handoff").is_none(), "D's bot keeps its key");
+}
+
+/// r3 #1: on KuCoin a classic resting order is handed over as any other; an HF or UTA one (read only under the key it was
+/// placed with) keeps the pair waiting, nothing for the user to do, and the job asks its bot's orders again (a stopped
+/// bot's too), committed apart from the Merge, so the wait ends.
+#[tokio::test(flavor = "current_thread")]
+async fn a_kucoin_routed_order_keeps_the_pair_waiting() {
+    let (_d, o) = install();
+    let c = &o.primary;
+    let two = kucoin_pair(c);
+    two.order(c, 1, "classic-1", 0, Some(1));
+    assert!(merge_now(c, &two, two.id(1)).unwrap().is_some(), "a classic order is handed over");
+
+    let (_d, o) = install();
+    let c = &o.primary;
+    let two = kucoin_pair(c);
+    for bot in two.bots { c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap(); }
+    let hf = two.order(c, 1, "hf-1", 0, Some(1));
+    deltabadger::app_config::set_plain(c, &format!("{}{hf}", deltabadger::venue::kucoin::ORDER_RECORD),
+        r#"{"family":"ClassicHf","symbol":"BTC-EUR","sell":false,"limit":true,"host":"h","key_fingerprint":"k","deal_size":"0","deal_funds":"0"}"#, chrono::Utc::now()).unwrap();
+    let before = dump(c);
+    match merge_now(c, &two, two.id(1)) { Err(Refusal::Routed(bots)) => assert_eq!(bots, vec![two.bots[1]]), other => panic!("{other:?}") }
+    assert_eq!(dump(c), before);
+    common::two_accounts::run_copies(c, None).await;
+    assert!(common::two_accounts::live(c, two.id(1)) && common::two_accounts::blocked(c, two.seeded.user_id, two.id(1)).is_none());
+    let wanted = one::<Option<String>>(c, &format!("SELECT CAST(json_extract(transient_data, '$.rust_open_orders_wanted') AS TEXT) FROM bots WHERE id = {}", two.bots[1]));
+    assert!(wanted.is_some(), "its bot's orders are asked again");
+    assert!(one::<Option<String>>(c, &format!("SELECT CAST(json_extract(transient_data, '$.rust_orders_unverified') AS TEXT) FROM bots WHERE id = {}", two.bots[1])).is_none(), "under the same key: nothing to verify");
+}
+
+/// r4 #1: a waiting order is never handed to a trading key that cannot answer for it: both trading keys incorrect (each
+/// account read by a read-only key), a resting order on D's bot: kept, nothing moved, the survivor's key named.
+#[test]
+fn a_waiting_order_never_switches_to_a_broken_trading_key() {
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
+    for n in 0..2 { typed_key(c, &two, n, 2, 1); }
+    c.execute("UPDATE api_keys SET status = 2 WHERE id IN (?1, ?2)", [two.keys[0], two.keys[1]]).unwrap();
+    for n in 0..2 { two.fingerprint(c, n, Some("fp")); }
+    two.order(c, 1, "open-2", 0, Some(1));
+    let before = dump(c);
+    match merge_now(c, &two, two.id(1)) { Err(Refusal::TradingKey(s)) => assert_eq!(s, two.id(0)), other => panic!("{other:?}") }
+    assert_eq!(dump(c), before, "nothing moved");
+}
+
+/// r2 #1: withdrawal rules both accounts hold for one asset are one rule only when status, settings and destination agree
+/// (two encryptions of one address are one address); otherwise a conflict naming both, for the user to resolve.
+#[test]
+fn differing_withdrawal_rules_are_a_conflict() {
+    let cipher = seed::cipher();
+    type Change = fn(&Connection, i64);
+    let cases: [(&str, Change, bool); 5] = [
+        ("an identical rule, its address encrypted again", |c, rule| { c.execute("UPDATE exchange_account_rules SET address = ?2 WHERE id = ?1", rusqlite::params![rule, seed::cipher().encrypt("bc1-address")]).unwrap(); }, false),
+        ("the duplicate's paused", |c, rule| { c.execute("UPDATE exchange_account_rules SET status = 1 WHERE id = ?1", [rule]).unwrap(); }, true),
+        ("the survivor's paused", |c, rule| { c.execute("UPDATE exchange_account_rules SET status = 1 WHERE id <> ?1", [rule]).unwrap(); }, true),
+        ("other settings", |c, rule| { c.execute("UPDATE exchange_account_rules SET settings = '{\"max_fee\":1}' WHERE id = ?1", [rule]).unwrap(); }, true),
+        ("another address", |c, rule| { c.execute("UPDATE exchange_account_rules SET address = ?2 WHERE id = ?1", rusqlite::params![rule, seed::cipher().encrypt("bc1-other")]).unwrap(); }, true),
+    ];
+    for (what, change, conflict) in cases {
+        let (_d, o, two) = duplicate();
+        let c = &o.primary;
+        two.rule(c, &cipher, 0, two.seeded.btc, 0);
+        let rule = two.rule(c, &cipher, 1, two.seeded.btc, 0);
+        change(c, rule);
+        let before = dump(c);
+        match merge_now(c, &two, two.id(1)) {
+            Err(Refusal::Conflict(rows)) if conflict => {
+                assert_eq!(rows, [format!("{}{}:BTC", merge::WITHDRAWAL_RULE, two.id(1)), format!("{}{}:BTC", merge::WITHDRAWAL_RULE, two.id(0))], "{what}");
+                assert_eq!(dump(c), before, "{what}");
+            }
+            Ok(Some(_)) if !conflict => {}
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+/// r5 #6: three accounts proved one are not joined by themselves (only a pair is); each duplicate stays left out of the
+/// figures.
+#[tokio::test(flavor = "current_thread")]
+async fn three_proved_accounts_wait() {
+    let (_d, o, two) = duplicate();
+    let c = &o.primary;
+    let (third, _) = account_numbered(c, &two, 3);
+    common::two_accounts::stamp_ledgers(c, two.seeded.user_id);
+    common::two_accounts::confirm(c, third, Some("fp"));
+    common::two_accounts::fresh(c, two.seeded.user_id, two.seeded.exchange_id, &common::two_accounts::now_text());
+    identity::reconsider(c, two.seeded.user_id, two.seeded.exchange_id, chrono::Utc::now()).unwrap();
+    assert_eq!(identity::duplicate_ids(c, two.seeded.user_id).unwrap().len(), 2, "a component of three");
+    assert!(merge::auto_pairs(c).unwrap().is_empty());
+    common::two_accounts::run_copies(c, None).await;
+    assert!(common::two_accounts::live(c, two.id(1)) && common::two_accounts::live(c, third));
+    assert_eq!(identity::duplicate_ids(c, two.seeded.user_id).unwrap().len(), 2, "both still left out of the figures");
 }
 
 /// T17/T18: both keys correct: 2's goes, 1's stays; 1's incorrect and 2's correct: 2's moves (no membership), 1's goes and
@@ -1435,56 +1615,59 @@ async fn t13_t25_the_tombstone_chains_and_the_handback() {
     assert!(refusing, "2's memberships keep refusing");
 }
 
-/// T26: the Merge row shows only while a duplicate exists; the confirm posts; success replaces `api_keys` with the flash,
-/// a refusal is a 422 flash naming the rows.
+/// T26: Settings offers no Merge: a duplicate joins by itself, and its row shows (with the reason) only while it waits on
+/// the user; the tracker's notice links there only then.
 #[tokio::test(flavor = "current_thread")]
-async fn t26_settings_offers_merge_while_a_duplicate_exists() {
+async fn t26_settings_shows_a_duplicate_only_while_it_waits_on_the_user() {
     let (dir, o) = install();
     let c = &o.primary;
     let two = Two::kraken(c, &seed::cipher());
     let user = two.seeded.user_id;
     let app = web_app(dir.path(), c);
     let page = get(&app, c, user, "/settings/api_keys").await;
-    assert!(!page.body.contains("merge_account"), "no duplicate, no row");
+    assert!(!page.body.contains("data-duplicate-account") && !page.body.contains("merge_account"), "no duplicate, no row");
+    common::two_accounts::stamp_ledgers(c, user);
     two.fingerprint(c, 0, Some("fp"));
     two.fingerprint(c, 1, Some("fp"));
     let page = get(&app, c, user, "/settings/api_keys").await;
-    assert!(page.body.contains("Kraken<sup>2</sup> is the same exchange account as Kraken<sup>1</sup>.") && page.body.contains(&format!("/settings/merge_account/{}", two.id(1))),
-            "{}", cut(&page.body, "api_keys", 1500));
-    // A conflict: a 422 flash naming the rows.
+    assert!(!page.body.contains("data-duplicate-account") && !page.body.contains("merge_account"), "a duplicate that joins by itself: no row, no button");
+    // A conflict: the row names the records, and nothing is offered but making them match.
     two.order(c, 0, common::two_accounts::SHARED_ORDER, 0, Some(2));
     two.order(c, 1, common::two_accounts::SHARED_ORDER, 0, Some(2));
-    let mut b = on_settings(&app, c, user).await;
-    let path = format!("/settings/merge_account/{}", two.id(1));
-    let survivor = two.id(0).to_string();
-    let form: &[(&str, &str)] = &[("survivor_id", &survivor)];
-    common::two_accounts::fresh(c, two.seeded.user_id, two.seeded.exchange_id, "2026-09-20 11:59:00");
-    let refused = b.send(&app, "POST", &path, Some(form), common::web::Csrf::Header, &[("Accept", "text/vnd.turbo-stream.html")]).await;
-    assert_eq!(refused.status, 422, "{}", &refused.body[..refused.body.len().min(600)]);
-    assert!(refused.body.contains("disagree on these records") && refused.body.contains("2026-09-02 buy"), "{}", refused.body);
+    common::two_accounts::fresh(c, user, two.seeded.exchange_id, &common::two_accounts::now_text());
+    identity::reconsider(c, user, two.seeded.exchange_id, chrono::Utc::now()).unwrap();
+    common::two_accounts::run_copies(c, None).await;
+    let page = get(&app, c, user, "/settings/api_keys").await;
+    let row = cut(&page.body, "data-duplicate-account", 1200);
+    assert!(row.contains("disagree on these records") && row.contains("2026-09-02 buy") && row.contains("joins them on its own"), "{row}");
+    assert!(!page.body.contains("merge_account") && !row.contains("<button"), "{row}");
+    let tracker = get(&app, c, user, "/tracker").await;
+    assert!(tracker.body.contains("can&#39;t join them yet") || tracker.body.contains("can't join them yet"), "{}", cut(&tracker.body, "notice__line", 600));
     c.execute("DELETE FROM transactions", []).unwrap();
     c.execute("DELETE FROM exchange_account_transactions", []).unwrap();
-    let merged = b.send(&app, "POST", &path, Some(form), common::web::Csrf::Header, &[("Accept", "text/vnd.turbo-stream.html")]).await;
-    assert_eq!(merged.status, 200, "{}", &merged.body[..merged.body.len().min(600)]);
-    assert!(merged.body.contains("action=\"replace\" target=\"api_keys\"") && merged.body.contains("was merged into"), "{}", merged.body);
-    assert_eq!(b.send(&app, "POST", &path, Some(form), common::web::Csrf::Header, &[]).await.status, 404, "no longer a duplicate");
+    common::two_accounts::fresh(c, user, two.seeded.exchange_id, &common::two_accounts::now_text());
+    assert_eq!(common::two_accounts::run_copies(c, None).await.0, deltabadger::jobs::Outcome::Done);
+    let page = get(&app, c, user, "/settings/api_keys").await;
+    assert!(!page.body.contains("data-duplicate-account"), "merged: no row");
+    assert!(!common::two_accounts::live(c, two.id(1)));
+    // The endpoint is gone.
+    let mut b = on_settings(&app, c, user).await;
+    let gone = b.send(&app, "POST", &format!("/settings/merge_account/{}", two.id(1)), Some(&[("survivor_id", "1")]), common::web::Csrf::Header, &[]).await.status;
+    assert!(gone >= 400, "{gone}");
 }
 
-/// A Merge of two Binance accounts not read lately asks each reader's next ledger sync to read every pair; a later press
-/// keeps the first request's time. Another venue's every sync is whole: nothing is asked.
+/// A stale pair's merge asks each reader's next ledger sync to read every pair on Binance; a later run within the hour asks
+/// nothing again and keeps the first request's time. Another venue's every sync is whole: nothing is asked.
 #[tokio::test(flavor = "current_thread")]
 async fn a_stale_merge_wants_a_wide_binance_read() {
     for (binance_venue, wanted) in [(true, 2), (false, 0)] {
-        let (dir, o, two) = if binance_venue { binance() } else { duplicate() };
+        let (_dir, o, two) = if binance_venue { binance() } else { duplicate() };
         let c = &o.primary;
         for bot in two.bots { c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap(); }
-        let app = web_app(dir.path(), c);
-        let mut b = on_settings(&app, c, two.seeded.user_id).await;
-        let survivor = two.id(0).to_string();
         let mut first = None;
         for _ in 0..2 {
-            let refused = b.send(&app, "POST", &format!("/settings/merge_account/{}", two.id(1)), Some(&[("survivor_id", &survivor)]), common::web::Csrf::Header, &[("Accept", "text/vnd.turbo-stream.html")]).await;
-            assert_eq!(refused.status, 422, "{}", &refused.body[..refused.body.len().min(600)]);
+            common::two_accounts::run_copies(c, None).await;
+            assert!(common::two_accounts::live(c, two.id(1)));
             let rows: Vec<(String, String)> = c.prepare("SELECT key, value FROM app_configs WHERE key LIKE 'rust_sync.binance_wide_wanted:%' ORDER BY key").unwrap()
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
             assert_eq!(rows.len(), wanted, "{rows:?}");
@@ -1493,65 +1676,38 @@ async fn a_stale_merge_wants_a_wide_binance_read() {
     }
 }
 
-/// T15 (r2): the pre-flight reads a placed standalone order from its venue: resting (`new`) refuses with nothing changed;
-/// once the venue says `filled`, the order is recorded terminal and the Merge goes through, its log on S.
+/// A reason kept for a standing that is gone (another standing of the pair entered since) is never shown, and the next
+/// run sweeps it.
 #[tokio::test(flavor = "current_thread")]
-async fn t15_the_preflight_reads_a_resting_order_from_its_venue() {
-    use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
-    let (dir, o) = install();
+async fn a_reason_of_a_removed_standing_is_not_shown() {
+    let (_d, o, two) = duplicate();
     let c = &o.primary;
-    let kraken = Two::kraken(c, &seed::cipher());
-    let alpaca = Two::venue(c, &seed::cipher(), &kraken.seeded, "Exchanges::Alpaca", "Alpaca");
-    alpaca.fingerprint(c, 0, Some("fp"));
-    alpaca.fingerprint(c, 1, Some("fp"));
-    // The fixture's EUR-quoted bots cannot run on Alpaca (the eligibility guard refuses any write while they are scheduled).
-    for bot in alpaca.bots { c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap(); }
-    let order = alpaca.standalone(c, 1, "done", Some(r#"{"kind":"placed","order_id":"L-1"}"#), Some("L-1"));
-    let server = MockServer::start().await;
-    let answer = |status: &str| ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "L-1", "client_order_id": "c", "status": status, "symbol": "BTC/EUR",
-        "side": "buy", "type": "limit", "order_type": "limit", "qty": "0.001", "filled_qty": if status == "filled" { "0.001" } else { "0" }, "filled_avg_price": if status == "filled" { Some("60000") } else { None },
-        "limit_price": "60000", "asset_class": "crypto"}));
-    Mock::given(matchers::method("GET")).and(matchers::path("/v2/orders/L-1")).respond_with(answer("new")).up_to_n_times(1).mount(&server).await;
-    Mock::given(matchers::method("GET")).and(matchers::path("/v2/orders/L-1")).respond_with(answer("filled")).mount(&server).await;
-    c.execute("UPDATE users SET setup_completed = 1, confirmed_at = '2026-01-01'", []).unwrap();
-    let uri = server.uri();
-    let app = common::web::app(dir.path(), "engine-test-secret", common::web::TestClock::at("2026-09-20T12:00:00Z"))
-        .with_settings_key_boundary(deltabadger::venue::alpaca::Hosts { paper: uri.clone(), live: uri.clone(), data: uri }, deltabadger::web::settings::keys::logger()).unwrap();
-    app.attach_jobs(deltabadger::jobs::Wakers::default()).unwrap();
-    let mut b = on_settings(&app, c, alpaca.seeded.user_id).await;
-    let path = format!("/settings/merge_account/{}", alpaca.id(1));
-    let survivor = alpaca.id(0).to_string();
-    let form: &[(&str, &str)] = &[("survivor_id", &survivor)];
-    common::two_accounts::fresh(c, alpaca.seeded.user_id, alpaca.seeded.exchange_id, "2026-09-20 11:59:00");
-    let before = dump(c);
-    let resting = b.send(&app, "POST", &path, Some(form), common::web::Csrf::Header, &[("Accept", "text/vnd.turbo-stream.html")]).await;
-    assert_eq!(resting.status, 422, "{}", &resting.body[..resting.body.len().min(600)]);
-    assert!(resting.body.contains("still in flight"), "{}", resting.body);
-    assert_eq!(dump(c), before, "nothing changed");
-    let merged = b.send(&app, "POST", &path, Some(form), common::web::Csrf::Header, &[("Accept", "text/vnd.turbo-stream.html")]).await;
-    assert_eq!(merged.status, 200, "{}", merged.body.rsplit("</button>").next().unwrap_or_default());
-    let terminal: String = c.query_row("SELECT json_extract(outcome, '$.terminal') FROM rust_api_orders WHERE id = ?1", [order], |r| r.get(0)).unwrap();
-    assert_eq!(terminal, "filled");
-    assert_eq!(one::<i64>(c, &format!("SELECT account_id FROM rust_api_order_standalone WHERE order_id = {order}")), alpaca.id(0), "its log is S's");
-    common::drop_mock_server(server).await;
+    let user = two.seeded.user_id;
+    deltabadger::app_config::set_plain(c, &format!("{}{}:{}:2026-01-01 00:00:00", merge::BLOCKED, two.id(1), two.id(0)), r#"{"kind":"conflict","lines":["old"]}"#, chrono::Utc::now()).unwrap();
+    assert!(common::two_accounts::blocked(c, user, two.id(1)).is_none(), "not this standing's");
+    merge::auto_pairs(c).unwrap();
+    assert_eq!(one::<i64>(c, "SELECT count(*) FROM app_configs WHERE key LIKE 'rust_merge_blocked:%'"), 0, "swept");
 }
 
-/// T27: the eight keys are in every locale, each its own, with the arguments it names.
+/// T27: the duplicate's keys are in every locale, each its own, with the arguments it names; the Merge offer's are gone.
 #[test]
-fn t27_every_locale_has_the_eight_keys() {
-    let keys = [("tracker.duplicate_account_html", &["duplicate", "survivor"][..]), ("tracker.merge_in_settings", &[][..]),
-                ("settings.accounts.duplicate_html", &["duplicate", "survivor"][..]), ("settings.accounts.merge", &[][..]),
-                ("settings.accounts.confirm_merge_html", &["duplicate", "survivor"][..]), ("settings.accounts.merged_html", &["duplicate", "survivor"][..]),
-                ("settings.accounts.merge_in_flight_html", &["duplicate", "survivor"][..]), ("settings.accounts.merge_conflict_html", &["duplicate", "survivor", "rows"][..]),
+fn t27_every_locale_has_the_duplicate_keys() {
+    let keys = [("tracker.duplicate_account_html", &["duplicate", "survivor"][..]), ("tracker.merge_blocked", &[][..]),
+                ("settings.accounts.duplicate_html", &["duplicate", "survivor"][..]), ("settings.accounts.merge_conflict_html", &["duplicate", "survivor", "rows"][..]),
                 ("settings.accounts.merge_withdrawal_key_html", &["duplicate", "survivor", "rules"][..]), ("settings.accounts.merge_foreign_order", &[][..]),
-                ("settings.accounts.merge_order_unchecked_html", &["account", "rows"][..])];
+                ("settings.accounts.merge_order_unchecked_html", &["account", "rows"][..]), ("settings.accounts.merge_unreadable_html", &["account"][..]),
+                ("settings.accounts.merge_trading_key_html", &["duplicate", "survivor"][..]), ("settings.accounts.merge_kucoin_import", &["account"][..])];
     let all = deltabadger::web::i18n::all();
     let text = |locale: &str, key: &str| all.iter().find(|(k, _)| *k == format!("{locale}.{key}")).map(|(_, v)| v.to_string()).unwrap_or_else(|| panic!("{locale}.{key} missing"));
     for locale in deltabadger::web::locale::LOCALES {
         for (key, args) in keys {
             let t = text(locale, key);
             for arg in args { assert!(t.contains(&format!("%{{{arg}}}")), "{locale}.{key}: {t}"); }
-            if locale != "en" && key != "settings.accounts.merge" { assert_ne!(t, text("en", key), "{locale}.{key} is its own"); }
+            if locale != "en" { assert_ne!(t, text("en", key), "{locale}.{key} is its own"); }
+        }
+        for gone in ["tracker.merge_in_settings", "settings.accounts.merge", "settings.accounts.confirm_merge_html", "settings.accounts.merged_html",
+                     "settings.accounts.merge_in_flight_html", "settings.accounts.merge_checking_html"] {
+            assert!(!all.iter().any(|(k, _)| *k == format!("{locale}.{gone}")), "{locale}.{gone} is gone");
         }
     }
 }
@@ -2410,22 +2566,6 @@ fn r6_the_kucoin_restore_shape() {
     assert!(merge_now(c, &two, two.id(1)).unwrap().is_some(), "the twins are one fill");
 }
 
-/// #9: the confirm posts the survivor; one that is no longer the derived survivor is a 404, nothing changed.
-#[tokio::test(flavor = "current_thread")]
-async fn r6_the_posted_survivor_must_be_the_derived_one() {
-    let (dir, o, two) = duplicate();
-    let c = &o.primary;
-    let third = two.third(c).id.unwrap();
-    let app = web_app(dir.path(), c);
-    common::two_accounts::fresh(c, two.seeded.user_id, two.seeded.exchange_id, "2026-09-20 11:59:00");
-    let mut b = on_settings(&app, c, two.seeded.user_id).await;
-    let before = dump(c);
-    let answer = b.send(&app, "POST", &format!("/settings/merge_account/{}", two.id(1)), Some(&[("survivor_id", &third.to_string())]), common::web::Csrf::Header,
-                        &[("Accept", "text/vnd.turbo-stream.html")]).await;
-    assert_eq!(answer.status, 404, "{}", &answer.body[..answer.body.len().min(400)]);
-    assert_eq!(dump(c), before);
-}
-
 /// An account no key can read the balances of: no sync can make it fresh, so Merge refuses naming it, never "try again".
 #[test]
 fn l6_an_account_no_key_can_read_refuses_naming_it() {
@@ -2742,11 +2882,11 @@ fn alpaca(c: &Connection, kraken: &Two, scheduled: bool) -> Two {
 }
 
 /// R8 #3: a standalone order placed under another credential than the account's current trading key is never read
-/// with that key: Merge refuses as in flight, naming it, and the order is not marked terminal.
+/// with that key: the pair waits on the user, the reason naming the account as text, and the order is not marked terminal.
 #[tokio::test(flavor = "current_thread")]
 async fn r8_an_order_placed_under_another_credential_is_not_checked() {
     use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
-    let (dir, o) = install();
+    let (_dir, o) = install();
     let c = &o.primary;
     let kraken = Two::kraken(c, &seed::cipher());
     let alpaca = alpaca(c, &kraken, false);
@@ -2759,27 +2899,26 @@ async fn r8_an_order_placed_under_another_credential_is_not_checked() {
     Mock::given(matchers::method("GET")).and(matchers::path("/v2/orders/L-1")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "L-1",
         "client_order_id": "c", "status": "filled", "symbol": "BTC/EUR", "side": "buy", "type": "limit", "order_type": "limit", "qty": "0.001", "filled_qty": "0.001",
         "filled_avg_price": "60000", "limit_price": "60000", "asset_class": "crypto"}))).mount(&server).await;
-    c.execute("UPDATE users SET setup_completed = 1, confirmed_at = '2026-01-01'", []).unwrap();
-    let uri = server.uri();
-    let app = common::web::app(dir.path(), "engine-test-secret", common::web::TestClock::at("2026-09-20T12:00:00Z"))
-        .with_settings_key_boundary(deltabadger::venue::alpaca::Hosts { paper: uri.clone(), live: uri.clone(), data: uri }, deltabadger::web::settings::keys::logger()).unwrap();
-    app.attach_jobs(deltabadger::jobs::Wakers::default()).unwrap();
-    let mut b = on_settings(&app, c, alpaca.seeded.user_id).await;
-    let survivor = alpaca.id(0).to_string();
-    let answer = b.send(&app, "POST", &format!("/settings/merge_account/{}", alpaca.id(1)), Some(&[("survivor_id", &survivor)]), common::web::Csrf::Header,
-                        &[("Accept", "text/vnd.turbo-stream.html")]).await;
-    assert_eq!(answer.status, 422, "{}", &answer.body[..answer.body.len().min(600)]);
-    assert!(answer.body.contains("can&#39;t check it with its current key") || answer.body.contains("can't check it with its current key"), "{}", answer.body);
-    assert!(answer.body.contains("Alpaca 2"), "the account as text");
+    common::two_accounts::run_copies(c, mock_venues(c, &server)).await;
+    let (kind, lines) = common::two_accounts::blocked(c, alpaca.seeded.user_id, alpaca.id(1)).expect("waits on the user");
+    assert_eq!(kind, "unchecked");
+    assert_eq!(lines.first().map(String::as_str), Some("Alpaca 2"), "the account as text: {lines:?}");
+    assert!(common::two_accounts::live(c, alpaca.id(1)));
     assert!(one::<Option<String>>(c, &format!("SELECT json_extract(outcome, '$.terminal') FROM rust_api_orders WHERE id = {order}")).is_none());
     common::drop_mock_server(server).await;
 }
 
+/// The job's venues, every Alpaca host `server`.
+fn mock_venues(c: &Connection, server: &wiremock::MockServer) -> Option<deltabadger::venue::alpaca::LiveFactory> {
+    let uri = server.uri();
+    Some(deltabadger::venue::alpaca::LiveFactory::for_install(c, &seed::cipher()).on_hosts(deltabadger::venue::alpaca::Hosts { paper: uri.clone(), live: uri.clone(), data: uri }))
+}
+
 /// R8 #8: the eligibility guard a Merge runs is scoped to the merging user's bots: another user's bot that this build
-/// cannot run neither blocks the Merge nor reaches its answer.
+/// cannot run neither blocks the Merge nor reaches its record.
 #[tokio::test(flavor = "current_thread")]
 async fn r8_another_users_bot_never_blocks_or_reaches_a_merge() {
-    let (dir, o) = install();
+    let (_dir, o) = install();
     let c = &o.primary;
     let kraken = Two::kraken(c, &seed::cipher());
     let alpaca = alpaca(c, &kraken, false);
@@ -2788,16 +2927,26 @@ async fn r8_another_users_bot_never_blocks_or_reaches_a_merge() {
     // The fixture's other EUR bot on Alpaca, scheduled, now another user's: this build cannot run it.
     let foreign = seed::insert_bot(c, &alpaca.seeded, &seed::BotSpec::weekly(60.0, "2026-09-01 10:00:00"));
     c.execute("UPDATE bots SET user_id = ?2 WHERE id = ?1", [foreign, other]).unwrap();
-    let app = web_app(dir.path(), c);
-    common::two_accounts::fresh(c, alpaca.seeded.user_id, alpaca.seeded.exchange_id, "2026-09-20 11:59:00");
-    let mut b = on_settings(&app, c, alpaca.seeded.user_id).await;
-    let survivor = alpaca.id(0).to_string();
-    let answer = b.send(&app, "POST", &format!("/settings/merge_account/{}", alpaca.id(1)), Some(&[("survivor_id", &survivor)]), common::web::Csrf::Header,
-                        &[("Accept", "text/vnd.turbo-stream.html")]).await;
-    assert_eq!(answer.status, 200, "{}", answer.body.rsplit("</button>").next().unwrap_or_default());
-    assert!(!answer.body.contains(&format!("bot {foreign}")), "{}", answer.body);
-    assert!(answer.body.contains("Alpaca 2"), "the names as text in the flash");
+    common::two_accounts::fresh(c, alpaca.seeded.user_id, alpaca.seeded.exchange_id, &common::two_accounts::now_text());
+    identity::reconsider(c, alpaca.seeded.user_id, alpaca.seeded.exchange_id, chrono::Utc::now()).unwrap();
+    assert_eq!(common::two_accounts::run_copies(c, None).await.0, deltabadger::jobs::Outcome::Done);
+    assert!(!common::two_accounts::live(c, alpaca.id(1)), "merged");
+    assert!(common::two_accounts::blocked(c, alpaca.seeded.user_id, alpaca.id(1)).is_none());
     assert!(deltabadger::engine::eligibility::guard(c, &seed::cipher(), None).is_err(), "the install-wide guard still refuses");
+}
+
+/// The user's own bot the merged account could not run: the pair waits on the user, the guard's line kept for Settings.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_the_merged_account_cannot_run_waits_on_the_user() {
+    let (_dir, o) = install();
+    let c = &o.primary;
+    let kraken = Two::kraken(c, &seed::cipher());
+    let alpaca = alpaca(c, &kraken, true);
+    common::two_accounts::fresh(c, alpaca.seeded.user_id, alpaca.seeded.exchange_id, &common::two_accounts::now_text());
+    identity::reconsider(c, alpaca.seeded.user_id, alpaca.seeded.exchange_id, chrono::Utc::now()).unwrap();
+    common::two_accounts::run_copies(c, None).await;
+    assert!(common::two_accounts::live(c, alpaca.id(1)));
+    assert_eq!(common::two_accounts::blocked(c, alpaca.seeded.user_id, alpaca.id(1)).map(|b| b.0).as_deref(), Some("guard"));
 }
 
 // ---- the stored standing (PLAN-710-6 §5.1 r9) ----
@@ -3074,7 +3223,7 @@ fn r9_status_transitions_and_passphrases_are_key_events() {
 async fn r9_identical_material_keeps_its_ciphertext_and_its_orders_checkable() {
     use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
     let cipher = seed::cipher();
-    let (dir, o) = install();
+    let (_dir, o) = install();
     let c = &o.primary;
     let kraken = Two::kraken(c, &cipher);
     let alpaca = alpaca(c, &kraken, false);
@@ -3089,16 +3238,9 @@ async fn r9_identical_material_keeps_its_ciphertext_and_its_orders_checkable() {
     Mock::given(matchers::method("GET")).and(matchers::path("/v2/orders/L-1")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "L-1",
         "client_order_id": "c", "status": "filled", "symbol": "BTC/EUR", "side": "buy", "type": "limit", "order_type": "limit", "qty": "0.001", "filled_qty": "0.001",
         "filled_avg_price": "60000", "limit_price": "60000", "asset_class": "crypto"}))).mount(&server).await;
-    c.execute("UPDATE users SET setup_completed = 1, confirmed_at = '2026-01-01'", []).unwrap();
-    let uri = server.uri();
-    let app = common::web::app(dir.path(), "engine-test-secret", common::web::TestClock::at("2026-09-20T12:00:00Z"))
-        .with_settings_key_boundary(deltabadger::venue::alpaca::Hosts { paper: uri.clone(), live: uri.clone(), data: uri }, deltabadger::web::settings::keys::logger()).unwrap();
-    app.attach_jobs(deltabadger::jobs::Wakers::default()).unwrap();
-    let mut b = on_settings(&app, c, alpaca.seeded.user_id).await;
-    let survivor = alpaca.id(0).to_string();
-    let answer = b.send(&app, "POST", &format!("/settings/merge_account/{}", alpaca.id(1)), Some(&[("survivor_id", &survivor)]), common::web::Csrf::Header,
-                        &[("Accept", "text/vnd.turbo-stream.html")]).await;
-    assert!(!answer.body.contains("current key"), "{}", answer.body);
+    alpaca.fingerprint(c, 1, Some("fp"));
+    common::two_accounts::run_copies(c, mock_venues(c, &server)).await;
+    assert!(common::two_accounts::blocked(c, alpaca.seeded.user_id, alpaca.id(1)).is_none_or(|(kind, _)| kind != "unchecked"));
     assert_eq!(one::<Option<String>>(c, &format!("SELECT json_extract(outcome, '$.terminal') FROM rust_api_orders WHERE id = {order}")).as_deref(), Some("filled"));
     common::drop_mock_server(server).await;
 }

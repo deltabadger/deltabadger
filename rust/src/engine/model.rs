@@ -54,6 +54,8 @@ impl RunIdentity {
 impl Bot {
     /// No bot: the user's trading key on `exchange_id`, for what reads a key as a bot on that venue would (the venue
     /// `engine::run::venue_for_key` builds for an API cancel by exchange order id). Never stored, never ticked.
+    /// A key holder's account (`key_holder`); None on a bot row.
+    pub(crate) fn holder(&self) -> Option<&crate::identity::Account> { self.holder.as_ref() }
     pub(crate) fn key_holder(account: crate::identity::Account) -> Self {
         Self { id: 0, user_id: account.user_id, exchange_id: account.exchange_id, status: BotStatus::Stopped, bot_type: String::new(), settings: Value::Null, transient: Value::Null,
                started_at: None, settings_changed_at: None, restatement_generation: 0, limit_locked: false, holder: Some(account) }
