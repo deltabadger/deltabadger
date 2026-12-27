@@ -10,8 +10,9 @@
 {%- if let Some((alert, text)) = notice %}
   <p class="{% if alert %}sform__error{% else %}set-api__note{% endif %}" role="{% if alert %}alert{% else %}status{% endif %}">{{ text }}</p>
 {%- endif %}
+{#- `start_over`: the connection is made again (the sheet stays); else it is disconnected. -#}
 {% macro reset(label, class) %}
-  <form class="button_to set-api__actions" method="post" action="{{ path }}" data-turbo-frame="modal_content"><input type="hidden" name="_method" value="delete" /><input type="hidden" name="sheet" value="tracker" /><input type="hidden" name="authenticity_token" value="{{ csrf }}" />{{ hidden|safe }}<button class="rbutton {{ class }}" type="submit">{{ v.t(label)|safe }}</button></form>
+  <form class="button_to set-api__actions" method="post" action="{{ path }}" data-turbo-frame="modal_content"><input type="hidden" name="_method" value="delete" /><input type="hidden" name="sheet" value="tracker" />{% if label == "settings.ibkr.start_over" %}<input type="hidden" name="start_over" value="1" />{% endif %}<input type="hidden" name="authenticity_token" value="{{ csrf }}" />{{ hidden|safe }}<button class="rbutton {{ class }}" type="submit">{{ v.t(label)|safe }}</button></form>
 {% endmacro %}
 {% macro form_start() %}
   <form class="set-api__form form" data-controller="form--html5-validations" data-turbo-frame="modal_content" action="{{ path }}/activate" accept-charset="UTF-8" method="post"><input type="hidden" name="authenticity_token" value="{{ csrf }}" />{{ hidden|safe }}<input type="hidden" name="sheet" value="tracker" />

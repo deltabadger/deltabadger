@@ -244,13 +244,58 @@ async fn start_over_from_the_sheet_stays_in_it() {
     let mut fx = hosted().await;
     fx.sheet_post("/settings/ibkr_connect", &[]).await;
     let old = fx.key().map(|k| k.1);
-    let answer = fx.sheet_post("/settings/ibkr_connect", &[("_method", "delete")]).await;
+    let answer = fx.sheet_post("/settings/ibkr_connect", &[("_method", "delete"), ("start_over", "1")]).await;
     assert_eq!((answer.status, location(&answer)), (302, Some(fx.sheet_url())));
     assert!(fx.key().is_none());
     let (_, body) = fx.chip("").await;
     assert!(in_sheet(&body) && starts_itself(&body), "{body}");
     fx.sheet_post("/settings/ibkr_connect", &[]).await;
     assert_ne!(fx.key().map(|k| k.1), old);
+}
+
+/// A Start over pressed on a sheet drawn before IBKR activated the connection keeps it; off the data API's container, where the
+/// sheet cannot start again, it finishes on the tracker.
+#[tokio::test(flavor = "current_thread")]
+async fn start_over_keeps_a_connection_activated_meanwhile_and_ends_on_the_tracker_where_ibkr_is_not_offered() {
+    let over = [("_method", "delete"), ("start_over", "1")];
+    let mut fx = hosted().await;
+    fx.sheet_post("/settings/ibkr_connect", &[]).await;
+    fx.c.execute("UPDATE api_keys SET status = 1", []).unwrap();
+    let answer = fx.sheet_post("/settings/ibkr_connect", &over).await;
+    assert_eq!((answer.status, fx.key().map(|k| k.0)), (302, Some(1)));
+    let mut fx = install(false).await;
+    s7b_key(&fx, None, 3);
+    let answer = fx.sheet_post("/settings/ibkr_connect", &over).await;
+    assert!(answer.status == 200 && answer.body.contains("action=\"redirect\"") && fx.key().is_none(), "{}", answer.body);
+}
+
+/// Start over on a registration that reconnects account 2 starts again on account 2, not on account 1's connection.
+#[tokio::test(flavor = "current_thread")]
+async fn start_over_on_a_reconnect_keeps_its_account() {
+    let mut fx = hosted().await;
+    let (_, second) = s7b_two_accounts(&fx);
+    s7b_key(&fx, None, 1);
+    let second = second.to_string();
+    fx.sheet_post("/settings/ibkr_connect", &[("account_id", &second)]).await;
+    let (reg, revision): (i64, i64) = fx.c.query_row("SELECT id, revision FROM ibkr_registrations", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    let answer = fx.sheet_post("/settings/ibkr_connect", &[("_method", "delete"), ("start_over", "1"), ("registration", &reg.to_string()), ("revision", &revision.to_string())]).await;
+    let to = location(&answer).unwrap();
+    assert!(to.ends_with(&format!("&account_id={second}")), "{to}");
+    let sheet = fx.browser.send(&fx.app, "GET", &to, None, Csrf::None, &[]).await;
+    assert!(starts_itself(&sheet.body) && sheet.body.contains(&format!("name=\"account_id\" value=\"{second}\"")), "{}", sheet.body);
+}
+
+/// Two tabs starting the first connection at once share one set of keys.
+#[tokio::test(flavor = "current_thread")]
+async fn two_starts_at_once_make_one_connection() {
+    let mut fx = hosted().await;
+    fx.page().await;
+    let mut other = fx.browser.clone();
+    let app = fx.app.clone();
+    let (a, b) = tokio::join!(fx.browser.send(&fx.app, "POST", "/settings/ibkr_connect", None, Csrf::Header, &[]), other.send(&app, "POST", "/settings/ibkr_connect", None, Csrf::Header, &[]));
+    assert_eq!((a.status, b.status), (302, 302));
+    let made = |table: &str| fx.c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!((made("api_keys"), made("ibkr_registrations")), (1, 0));
 }
 
 /// Off the data API's container IBKR is offered only to a user who has its key (as `/settings/ibkr_connect`): with none, the
