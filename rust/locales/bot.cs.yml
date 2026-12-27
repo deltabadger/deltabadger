@@ -28,6 +28,8 @@ cs:
             no_shared_exchange: "Žádný jiný bot s %{quote} nesdílí s tímto burzu."
             other_exchange: "Nový bot bude na %{exchange}."
             assets_stay: "Aktiva nakoupená na jiných burzách zůstávají tam, kde jsou."
+            assets_stay_accounts: "Aktiva nakoupená na %{accounts} tam zůstávají."
+            orders_cancelled: "Otevřené příkazy na %{accounts} budou v botovi zrušeny. Pokud jsou některé stále otevřené, zrušte je přímo na tom účtu."
         dca_multi_asset:
             add_asset: "Přidat aktivum"
             add_assets: "Přidat aktiva"

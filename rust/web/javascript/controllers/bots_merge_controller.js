@@ -208,15 +208,12 @@ export default class extends Controller {
   }
 
   // Same currency, and one venue that lists every asset picked so far and this tile's — the anchor's
-  // venue first, else a connected one, else any. A bot with orders resting on its venue can only join
-  // a merge that stays on that venue: the orders are polled through it.
+  // venue first, else a connected one, else any. Open orders on another account don't block: the merged
+  // bot cancels them in itself, and the modal says so.
   joinable(picked, tile) {
     const anchor = picked[0]
     if (tile.dataset.mergeQuote !== anchor.dataset.mergeQuote) return false
-    const together = [...picked, tile]
-    const venue = this.venue(together)
-    if (venue === null) return false
-    return together.every(t => t.dataset.mergeOpenOrders !== "true" || t.dataset.mergeExchange === venue)
+    return this.venue([...picked, tile]) !== null
   }
 
   // The venue the merged bot would live on for these tiles, or null when none lists everything.

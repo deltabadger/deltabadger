@@ -28,6 +28,8 @@ da:
             no_shared_exchange: "Ingen anden %{quote}-bot deler børs med denne."
             other_exchange: "Den nye bot kommer på %{exchange}."
             assets_stay: "Aktiver købt på andre børser bliver, hvor de er."
+            assets_stay_accounts: "Aktiver købt på %{accounts} bliver der."
+            orders_cancelled: "Åbne ordrer på %{accounts} bliver annulleret i botten. Hvis nogen stadig er åbne, så annuller dem direkte på den konto."
         dca_multi_asset:
             add_asset: "Tilføj aktiv"
             add_assets: "Tilføj aktiver"

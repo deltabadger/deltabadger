@@ -373,6 +373,8 @@ impl<'a> Rows<'a> {
             "order_abandoned" => event(&log.event, &[("order_id", Arg::Text(&detail("order_id")))]),
             // The previous account's orders (engine::polling::UNVERIFIED_KEY); their ids stay in the details, for the logs.
             "orders_cancelled_new_key" => event(&log.event, &[]),
+            // An exchange or account change, or a merge, left these orders on another account (engine::polling::left_orders).
+            "orders_cancelled_left_account" => event(&log.event, &[("account", Arg::Text(&detail("account"))), ("destination", Arg::Text(&detail("destination")))]),
             // PLAN-B2 C3, C4 (B2-6): a takeover's lines for 2.x's queued work.
             "upgrade_signal_unresolved" => event(&log.event, &[("call", Arg::Text(&detail("call")))]),
             "upgrade_command_dropped" => event(&log.event, &[("action", Arg::Text(&detail("action")))]),

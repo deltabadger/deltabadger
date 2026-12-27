@@ -818,6 +818,7 @@ sv:
             execution_failed_with_error: 'Order attempt failed: %{error}'
             order_abandoned: "Order %{order_id} övergiven (börsen spårar den inte längre)"
             orders_cancelled_new_key: "Order från det tidigare kontot har avbrutits i boten eftersom den inte kan bekräfta deras status med de nya nycklarna. Om några fortfarande är öppna på det tidigare kontot, avbryt dem där."
+            orders_cancelled_left_account: "Öppna ordrar på %{account} har avbrutits i boten eftersom den nu handlar på %{destination} och inte kan kontrollera dem där. Om några fortfarande är öppna på %{account}, avbryt dem där."
             placement_ambiguous: "Orderstatus obekräftad — försöks inte igen, för att undvika en dubbel order"
             signal_market_closed: "Signalen ignorerades — marknaden stängd"
             signal_api_key_pending: "Signalen ignorerades — API-nyckeln väntar fortfarande på aktivering"

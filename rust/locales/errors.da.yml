@@ -102,7 +102,6 @@ da:
                 external_sales: "%{label} solgte aktiver, den aldrig købte her, så dens historik kan ikke flettes."
                 interleaved: "Samlet ville disse botters historik give et andet samlet resultat, så de kan ikke flettes."
                 quote: "Alle botter skal bruge samme valuta."
-                accounts: "Disse botter handler på forskellige konti på samme børs, så de kan ikke slås sammen."
                 nothing_to_buy: "Ingen af disse aktiver handles længere på denne børs."
             index_switch:
                 stop_first: "Stop botten først."
@@ -123,7 +122,8 @@ da:
                 locked_while_running: "Porteføljens aktiver og fordelinger kan ikke ændres, mens botten kører."
             exchange_asset_mismatch: "Ikke alle aktiverne er noteret på %{exchange_name}"
             archived: "Genaktivér denne bot, før du starter den"
-            exchange_change_while_open_orders: "Annullér alle åbne ordrer, denne bot har på %{exchange_name}, før du skifter børs"
+            exchange_change_while_open_orders: "Denne bot har åbne ordrer på %{exchange_name}. Annuller dem, før du flytter den til en anden børs eller konto."
+            exchange_change_busy: "Botten er stadig ved at annullere ordrer. Prøv igen om et minut."
             destroy_success: "Bot %{bot_label} er slettet"
             api_key_success: "API-nøgler gemt"
             coingecko_required: "CoinGecko API-nøgle er påkrævet for indeksbots"

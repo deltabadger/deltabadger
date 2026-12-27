@@ -109,6 +109,17 @@ fn persisted_loadable(tx: &Connection, id: i64) -> Result<bool, WebError> {
     let (settings, transient): (String, String) = tx.query_row("SELECT settings, transient_data FROM bots WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(super::draft::loadable(&settings, &transient).is_some())
 }
+/// The owner's rule for a bot that changes exchange or account: it works on the account picked (the posted one, else the new
+/// exchange's number 1); its waiting orders placed on any other account are cancelled in the bot, each account with one line
+/// (engine::polling::left_orders). In the write's own transaction, so a refused save keeps them. Idempotent.
+fn leave_orders(tx: &Connection, draft: &Draft, owner: i64, id: i64, now: chrono::DateTime<chrono::Utc>) -> Result<(), WebError> {
+    let exchange = draft.candidate.exchange.id;
+    let account_changed = match draft.account { Some(a) => crate::identity::Account::of_bot(tx, id)? != Some(a), None => false };
+    if exchange == 0 || (exchange == draft.original.exchange.id && !account_changed) { return Ok(()); }
+    let dest = match draft.account { Some(a) => a, None => crate::identity::Account::first(tx, owner, exchange)? };
+    crate::engine::polling::left_orders(tx, &[id], dest, now)?;
+    Ok(())
+}
 fn one(rows: usize) -> Result<(), WebError> {
     if rows == 1 { Ok(()) } else { Err(error("settings writer lost its owned bot")) }
 }
@@ -199,6 +210,8 @@ fn settings_inner<T>(
             }
         }
         if draft.errors.is_empty() {
+            // The orders an exchange or account change leaves are cancelled in the bot first, so the carry reads them so.
+            leave_orders(&tx, &draft, owner, id, ctx.now)?;
             // BotApi captures under the old settings before model validation; the save
             // callback later caps it or restores the original if the window did not move.
             let carry = match pending(&tx, &draft.original, ctx.now) {
@@ -242,6 +255,8 @@ fn settings_inner<T>(
     }
     if let Some(reason) = original_refusal { return Ok(Outcome::Unported(reason)); }
     if !submitted.mcp() { if let Some(reason) = draft.original.unrendered() { return Ok(Outcome::Unported(reason)); } }
+    // Before the carry is read (below): under the old settings, with the left orders' abandonment in it.
+    leave_orders(&tx, &draft, owner, id, ctx.now)?;
     let mut effects = draft.save_effects(&tx, ctx.now)?;
     // Callback rewrites (notably an exchange change) can change settings after the initial
     // dirty check. Defaults alone are compared to the load-time baseline, not the disk JSON.

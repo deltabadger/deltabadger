@@ -396,7 +396,11 @@ fn signal_reasons(c: &Connection, bot: &Bot, r: &mut Vec<Reason>) -> Result<(), 
 /// (beyond `admission`): rows on another venue outside Alpaca (there live_free_balance caps a sale at this venue's own
 /// units), and a sell cadence no schedule here can hold.
 fn sell_reasons(c: &Connection, bot: &Bot, alpaca: bool, r: &mut Vec<Reason>) -> Result<(), EngineError> {
-    let foreign: i64 = c.query_row("SELECT count(*) FROM transactions WHERE bot_id = ?1 AND status = 0 AND exchange_id != ?2", params![bot.id, bot.exchange_id], |r| r.get(0))?;
+    // #710: placed on another venue, or another account of this one.
+    let foreign: i64 = match super::polling::orders_of_bot(c, bot.id, "transactions")?.as_str() {
+        "0" => c.query_row("SELECT count(*) FROM transactions WHERE bot_id = ?1 AND status = 0 AND exchange_id != ?2", params![bot.id, bot.exchange_id], |r| r.get(0))?,
+        mine => c.query_row(&format!("SELECT count(*) FROM transactions WHERE bot_id = ?1 AND status = 0 AND NOT coalesce({mine}, 0)"), [bot.id], |r| r.get(0))?,
+    };
     if foreign > 0 && !alpaca { r.push(why(Kind::History(History::ForeignSells), format!("selling with {foreign} order(s) placed on another venue"))); }
     if let Some(v) = bot.settings.get("sell_interval").filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty())) {
         if v.as_str().and_then(super::schedule::Interval::parse).is_none() { r.push(why(Kind::Settings, format!("sell_interval {v}"))); }

@@ -826,6 +826,7 @@ cs:
             execution_failed_with_error: 'Order attempt failed: %{error}'
             order_abandoned: "Pokyn %{order_id} opuštěn (burza jej již nesleduje)"
             orders_cancelled_new_key: "Pokyny z předchozího účtu byly v botovi zrušeny, protože s novými klíči nemůže ověřit jejich stav. Pokud je některý z nich na předchozím účtu stále otevřený, zrušte ho tam."
+            orders_cancelled_left_account: "Otevřené příkazy na %{account} byly v botovi zrušeny, protože teď obchoduje na %{destination} a nemůže je tam ověřit. Pokud jsou některé na %{account} stále otevřené, zrušte je tam."
             placement_ambiguous: "Stav pokynu nepotvrzen — bez opakování, aby nevznikl duplicitní pokyn"
             signal_market_closed: "Signál ignorován — trh je zavřený"
             signal_api_key_pending: "Signál ignorován — API klíč stále čeká na aktivaci"

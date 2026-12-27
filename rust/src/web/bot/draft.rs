@@ -146,6 +146,12 @@ impl Draft {
         self.original = stored.clone();
     }
 
+    /// Whether this save moves the bot to another exchange or another account of its exchange (#710).
+    pub(super) fn moves(&self, c: &Connection) -> Result<bool, WebError> {
+        Ok(self.original.exchange.id != self.candidate.exchange.id
+            || match self.account { Some(a) => crate::identity::Account::of_bot(c, self.candidate.id)? != Some(a), None => false })
+    }
+
     /// The posted switch's refusal (PLAN-710-6 §4.3), checked before anything is written: `Some(None)` a 404, `Some(Some)`
     /// the 422 naming the accounts.
     pub fn switch_refusal(&self) -> Option<Option<String>> {
@@ -688,12 +694,14 @@ impl Draft {
             if self.candidate.quote_asset.is_none() { self.error(locale, "quote_asset_id", "invalid", None); }
             if self.original.has_orders && self.raw_settings.get("quote_asset_id") != self.candidate.settings.get("quote_asset_id") { self.error(locale, "quote_asset_id", "unchangeable", None); }
             if self.original.working() && self.raw_settings.get("interval") != self.candidate.settings.get("interval") { self.add("settings", "Interval cannot be changed while the bot is running".into()); }
-            // #710: and on another account of the exchange, whose key would never find them.
-            let account_moved = match self.account { Some(a) => crate::identity::Account::of_bot(c, self.candidate.id)? != Some(a), None => false };
-            if self.original.has_waiting_orders && (self.original.exchange.id != self.candidate.exchange.id || account_moved) {
-                // 2.x names the exchange posted; a move within one exchange names the account holding the orders.
-                let shown = if self.original.exchange.id == self.candidate.exchange.id { self.original.exchange.label() } else { self.candidate.exchange.label() };
-                self.add("exchange", i18n::text(locale, "errors.bots.exchange_change_while_open_orders", &[("exchange_name", i18n::Arg::Text(&shown.plain()))]));
+            // A move cancels the orders it leaves in the bot (write::leave_orders); an IBKR bot's are bound to its IBKR account
+            // (D-IBKR-BOT-ACCOUNT), so it moves only once they are done.
+            if self.original.has_waiting_orders && self.moves(c)? && ibkr(c, self.original.exchange.id)? {
+                self.add("exchange", i18n::text(locale, "errors.bots.exchange_change_while_open_orders", &[("exchange_name", i18n::Arg::Text(&self.original.exchange.label().plain()))]));
+            }
+            // A reversal's cancels go out through the bot's own account: a move waits for that pass to end.
+            if self.moves(c)? && crate::engine::reversal::barred(&crate::engine::model::load_bot(c, self.candidate.id)?) {
+                self.add("exchange", i18n::text(locale, "errors.bots.exchange_change_busy", &[]));
             }
         }
         if self.candidate.kind == Kind::Basket {
@@ -795,6 +803,12 @@ impl Draft {
             if context == ValidationContext::Update && self.original.working() && self.read("direction") == "selling" && self.original.settings.get("sell_interval") != self.candidate.settings.get("sell_interval") {
                 self.add("settings", "Sell interval cannot be changed while the bot is selling".into());
             }
+        }
+        // An index rebalance's remaining money is its account's too: a pending one holds the bot on it (an exchange change is
+        // refused just below).
+        if self.candidate.kind == Kind::Index && context == ValidationContext::Update && self.candidate.transient.get("rebalance_pending").is_some_and(present)
+            && self.original.exchange.id == self.candidate.exchange.id && self.moves(c)? {
+            self.add("exchange", i18n::text(locale, "errors.bots.multi_asset.locked_while_running", &[]));
         }
         // The action contract also freezes index composition while running or pending.
         // 2.x currently applies this lock only to baskets; retain its recorded message.
@@ -1062,7 +1076,8 @@ impl Draft {
         }
         let pending = self.candidate.transient.get("rebalance_pending").is_some_and(present);
         if context == ValidationContext::Update {
-            if pending && exchange_changed { self.add("exchange", i18n::text(locale, "errors.bots.multi_asset.locked_while_running", &[])); }
+            // A rebalance's remaining money is its account's: not carried to another account of the exchange either.
+            if pending && (exchange_changed || self.moves(c)?) { self.add("exchange", i18n::text(locale, "errors.bots.multi_asset.locked_while_running", &[])); }
             if (self.original.working() || pending) && (self.composition_changed() || exchange_changed) { self.add("allocations", i18n::text(locale, "errors.bots.multi_asset.locked_while_running", &[])); }
         }
         Ok(())
@@ -1341,4 +1356,10 @@ fn index_edits(group: &mut Map<String, Value>, fields: &Map<String, Value>, defa
         if posted.as_f64() != stored && posted.as_f64() != drawn { group.insert("allocation_flattening".into(), posted); }
     }
     Ok(())
+}
+
+/// Whether exchange `id` is Interactive Brokers.
+pub(super) fn ibkr(c: &Connection, id: i64) -> Result<bool, WebError> {
+    let kind: Option<Option<String>> = c.query_row("SELECT type FROM exchanges WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+    Ok(kind.flatten().as_deref() == Some(crate::venue::ibkr::IBKR))
 }

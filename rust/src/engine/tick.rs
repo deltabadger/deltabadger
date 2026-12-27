@@ -994,37 +994,61 @@ pub(crate) async fn market_price_read<V: Venue + Attributed>(venue: &V, bot: &mo
 }
 
 pub async fn live_free_balance<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model::Bot, ticker: &model::Ticker, asset_id: i64) -> Result<Result<BigDec, VenueError>, EngineError> {
+    free_balance(c, venue, bot, ticker, asset_id, false).await
+}
+
+/// `live_free_balance` for a signal sale: the account's own units less what its waiting sells still hold, so a second call
+/// never sells units a first one has already put up.
+pub async fn sellable_free_balance<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model::Bot, ticker: &model::Ticker, asset_id: i64) -> Result<Result<BigDec, VenueError>, EngineError> {
+    free_balance(c, venue, bot, ticker, asset_id, true).await
+}
+
+async fn free_balance<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model::Bot, ticker: &model::Ticker, asset_id: i64, reserve: bool) -> Result<Result<BigDec, VenueError>, EngineError> {
     let catalog = || crate::sync::balances::catalog_for(c, bot.user_id, bot.exchange_id).map_err(|e| VenueError::Rejected(vec![e.0]));
     let read = if asset_id == ticker.quote_asset_id { venue.settled_quote_result(ticker, catalog).await } else { venue.free_base_result(ticker, catalog).await };
     let free = match read.value { Ok(free) => free, Err(e) => return Ok(Err(e)) };
     if Some(asset_id) == bot.quote_asset_id() || !foreign_rows(c, bot, asset_id)? { return Ok(Ok(free)); }
-    let local = local_units(c, bot, asset_id)?;
+    let local = units(c, bot, asset_id, reserve)?;
     Ok(Ok(if local < free { local } else { free }))
 }
 
-/// Bot::Rebalancer#foreign_rows?: a submitted row of this asset placed on another venue (only a merge writes one).
+/// Bot::Rebalancer#foreign_rows?: a submitted row of this asset placed on another venue (a merge), or another account of
+/// this one (#710: an account change), whose units this account does not hold.
 fn foreign_rows(c: &Connection, bot: &model::Bot, asset_id: i64) -> Result<bool, EngineError> {
-    Ok(c.query_row("SELECT EXISTS (SELECT 1 FROM transactions WHERE bot_id = ?1 AND status = 0 AND base_asset_id = ?2 AND exchange_id != ?3)",
-                   params![bot.id, asset_id, bot.exchange_id], |r| r.get(0))?)
+    Ok(c.query_row(&format!("SELECT EXISTS (SELECT 1 FROM transactions WHERE bot_id = ?1 AND status = 0 AND base_asset_id = ?2 AND NOT coalesce({}, 0))", own_account_rows(c, bot)?),
+                   params![bot.id, asset_id], |r| r.get(0))?)
+}
+
+/// SQL condition on `transactions`: a row placed on the bot's own account (#710), or, for a bot whose account resolves to
+/// none, on its own venue.
+fn own_account_rows(c: &Connection, bot: &model::Bot) -> Result<String, EngineError> {
+    Ok(match super::polling::orders_of_bot(c, bot.id, "transactions")?.as_str() {
+        "0" => format!("transactions.exchange_id = {}", bot.exchange_id),
+        mine => mine.to_string(),
+    })
 }
 
 /// Bot::Rebalancer::UNSPLITTABLE_CATEGORIES: unit counts no corporate action restates.
 const UNSPLITTABLE_CATEGORIES: [&str; 4] = ["Cryptocurrency", "Currency", "Fiat", "Stablecoin"];
 
-/// Bot::Rebalancer#local_units: executed buys minus executed sells of the asset on this bot's own venue, each read by
+/// Bot::Rebalancer#local_units: executed buys minus executed sells of the asset on this bot's own account, each read by
 /// Transaction.confirmed_exec_amounts (a closed row with no executed figure counts its ordered amount), never below 0. An
 /// asset that could have split (a share, a tokenized one) has none: a sum of fills is not what is held.
-pub fn local_units(c: &Connection, bot: &model::Bot, asset_id: i64) -> Result<BigDec, EngineError> {
+pub fn local_units(c: &Connection, bot: &model::Bot, asset_id: i64) -> Result<BigDec, EngineError> { units(c, bot, asset_id, false) }
+
+/// `local_units`; with `reserve`, a waiting sell counts its whole amount, filled or not.
+fn units(c: &Connection, bot: &model::Bot, asset_id: i64, reserve: bool) -> Result<BigDec, EngineError> {
     let category: Option<String> = c.query_row("SELECT category FROM assets WHERE id = ?1", [asset_id], |r| r.get(0)).optional()?.flatten();
     if !category.is_some_and(|k| UNSPLITTABLE_CATEGORIES.contains(&k.as_str())) { return Ok(BigDec::zero()); }
     let dec = |v: rusqlite::types::ValueRef<'_>| crate::v2::from_sql(v).map_err(|e| EngineError::Data(format!("{e:?}")));
-    let mut s = c.prepare("SELECT side, external_status, amount, amount_exec FROM transactions WHERE bot_id = ?1 AND status = 0 AND exchange_id = ?2 AND base_asset_id = ?3")?;
-    let mut rows = s.query(params![bot.id, bot.exchange_id, asset_id])?;
+    let mut s = c.prepare(&format!("SELECT side, external_status, amount, amount_exec FROM transactions WHERE bot_id = ?1 AND status = 0 AND base_asset_id = ?2 AND {}", own_account_rows(c, bot)?))?;
+    let mut rows = s.query(params![bot.id, asset_id])?;
     let mut net = BigDec::zero();
     while let Some(r) = rows.next()? {
         let (side, external_status): (Option<i64>, Option<i64>) = (r.get(0)?, r.get(1)?);
         let (amount, amount_exec) = (dec(r.get_ref(2)?)?, dec(r.get_ref(3)?)?);
-        let executed = if external_status == Some(2) { amount_exec.or(amount) } else { amount_exec }.unwrap_or_else(BigDec::zero);
+        let resting = reserve && side == Some(1) && matches!(external_status, Some(0) | Some(1));
+        let executed = if resting { amount.or(amount_exec) } else if external_status == Some(2) { amount_exec.or(amount) } else { amount_exec }.unwrap_or_else(BigDec::zero);
         net = if side == Some(1) { &net - &executed } else { &net + &executed };
     }
     Ok(net.max(BigDec::zero()))
