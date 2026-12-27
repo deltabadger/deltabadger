@@ -307,7 +307,8 @@ pub async fn backfill_run<C: Connect, T: Transport>(db: &Db, venues: &C, api: Op
                 if changed {
                     // Today's too: nothing counted is left to record it again, and no stale point may stay on All.
                     c.execute("DELETE FROM portfolio_snapshots WHERE user_id = ?1", [user_id])?;
-                    c.execute("DELETE FROM exchange_account_snapshots WHERE user_id = ?1", [user_id])?;
+                    // Of accounts: the duplicates' days; another account's observed days are not this history's.
+                    backfill::prune(c, user_id, chrono::NaiveDate::from_ymd_opt(9999, 12, 31).expect("date"), &crate::identity::duplicate_ids(c, user_id)?)?;
                 }
                 crate::app_config::set(c, cipher, &backfill::history_key(user_id), &version, now).map_err(FiguresError::Data)?;
                 backfill::mark_calculated(c, cipher, user_id, now)?;
