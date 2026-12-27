@@ -3433,6 +3433,12 @@ async fn replay_page_shard(shard: usize) {
         if name.starts_with("settings_ibkr_") {
             // D-IBKR-NOECHO: 2.x's credentials form shows the stored consumer key, access token and secret; this crate's never does.
             for answer in v2["responses"].as_array_mut().unwrap() { without_echoed_credentials(&mut answer["body"]); }
+            // D-IBKR-FILE-NAMES: the downloads are named after the portal's fields; 2.x's are ibkr_signing, ibkr_encryption, ibkr_dhparam.
+            for answer in v2["responses"].as_array_mut().unwrap() {
+                let Some(named) = answer["headers"].get_mut("content-disposition") else { continue };
+                let was = named.as_str().unwrap_or_default().to_string();
+                *named = json!(was.replace("ibkr_signing.pem", "signing_public_key.pem").replace("ibkr_encryption.pem", "encryption_public_key.pem").replace("ibkr_dhparam.pem", "diffie_hellman_parameters.pem"));
+            }
             // D-IBKR-RECONNECT: 2.x's "generating" for a key its job never completed, here Disconnect only.
             if name == "settings_ibkr_reconnect_generating" {
                 if let Err(message) = v2["responses"].as_array_mut().unwrap().last_mut().map_or(Err("no response".to_string()), |answer| as_reconnect(&mut answer["body"])) {

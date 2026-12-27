@@ -126,6 +126,15 @@ fn legacy_spot(c: &Connection, user: i64, exchange: i64) -> Result<bool, WebErro
     Ok(true)
 }
 
+/// Whether the user's connection on number 1 was started and has not connected yet (new or awaiting IBKR's activation, bound
+/// to no IBKR account): a venue tile goes on with it rather than start a second one. Not beside another account or an open
+/// untargeted registration: that one is the tile's.
+fn unfinished(c: &Connection, app: &App, user: i64) -> Result<bool, WebError> {
+    let Some(key) = stored(c, app, user)? else { return Ok(false) };
+    Ok(matches!(key.status, 0 | 3) && crate::venue::ibkr_account::binding(c, key.id)?.is_none()
+        && crate::identity::accounts_of(c, user, key.exchange)?.len() <= 1 && registration(c, app, user, None)?.is_none())
+}
+
 /// The wizard's state for `key` at `ctx.now`.
 pub fn state(ctx: &Ctx, key: Option<&Stored>) -> State {
     let Some(key) = key else { return State::None };
@@ -175,7 +184,7 @@ fn wizard_of(ctx: &Ctx, csrf: &str, key: Option<&Stored>, target: Target, state:
 
 #[derive(Template)]
 #[template(path = "settings/ibkr_sheet.html")]
-struct Sheet<'a> { v: &'a Ctx, csrf: &'a str, state: &'a State, path: String, check_address: String, recommended_url: String, alternative_url: String,
+struct Sheet<'a> { v: &'a Ctx, csrf: &'a str, state: &'a State, path: String, open_portal: String, check_address: String,
                    back: String, mark: &'static str, notice: Option<(bool, String)>, hidden: String, also: String, slot: bool }
 
 /// D-TRACKER-IBKR-SHEET: the tracker's IBKR key step — the track (IBKR done, Back to the venue step; Connect current) and the
@@ -186,7 +195,7 @@ pub fn tracker_step(c: &Connection, app: &App, ctx: &Ctx, user: i64, pick: crate
     let target = match (pick, ctx.params.query("registration").and_then(|r| r.parse().ok())) {
         (_, Some(r)) => Target::Registration(r),
         (Picked::Account(a), None) => Target::Account(a),
-        (Picked::Untargeted, None) if exchange(c)?.is_some_and(|e| !legacy_spot(c, user, e).unwrap_or(true)) => Target::Fresh,
+        (Picked::Untargeted, None) if exchange(c)?.is_some_and(|e| !legacy_spot(c, user, e).unwrap_or(true)) && !unfinished(c, app, user)? => Target::Fresh,
         _ => Target::Legacy,
     };
     let key = match stored_for(c, app, user, target)? { Ok(key) => key, Err(()) => return Ok(None) };
@@ -195,10 +204,12 @@ pub fn tracker_step(c: &Connection, app: &App, ctx: &Ctx, user: i64, pick: crate
     let (hidden, also, slot) = carried(key.as_ref(), target, &state);
     let hidden = if target == Target::Fresh && key.is_none() { "<input type=\"hidden\" name=\"registration\" value=\"new\" />".to_string() } else { hidden };
     let csrf = ctx.csrf_token();
-    let check_address = i18n::t(ctx.locale, "settings.ibkr.portal_step_check_address", &[("recommended", i18n::Arg::Text(PORTALS[0])), ("alternative", i18n::Arg::Text(PORTALS[1]))]);
     let url = |host: &str| format!("https://{host}{PORTAL_PATH}");
+    let open_portal = i18n::t(ctx.locale, "settings.ibkr.sheet.open_portal_html", &[("url", i18n::Arg::Text(&url(PORTALS[0])))]);
+    let check_address = i18n::t(ctx.locale, "settings.ibkr.sheet.check_address_html",
+                                &[("recommended", i18n::Arg::Text(PORTALS[0])), ("alternative", i18n::Arg::Text(PORTALS[1])), ("url", i18n::Arg::Text(&url(PORTALS[1])))]);
     let back = ctx.path("/tracker/pick_exchange/new");
-    let card = Sheet { v: ctx, csrf: &csrf, state: &state, path: ctx.path(PATH), check_address, recommended_url: url(PORTALS[0]), alternative_url: url(PORTALS[1]),
+    let card = Sheet { v: ctx, csrf: &csrf, state: &state, path: ctx.path(PATH), open_portal, check_address,
                        back: back.clone(), mark: crate::web::bot::exchange_svg("ibkr"), notice, hidden, also, slot }.render()?;
     let track = crate::web::wizard::track(ctx, 1, vec![crate::web::wizard::Stop::new("exchange").name(Some("Interactive Brokers".into())).back(back), crate::web::wizard::Stop::new("connect")])?;
     Ok(Some((track, crate::web::wizard::keys::key_pane(&card)?)))
@@ -270,12 +281,14 @@ pub async fn download(app: App, ctx: Ctx) -> Result<Response, WebError> {
             _ => None,
         }
     });
+    // D-IBKR-FILE-NAMES: named as the portal's fields, so each file says where it goes.
+    let name = match artifact.as_str() { "signing" => "signing_public_key", "encryption" => "encryption_public_key", _ => "diffie_hellman_parameters" };
     match pem {
         None => Ok(back_to(&ctx, None)),
         // 2.x raises reading a stored key OpenSSL cannot parse.
         Some(None) => Err(WebError::Config("unreadable IBKR key".into())),
         Some(Some(pem)) => Ok(([(header::CONTENT_TYPE, "application/x-pem-file".to_string()),
-                                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"ibkr_{artifact}.pem\"; filename*=UTF-8''ibkr_{artifact}.pem"))], pem).into_response()),
+                                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}.pem\"; filename*=UTF-8''{name}.pem"))], pem).into_response()),
     }
 }
 
@@ -312,6 +325,8 @@ pub async fn create(app: App, ctx: Ctx) -> Result<Response, WebError> {
             tx.commit()?;
             return Ok(Target::Legacy);
         }
+        // A key made meanwhile (another tab's start) is the one kept, never a second set of keys beside it.
+        if target == Target::Legacy && stored(&tx, &inner, user.id)?.is_some() { return Ok(Target::Legacy); }
         let open: Option<i64> = tx.query_row("SELECT id FROM ibkr_registrations WHERE user_id = ?1 AND target_account_id IS ?2 ORDER BY id DESC LIMIT 1",
                                              rusqlite::params![user.id, targeted], |r| r.get(0)).optional()?;
         let id = match open {
@@ -416,13 +431,18 @@ pub async fn destroy(app: App, ctx: Ctx) -> Result<Response, WebError> {
     let key = read.as_ref().map(|(key, _, _)| key);
     if gated(&app, key) && target == Target::Legacy { return Ok(gate(&ctx)); }
     let exchange = key.map(|key| key.exchange);
+    // The sheet's Start over says so: a connection that IBKR activated since the sheet was drawn is kept.
+    let start_over = ctx.params.form("start_over").is_some();
+    if start_over && key.is_some_and(|key| key.status == 1) { return Ok(back_to(&ctx, exchange)); }
     match read {
         Some((key, None, _)) => {
             let (id, revision) = key.registration.ok_or_else(|| WebError::Config("registration missing".into()))?;
             // Branch r1 #12: Start over deletes only the revision its tab showed; a stale tab's writes nothing.
             if ctx.params.form("revision") != Some(revision.to_string().as_str()) { return Ok(back_to_kept(&ctx, exchange, &kept(&ctx))); }
             app.db(move |c| Ok(c.execute("DELETE FROM ibkr_registrations WHERE id = ?1 AND user_id = ?2 AND revision = ?3", rusqlite::params![id, user.id, revision])?)).await?;
-            return Ok(back_to_kept(&ctx, exchange, ""));
+            // The sheet starts again on the same target: the account it reconnects, or a fresh connection.
+            let keep = match key.account { Some(a) => keep_of(Target::Account(a)), None if from_sheet(&ctx) => "&untargeted=1".into(), None => String::new() };
+            return Ok(back_to_kept(&ctx, exchange, &keep));
         }
         Some((_, Some(_), true)) if target == Target::Legacy => return Ok(back_to(&ctx, exchange)),
         Some((key, Some(row), _)) => {
@@ -436,6 +456,8 @@ pub async fn destroy(app: App, ctx: Ctx) -> Result<Response, WebError> {
         }
         None => {}
     }
+    // Start over: the sheet again, on new keys (where IBKR is offered). A Disconnect is done.
+    if from_sheet(&ctx) && start_over && !gated(&app, None) { return Ok(back_to(&ctx, exchange)) }
     if from_sheet(&ctx) { return tracker_done(&app, &ctx, user.id).await }
     Ok(back(&ctx))
 }

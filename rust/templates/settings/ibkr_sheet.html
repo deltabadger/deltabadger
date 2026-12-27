@@ -10,27 +10,36 @@
 {%- if let Some((alert, text)) = notice %}
   <p class="{% if alert %}sform__error{% else %}set-api__note{% endif %}" role="{% if alert %}alert{% else %}status{% endif %}">{{ text }}</p>
 {%- endif %}
+{#- `start_over`: the connection is made again (the sheet stays); else it is disconnected. -#}
 {% macro reset(label, class) %}
-  <form class="button_to set-api__actions" method="post" action="{{ path }}" data-turbo-frame="modal_content"><input type="hidden" name="_method" value="delete" /><input type="hidden" name="sheet" value="tracker" /><input type="hidden" name="authenticity_token" value="{{ csrf }}" />{{ hidden|safe }}<button class="rbutton {{ class }}" type="submit">{{ v.t(label)|safe }}</button></form>
+  <form class="button_to set-api__actions" method="post" action="{{ path }}" data-turbo-frame="modal_content"><input type="hidden" name="_method" value="delete" /><input type="hidden" name="sheet" value="tracker" />{% if label == "settings.ibkr.start_over" %}<input type="hidden" name="start_over" value="1" />{% endif %}<input type="hidden" name="authenticity_token" value="{{ csrf }}" />{{ hidden|safe }}<button class="rbutton {{ class }}" type="submit">{{ v.t(label)|safe }}</button></form>
 {% endmacro %}
-{% macro credentials() %}
+{% macro form_start() %}
   <form class="set-api__form form" data-controller="form--html5-validations" data-turbo-frame="modal_content" action="{{ path }}/activate" accept-charset="UTF-8" method="post"><input type="hidden" name="authenticity_token" value="{{ csrf }}" />{{ hidden|safe }}<input type="hidden" name="sheet" value="tracker" />
-    <input autocomplete="off" required="required" class="rinput rinput--outline rinput--text" placeholder="{{ v.t("settings.ibkr.consumer_key") }}" aria-label="{{ v.t("settings.ibkr.consumer_key") }}" aria-describedby="api_key_key_hint" type="text" name="api_key[key]" id="api_key_key" />
-    <p class="set-api__note" id="api_key_key_hint">{{ v.t("settings.ibkr.consumer_key_hint")|safe }}</p>
-    <input autocomplete="off" required="required" class="rinput rinput--outline rinput--text" placeholder="{{ v.t("settings.ibkr.access_token") }}" aria-label="{{ v.t("settings.ibkr.access_token") }}" type="text" name="api_key[access_token]" id="api_key_access_token" />
-    <input autocomplete="off" required="required" class="rinput rinput--outline rinput--text" placeholder="{{ v.t("settings.ibkr.access_token_secret") }}" aria-label="{{ v.t("settings.ibkr.access_token_secret") }}" type="text" name="api_key[secret]" id="api_key_secret" />
+{% endmacro %}
+{% macro field(name, id, label) %}
+    <input autocomplete="off" required="required" class="rinput rinput--outline rinput--text" placeholder="{{ v.t(label) }}" aria-label="{{ v.t(label) }}" type="text" name="api_key[{{ name }}]" id="{{ id }}" />
+{% endmacro %}
+{% macro tokens() %}
+{% call field("access_token", "api_key_access_token", "settings.ibkr.access_token") %}{% endcall %}
+{% call field("secret", "api_key_secret", "settings.ibkr.access_token_secret") %}{% endcall %}
 {%- if slot %}
     <div id="api_key_question"></div>
 {%- endif %}
-    <div class="set-api__actions">
+    <div class="set-api__submit">
       <input type="submit" name="commit" value="{{ v.t("button.connect") }}" class="rbutton rbutton--secondary" data-turbo-submits-with="{{ v.t("bot.setup.validating") }}" data-disable-with="{{ v.t("button.connect") }}" />
     </div>
+{% endmacro %}
+{% macro credentials() %}
+{% call form_start() %}{% endcall %}
+{% call field("key", "api_key_key", "settings.ibkr.consumer_key") %}{% endcall %}
+{% call tokens() %}{% endcall %}
 </form>
 {% endmacro %}
 {% match state %}
 {% when State::None %}
-  <p class="set-api__note">{{ v.t("settings.ibkr.intro")|safe }}</p>
-  <form class="button_to set-api__actions" method="post" action="{{ path }}" data-turbo-frame="modal_content"><input type="hidden" name="sheet" value="tracker" /><input type="hidden" name="authenticity_token" value="{{ csrf }}" />{{ hidden|safe }}<button class="rbutton rbutton--secondary" type="submit">{{ v.t("settings.ibkr.start")|safe }}</button></form>
+  <p class="set-api__note" role="status">{{ v.t("settings.ibkr.sheet.preparing")|safe }}</p>
+  <form method="post" action="{{ path }}" data-turbo-frame="modal_content" data-controller="form--submit" data-form--submit-on-connect-value="true"><input type="hidden" name="sheet" value="tracker" /><input type="hidden" name="authenticity_token" value="{{ csrf }}" />{{ hidden|safe }}</form>
 {% when State::Connected %}
   <p class="set-api__note">{{ v.t("settings.ibkr.connected")|safe }}</p>
   <p class="sform__error">{{ v.t("settings.ibkr.single_key_warning")|safe }}</p>
@@ -53,28 +62,27 @@
 {% call credentials() %}{% endcall %}
 {% call reset("settings.ibkr.start_over", "rbutton--secondary") %}{% endcall %}
 {% when State::Downloads %}
+{% call form_start() %}{% endcall %}
   <section class="set-api__instructions">
-    <p class="set-api__eyebrow">{{ v.t("settings.ibkr.download_intro")|safe }}</p>
-    <div class="set-api__actions">
-      <a data-turbo="false" class="rbutton rbutton--secondary" href="{{ path }}/download?artifact=signing{{ also|safe }}">{{ v.t("settings.ibkr.signing_key")|safe }}</a>
-      <a data-turbo="false" class="rbutton rbutton--secondary" href="{{ path }}/download?artifact=encryption{{ also|safe }}">{{ v.t("settings.ibkr.encryption_key")|safe }}</a>
-      <a data-turbo="false" class="rbutton rbutton--secondary" href="{{ path }}/download?artifact=dhparam{{ also|safe }}">{{ v.t("settings.ibkr.dh_param")|safe }}</a>
-    </div>
-    <p class="set-api__eyebrow">{{ v.t("settings.ibkr.portal_intro")|safe }}</p>
     <ol>
-      <li>{{ v.t("settings.ibkr.portal_step_private_window")|safe }}</li>
+      <li>{{ open_portal|safe }}</li>
       <li>{{ check_address|safe }}</li>
-      <li>{{ v.t("settings.ibkr.portal_step_register")|safe }}</li>
+      <li>{{ v.t("settings.ibkr.sheet.consumer_key_html")|safe }}
+{% call field("key", "api_key_key", "settings.ibkr.consumer_key") %}{% endcall %}
+      </li>
+      <li data-controller="download-all">{{ v.t("settings.ibkr.sheet.upload_html")|safe }}
+        <button class="rbutton rbutton--secondary" type="button" data-action="download-all#download">{{ v.t("settings.ibkr.sheet.download")|safe }}</button>
+{%- for artifact in ["signing", "encryption", "dhparam"] %}
+        <a hidden download data-turbo="false" data-download-all-target="file" href="{{ path }}/download?artifact={{ artifact }}{{ also|safe }}"></a>
+{%- endfor %}
+      </li>
+      <li>{{ v.t("settings.ibkr.sheet.tokens_html")|safe }}
+{% call tokens() %}{% endcall %}
+      </li>
     </ol>
-    <div class="set-api__actions">
-      <a target="_blank" rel="noopener" class="rbutton rbutton--primary" href="{{ recommended_url }}">{{ v.t("settings.ibkr.open_portal")|safe }}</a>
-      <a target="_blank" rel="noopener" class="rbutton rbutton--secondary" href="{{ alternative_url }}">{{ v.t("settings.ibkr.open_portal_alternative")|safe }}</a>
-    </div>
-    <p>{{ v.t("settings.ibkr.portal_error_501")|safe }}</p>
-    <p class="sform__error">{{ v.t("settings.ibkr.single_key_warning")|safe }}</p>
-    <p class="set-api__eyebrow">{{ v.t("settings.ibkr.paste_intro")|safe }}</p>
+    <p>{{ v.t("settings.ibkr.sheet.single_key")|safe }}</p>
   </section>
-{% call credentials() %}{% endcall %}
+</form>
 {% call reset("settings.ibkr.start_over", "rbutton--secondary") %}{% endcall %}
 {% endmatch %}
 </div>
