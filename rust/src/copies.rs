@@ -120,21 +120,33 @@ pub fn check(c: &Connection, k: i64, w: i64, now: DateTime<Utc>) -> rusqlite::Re
                                    [k, w], |r| r.get(0))?;
     if prints { return Ok(Err(Kept::Unproven)); }
 
-    // Balances: what K last held is what W's current key read, complete, at its current credential (so the account W
-    // reads today is the one K repeats, not only the one W's older rows came from): asset for asset, free and locked
-    // apart, within the venues' rounding, both directions; and no price K holds that W lacks.
+    // Balances: W's current key read them, complete, at its current credential (so the account W reads today is the one
+    // K repeats, not only the one W's older rows came from). K's were read last before its key went and never again:
+    // asset for asset (both directions) the totals agree within the venues' rounding, or W's ledger moved that asset
+    // after K's read (a fill, a transfer). Free against locked is not compared: an order opened since moves it. K holds
+    // no price W lacks. A movement not yet in W's ledger keeps K until the next ledger sync brings it.
     if crate::sync::cache::balances_read_at(c, &rw).map_err(|e| rusqlite::Error::InvalidParameterName(format!("{e:?}")))?.is_none() { return Ok(Err(Kept::Balances)); }
-    type Held = std::collections::HashMap<i64, (f64, f64, bool)>;
+    type Held = std::collections::HashMap<i64, (String, f64, bool)>;
     let held = |a: i64| -> rusqlite::Result<Held> {
-        let mut q = c.prepare("SELECT asset_id, sum(CAST(free AS REAL)), sum(CAST(locked AS REAL)), max(usd_price IS NOT NULL) FROM exchange_account_balances WHERE account_id = ?1 GROUP BY asset_id")?;
+        let mut q = c.prepare("SELECT b.asset_id, coalesce(max(s.symbol), ''), sum(CAST(b.free AS REAL) + CAST(b.locked AS REAL)), max(b.usd_price IS NOT NULL) \
+                               FROM exchange_account_balances b LEFT JOIN assets s ON s.id = b.asset_id WHERE b.account_id = ?1 GROUP BY b.asset_id")?;
         let out = q.query_map([a], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?.collect();
         out
     };
     let (hk, hw) = (held(k)?, held(w)?);
+    let read: Option<String> = c.query_row("SELECT max(synced_at) FROM exchange_account_balances WHERE account_id = ?1", [k], |r| r.get(0))?;
+    let moved = |symbol: &str| -> rusqlite::Result<bool> {
+        let Some(read) = read.as_deref() else { return Ok(false) };
+        if symbol.is_empty() { return Ok(false); }
+        c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM account_transactions t WHERE t.user_id = {user} AND t.exchange_id = {exchange} AND {} \
+                              AND julianday(t.transacted_at) > julianday(?1) AND ?2 IN (t.base_currency, t.quote_currency, t.fee_currency))", theirs.rows("t")),
+                    params![read, symbol], |r| r.get(0))
+    };
     let near = |a: f64, b: f64| (a - b).abs() <= identity::ROUNDING * a.abs().max(b.abs());
     for asset in hk.keys().chain(hw.keys()) {
-        let (a, b) = (hk.get(asset).copied().unwrap_or((0.0, 0.0, false)), hw.get(asset).copied().unwrap_or((0.0, 0.0, false)));
-        if !near(a.0, b.0) || !near(a.1, b.1) || (a.2 && !b.2) { return Ok(Err(Kept::Balances)); }
+        let (a, b) = (hk.get(asset).cloned().unwrap_or_default(), hw.get(asset).cloned().unwrap_or_default());
+        if a.2 && !b.2 { return Ok(Err(Kept::Balances)); }
+        if !near(a.1, b.1) && !moved(if a.0.is_empty() { &b.0 } else { &a.0 })? { return Ok(Err(Kept::Balances)); }
     }
     // Snapshots: every day K has, W has, with the same figures; a partial day of the last two is the day's live point (a
     // read's, each account's own moment), whose figures may differ (W keeps its own of that day).
