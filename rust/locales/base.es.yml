@@ -811,6 +811,7 @@ es:
             execution_failed_with_error: 'Intento de orden fallido: %{error}'
             order_abandoned: "Orden %{order_id} abandonada (el exchange ya no la registra)"
             orders_cancelled_new_key: "Las órdenes de la cuenta anterior se han cancelado en el bot porque no puede verificar su estado con las nuevas claves. Si alguna sigue abierta en la cuenta anterior, cancélala allí."
+            orders_cancelled_left_account: "Las órdenes abiertas en %{account} se han cancelado en el bot porque ahora opera en %{destination} y desde ahí no puede comprobarlas. Si alguna sigue abierta en %{account}, cancélala allí."
             placement_ambiguous: "Estado de la orden sin confirmar — no se reintenta para evitar una orden duplicada"
             signal_market_closed: "Señal ignorada — mercado cerrado"
             signal_api_key_pending: "Señal ignorada — la clave API sigue pendiente de activación"

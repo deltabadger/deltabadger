@@ -70,8 +70,11 @@ pub(crate) fn send_for_row<F: VenueFactory>(c: &rusqlite::Connection, app: &App,
     let Some(account) = crate::identity::Account::of_order(c, tx)? else { return Ok(Sent::Unanswered("the order's account is another user's or exchange's".into())) };
     // #710 7a §9.1: a key whose identity read names another account cancels nothing there (`send`): the order waits for a
     // key that reads its account. Nothing is sent, nothing re-read.
-    // Every credential, proxy and account rule is the engine's: the venue is built as the engine builds it.
-    let sent = if crate::identity::Account::of_bot(c, bot.id)? == Some(account) {
+    // Every credential, proxy and account rule is the engine's: the venue is built as the engine builds it, from the order's
+    // account's key, never the bot's (a move may land between two reads). IBKR's venue on the bot's own account is the bot's
+    // binding (no move of an IBKR bot leaves its orders on another account).
+    let ibkr = crate::engine::model::exchange_type(c, bot)? == crate::venue::ibkr::IBKR;
+    let sent = if ibkr && crate::identity::Account::of_bot(c, bot.id)? == Some(account) {
         send(c, runtime, &crate::engine::run::venue_for(c, factory, &app.cipher, bot)?.0, &order, account)?
     } else {
         send(c, runtime, &crate::engine::run::venue_for_key(c, factory, &app.cipher, account)?, &order, account)?

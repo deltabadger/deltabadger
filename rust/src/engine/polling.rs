@@ -251,11 +251,12 @@ fn classify(e: VenueError, ids: &[String], rules: &VenueRules) -> PollFailure {
 }
 
 /// SQL condition: order row `alias` was placed on bot `bot_id`'s account (false when that resolves to none).
-fn orders_of_bot(c: &Connection, bot_id: i64, alias: &str) -> Result<String, EngineError> {
+pub(crate) fn orders_of_bot(c: &Connection, bot_id: i64, alias: &str) -> Result<String, EngineError> {
     Ok(match crate::identity::Account::of_bot(c, bot_id)? { Some(account) => account.orders(c, alias)?, None => "0".into() })
 }
 
-pub(crate) fn waiting_ids(c: &Connection, bot: &model::Bot) -> Result<Vec<(i64, String, i64)>, EngineError> {
+#[doc(hidden)]
+pub fn waiting_ids(c: &Connection, bot: &model::Bot) -> Result<Vec<(i64, String, i64)>, EngineError> {
     // A row whose status 2.x never writes may be a working order: unresolved, never skipped.
     let unknown: i64 = c.query_row("SELECT count(*) FROM transactions WHERE bot_id = ?1 AND (status IS NULL OR status NOT IN (0, 1, 2))", [bot.id], |r| r.get(0))?;
     if unknown > 0 { return Err(EngineError::Data(format!("bot {}: {unknown} order row(s) with a status 2.x never writes are unresolved", bot.id))); }
@@ -281,6 +282,9 @@ pub(crate) fn waiting_ids(c: &Connection, bot: &model::Bot) -> Result<Vec<(i64, 
 fn apply_committed(c: &Connection, bot_id: i64, tx_id: i64, s: &OrderState, now: DateTime<Utc>, mode: PollMode, version: &Option<model::CredentialVersion>) -> Result<(), EngineError> {
     let tx = model::immediate(c)?;
     let fenced=model::check_credential_result(&tx, version)?;
+    // A reply of an account the bot or the order has left since (a move cancelled the order in the bot) writes nothing.
+    require_owner(&fenced, bot_id, tx_id)?;
+    if !same_account(&fenced, bot_id, tx_id, version)? { return Ok(()); }
     if let Some(cap) = apply_order_in(&fenced, bot_id, tx_id, s, now, mode == PollMode::Terminal, None)? {
         amount_limit::owe_mail(&tx, bot_id, cap, now)?;
         if mode != PollMode::Sweep {
@@ -330,26 +334,92 @@ fn order_identified(c: &Connection, bot: &model::Bot, tx_id: i64, pair: Option<&
     Ok(model::alpaca_order_ticker(c, bot.exchange_id, pair, class)?.is_some())
 }
 
+/// Whether a venue result produced under `version` may be written for row `tx_id` of bot `bot_id`: the order and the bot
+/// are both still on the account it came from. A result with no account (an unscoped install, an operator's) passes.
+pub(crate) fn same_account(c: &Connection, bot_id: i64, tx_id: i64, version: &Option<model::CredentialVersion>) -> Result<bool, EngineError> {
+    let Some(account) = version.as_ref().and_then(model::CredentialVersion::account) else { return Ok(true) };
+    let order = crate::identity::Account::of_order(c, tx_id)?.and_then(|a| a.id);
+    let bot = crate::identity::Account::of_bot(c, bot_id)?.and_then(|a| a.id);
+    Ok(order == Some(account) && bot == Some(account))
+}
+
+/// Cancels in the bot, in the caller's write, the orders `rows` (id, venue id) of bot `bot_id` that are still its own and
+/// still waiting, exactly as a 14-day abandonment writes them (known fills kept; an unfilled part is bought again, as after
+/// any abandonment); a KuCoin row's hold on the bot ends with it (`reconcile::clear`, its record stays as evidence). One
+/// activity line `event` with `details` and the order ids, when any was cancelled. Returns the rows cancelled.
+pub(crate) fn abandon_in_bot(tx: &Connection, bot_id: i64, rows: &[(i64, String)], event: &str, mut details: serde_json::Value, now: DateTime<Utc>) -> Result<Vec<(i64, String)>, EngineError> {
+    let mut done = vec![];
+    for (id, ext) in rows {
+        require_owner(tx, bot_id, *id)?;
+        let waiting: bool = tx.query_row("SELECT status = 0 AND external_status IN (0, 1) FROM transactions WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or(false);
+        if !waiting { continue; }
+        tx.execute("UPDATE transactions SET external_status = ?1, updated_at = ?2 WHERE id = ?3", params![TxExternalStatus::Abandoned as i64, format_time(now), id])?;
+        super::composition::halt_abandoned_redeploy(tx, bot_id, *id)?;
+        super::reversal::settle(tx, bot_id, *id)?;
+        super::reconcile::clear(tx, *id)?;
+        done.push((*id, ext.clone()));
+    }
+    if done.is_empty() { return Ok(done); }
+    let ids: Vec<&str> = done.iter().map(|d| d.1.as_str()).filter(|e| !e.is_empty()).collect();
+    if let Some(o) = details.as_object_mut() { o.insert("order_ids".into(), json!(ids.join(", "))); }
+    model::log_activity(tx, bot_id, event, Level::Info, details, now)?;
+    Ok(done)
+}
+
+type Left = Vec<(String, Vec<(i64, String)>)>;
+/// Bot `bot`'s waiting orders placed on another account than `dest`, by that account's label, in order of first row.
+fn left_by_account(c: &Connection, bot: i64, dest: &crate::identity::Account) -> Result<Left, EngineError> {
+    let (mine, o) = (dest.orders(c, "t")?, crate::venue_ids::order_id(c, "t")?);
+    let mut s = c.prepare(&format!("SELECT t.id, coalesce({o}, '') FROM transactions t WHERE t.bot_id = ?1 AND t.status = 0 AND t.external_status IN (0, 1) \
+                                    AND NOT coalesce({mine}, 0) ORDER BY t.id"))?;
+    let rows = s.query_map([bot], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    let mut groups: Left = vec![];
+    for row in rows {
+        let name = match crate::identity::Account::of_order(c, row.0)? { Some(a) => account_label(c, &a)?, None => String::new() };
+        match groups.iter_mut().find(|(n, _)| *n == name) { Some(group) => group.1.push(row), None => groups.push((name, vec![row])) }
+    }
+    Ok(groups)
+}
+
+/// Account `a`'s plain label: `Kraken`, or `Kraken 2` while its exchange has two live accounts.
+pub(crate) fn account_label(c: &Connection, a: &crate::identity::Account) -> Result<String, EngineError> {
+    let name: Option<String> = c.query_row("SELECT name FROM exchanges WHERE id = ?1", [a.exchange_id], |r| r.get(0)).optional()?.flatten();
+    Ok(crate::identity::label_or(c, a.id, &name.unwrap_or_default())?.plain())
+}
+
+/// The labels of the accounts `left_orders` would cancel orders on, each once: read only (the merge modal's line).
+pub(crate) fn left_accounts(c: &Connection, bot_ids: &[i64], dest: crate::identity::Account) -> Result<Vec<String>, EngineError> {
+    let mut left: Vec<String> = vec![];
+    for bot in bot_ids { for (name, _) in left_by_account(c, *bot, &dest)? { if !left.contains(&name) { left.push(name); } } }
+    Ok(left)
+}
+
+/// The bots `bot_ids` now trade on `dest` (an exchange or account change, a merge): every waiting order of theirs placed on
+/// another account is cancelled in the bot (`abandon_in_bot`), with one line per bot and account it was on. Their key can't
+/// read those orders, and the bot never asks a venue here. Returns the labels of the accounts left, each once, in order.
+#[doc(hidden)]
+pub fn left_orders(tx: &Connection, bot_ids: &[i64], dest: crate::identity::Account, now: DateTime<Utc>) -> Result<Vec<String>, EngineError> {
+    let destination = account_label(tx, &dest)?;
+    let mut left: Vec<String> = vec![];
+    for bot in bot_ids {
+        for (name, rows) in left_by_account(tx, *bot, &dest)? {
+            if abandon_in_bot(tx, *bot, &rows, "orders_cancelled_left_account", json!({ "account": name, "destination": destination }), now)?.is_empty() { continue; }
+            if !left.contains(&name) { left.push(name); }
+        }
+    }
+    Ok(left)
+}
+
 /// Abandons, in one write with their activity line, the orders a poll found to be the previous account's (UNVERIFIED_KEY):
-/// each still this bot's, still waiting and still marked, exactly as a 14-day abandonment writes it (known fills kept; an
-/// unfilled part is bought again, as after any abandonment).
+/// each still this bot's, still waiting, still marked, and still on the account the poll read (`abandon_in_bot`).
 fn retire(c: &Connection, bot_id: i64, rows: &[(i64, String)], version: &Option<model::CredentialVersion>, now: DateTime<Utc>) -> Result<(), EngineError> {
     model::credential_write(c, version, |tx| {
         let set = unverified(tx, bot_id)?;
-        let mut done = vec![];
-        for (id, ext) in rows {
-            require_owner(tx, bot_id, *id)?;
-            let waiting: bool = tx.query_row("SELECT status = 0 AND external_status IN (0, 1) FROM transactions WHERE id = ?1", [id], |r| r.get(0)).optional()?.unwrap_or(false);
-            if !waiting || !set.contains(id) { continue; }
-            tx.execute("UPDATE transactions SET external_status = ?1, updated_at = ?2 WHERE id = ?3", params![TxExternalStatus::Abandoned as i64, format_time(now), id])?;
-            super::composition::halt_abandoned_redeploy(tx, bot_id, *id)?;
-            super::reversal::settle(tx, bot_id, *id)?;
-            done.push((*id, ext.clone()));
-        }
+        let mut marked = vec![];
+        for row in rows { if set.contains(&row.0) && same_account(tx, bot_id, row.0, version)? { marked.push(row.clone()); } }
+        let done = abandon_in_bot(tx, bot_id, &marked, "orders_cancelled_new_key", json!({}), now)?;
         if done.is_empty() { return Ok(()); }
-        verified(tx, bot_id, &done.iter().map(|d| d.0).collect::<Vec<_>>())?;
-        let ids: Vec<&str> = done.iter().map(|d| d.1.as_str()).collect();
-        model::log_activity(tx, bot_id, "orders_cancelled_new_key", Level::Info, json!({ "order_ids": ids.join(", ") }), now)
+        verified(tx, bot_id, &done.iter().map(|d| d.0).collect::<Vec<_>>())
     })
 }
 
@@ -448,6 +518,7 @@ async fn poll_rows<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model
         } else {
             model::credential_write(c, &version, |tx| {
                 require_owner(tx, bot.id, *id)?;
+                if !same_account(tx, bot.id, *id, &version)? { return Ok(()); }
                 tx.execute("UPDATE transactions SET external_status = ?1, updated_at = ?2 WHERE id = ?3",
                       params![TxExternalStatus::Abandoned as i64, format_time(now), id])?;
                 model::log_activity(tx, bot.id, "order_abandoned", Level::Info, json!({ "order_id": ext }), now)?;

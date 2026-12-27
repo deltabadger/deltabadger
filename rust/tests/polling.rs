@@ -485,3 +485,57 @@ async fn a_follow_up_cancels_a_marked_order_or_records_its_fill() {
     assert_eq!(lines(&o, "orders_cancelled_new_key"), vec![json!({ "order_ids": "OTX-G" })]);
     assert_eq!(marked(&o, b), serde_json::Value::Null);
 }
+
+// ---- the owner's rule for a bot that changes account (polling::left_orders): orders left on another account are cancelled
+// in the bot, and a late answer from that account writes nothing
+
+fn two_setup() -> (tempfile::TempDir, store::Opened, common::two_accounts::Two) {
+    let dir = common::baseline_install();
+    let o = store::open(&Paths::from_env(&|_| None, dir.path())).unwrap();
+    let two = common::two_accounts::Two::kraken(&o.primary, &seed::cipher());
+    (dir, o, two)
+}
+fn move_to_second(c: &rusqlite::Connection, two: &common::two_accounts::Two) {
+    deltabadger::identity::place_bot(c, two.bots[0], two.seeded.user_id, two.seeded.exchange_id, Some(two.accounts[1]), now()).unwrap();
+}
+
+/// A poll that read account 1's order before the bot moved to account 2, and is answered after: the order was cancelled in
+/// the bot by the move, and the old account's answer (a fill) writes nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_poll_paused_across_the_move_writes_nothing() {
+    let (_d, o, two) = two_setup();
+    let c = &o.primary;
+    let tx = two.order(c, 0, "OTX-P", 0, Some(1));
+    let path = c.path().unwrap().to_string();
+    let (bot, user, exchange, second) = (two.bots[0], two.seeded.user_id, two.seeded.exchange_id, two.accounts[1]);
+    let v = FakeVenue::new().order("OTX-P", closed_raw("50000", "0.0012", "60")).on_query(move || {
+        let other = rusqlite::Connection::open(&path).unwrap();
+        deltabadger::identity::place_bot(&other, bot, user, exchange, Some(second), now()).unwrap();
+        polling::left_orders(&other, &[bot], second, now()).unwrap();
+    });
+    let _ = polling::sweep(c, &v, &model::load_bot(c, two.bots[0]).unwrap(), now()).await;
+    let (ext, exec): (i64, Option<f64>) = c.query_row("SELECT external_status, amount_exec FROM transactions WHERE id = ?1", [tx], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((ext, exec), (4, None), "cancelled in the bot by the move; the old account's fill is not written");
+    assert_eq!(lines(&o, "orders_cancelled_left_account").len(), 1);
+}
+
+/// A KuCoin row's hold on its bot (an obligation, or an adopted row's unproven route) ends with the order cancelled in
+/// the bot; the order kept on the account the bot moves to keeps its own.
+#[test]
+fn an_order_left_on_another_account_no_longer_holds_its_bot() {
+    let (_d, o, two) = two_setup();
+    let c = &o.primary;
+    let bot = two.bots[0];
+    let unresolved = two.order(c, 0, "OTX-U", 0, Some(1));
+    let adopted = two.order(c, 0, "OTX-O", 0, Some(1));
+    let at = now();
+    deltabadger::app_config::set_plain(c, &format!("{}{adopted}", deltabadger::engine::reconcile::ORIGIN), r#"{"origin":"unproven"}"#, at).unwrap();
+    assert_eq!(deltabadger::engine::reconcile::barrier(c, bot).unwrap().map(|b| b.0), Some(adopted), "the unproven route holds the bot");
+    deltabadger::app_config::set_plain(c, &format!("{}{unresolved}", deltabadger::engine::reconcile::UNRESOLVED), r#"{"why":"x"}"#, at).unwrap();
+    assert_eq!(deltabadger::engine::reconcile::barrier(c, bot).unwrap().map(|b| b.0), Some(unresolved));
+    move_to_second(c, &two);
+    let left = polling::left_orders(c, &[bot], two.accounts[1], at).unwrap();
+    assert_eq!(left, vec!["Kraken 1".to_string()]);
+    assert_eq!(deltabadger::engine::reconcile::barrier(c, bot).unwrap(), None);
+    assert_eq!(lines(&o, "orders_cancelled_left_account"), vec![json!({ "account": "Kraken 1", "destination": "Kraken 2", "order_ids": "OTX-U, OTX-O" })]);
+}

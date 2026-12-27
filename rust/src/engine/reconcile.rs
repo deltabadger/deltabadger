@@ -30,8 +30,10 @@ pub(crate) fn mark(c: &Connection, tx_id: i64, why: &str, now: DateTime<Utc>) ->
     crate::app_config::set_plain(c, &format!("{UNRESOLVED}{tx_id}"), &json!({ "why": why, "at": crate::codec::format_time(now) }).to_string(), now).map_err(data)
 }
 
+/// Ends what the row holds its bot on: its obligation, and an adopted row's unproven route (`ORIGIN`). Its HF record stays.
 pub(crate) fn clear(c: &Connection, tx_id: i64) -> Result<(), EngineError> {
-    crate::app_config::delete(c, &format!("{UNRESOLVED}{tx_id}")).map_err(data)
+    crate::app_config::delete(c, &format!("{UNRESOLVED}{tx_id}")).map_err(data)?;
+    crate::app_config::delete(c, &format!("{ORIGIN}{tx_id}")).map_err(data)
 }
 
 /// The first row of `bot_id` that holds its spending: an open obligation, or an adopted row whose route is unproven
@@ -202,6 +204,8 @@ fn discharge(c: &Connection, bot_id: i64, tx_id: i64) -> Result<(), EngineError>
 pub(crate) fn unread(c: &Connection, bot_id: i64, tx_id: i64, why: &str, version: &Option<model::CredentialVersion>, now: DateTime<Utc>) -> Result<(), EngineError> {
     model::credential_write(c, version, |tx| {
         super::polling::require_owner(tx, bot_id, tx_id)?;
+        // A read of an account the bot or the order has left since writes nothing.
+        if !super::polling::same_account(tx, bot_id, tx_id, version)? { return Ok(()); }
         if let Some(record) = crate::venue::kucoin::order_record(tx, tx_id).map_err(data)? {
             if settled(tx, tx_id, &record)?.is_some() { return Ok(()); }
         }
@@ -483,6 +487,8 @@ pub(crate) fn prove(c: &Connection, bot_id: i64, tx_id: i64, origin: &crate::ven
     use crate::venue::Origin;
     model::credential_write(c, version, |tx| {
         super::polling::require_owner(tx, bot_id, tx_id)?;
+        // A route proven under an account the bot or the order has left since is kept by nobody.
+        if !super::polling::same_account(tx, bot_id, tx_id, version)? { return Err(EngineError::CredentialsChanged); }
         let key = format!("{ORIGIN}{tx_id}");
         match origin {
             Origin::Unproven => Err(data("an unproven origin is not kept".into())),
