@@ -528,10 +528,10 @@ fn an_unswept_accounts_observed_day_stays_after_it_sold_out() {
     assert_eq!(points(c, &b), [p("2026-09-01", 100.0)]);
 }
 
-/// A day a sweep wrote carries no origin: once its account is no longer swept its rebuilt days go; a day the recorder
-/// observed after the last sweep stays.
+/// Known limit: nothing marks a day as rebuilt, so an account whose every counted row went keeps its earlier days (the
+/// sweep's and the recorder's) instead of losing what may be observations.
 #[test]
-fn rebuilt_days_of_an_account_no_longer_swept_go() {
+fn an_account_no_longer_swept_keeps_its_days() {
     let (_d, o) = install();
     let c = &o.primary;
     let two = Two::kraken(c, &seed::cipher());
@@ -542,7 +542,7 @@ fn rebuilt_days_of_an_account_no_longer_swept_go() {
     observe(c, &a, "2026-09-03", "30");
     // A's rows are gone; B is still swept.
     rewrite(c, user, &[(b.id, "2026-09-02", "8"), (b.id, "2026-09-03", "9")], "2026-09-03");
-    assert_eq!(points(c, &a), [p("2026-09-03", 30.0)], "the sweep's figures go, the recorder's stay");
+    assert_eq!(points(c, &a), [p("2026-09-01", 1.0), p("2026-09-02", 2.0), p("2026-09-03", 30.0)], "not this sweep's to delete");
     assert_eq!(points(c, &b), [p("2026-09-02", 8.0), p("2026-09-03", 9.0)]);
 }
 
@@ -614,4 +614,40 @@ async fn with_no_history_a_migrated_day_stays() {
     let db = Db::new(o.primary, seed::cipher());
     backfill(&db, user).await.unwrap();
     assert_eq!(points(&c, &b), [p("2026-08-01", 100.0)]);
+}
+
+/// A 2.x day migrated without an origin key, of an account with no counted rows, survives another account's sweep.
+#[test]
+fn a_migrated_day_of_an_unswept_account_survives_another_accounts_sweep() {
+    let (_d, o) = install();
+    let c = &o.primary;
+    let two = Two::kraken(c, &seed::cipher());
+    let [a, b] = rows_of(c, &two);
+    let user = two.seeded.user_id;
+    c.execute("INSERT INTO exchange_account_snapshots (user_id, exchange_id, date, value_usd, invested_usd, partial, created_at, updated_at, account_id) \
+               VALUES (?1, ?2, '2026-08-01', '70', '70', 0, 'now', 'now', ?3)", rusqlite::params![user, b.exchange_id, b.id]).unwrap();
+    rewrite(c, user, &[(a.id, "2026-09-01", "1")], "2026-09-02");
+    assert_eq!(points(c, &b), [p("2026-08-01", 70.0)]);
+    assert_eq!(points(c, &a), [p("2026-09-01", 1.0)]);
+}
+
+/// A standing change that leaves nothing to sweep (the duplicate held the only historical row) drops the duplicate's days and
+/// keeps an unrelated account's observed point.
+#[tokio::test(flavor = "current_thread")]
+async fn a_standing_change_with_nothing_left_to_sweep_keeps_an_unrelated_point() {
+    let (dir, o) = install();
+    let two = Two::kraken(&o.primary, &seed::cipher());
+    let user = two.seeded.user_id;
+    let c = Connection::open(dir.path().join("production.sqlite3")).unwrap();
+    let third = AccountRow::of(&c, &two.third(&c)).unwrap().unwrap();
+    two.row(&c, 1, DEPOSIT, "USD", "100", Some("dep-d"), None, "2026-01-10 10:00:00");
+    observe(&c, &third, "2026-05-05", "40");
+    let db = Db::new(o.primary, seed::cipher());
+    assert_eq!(backfill(&db, user).await, Ok(true));
+    common::two_accounts::stamp_ledgers(&c, user);
+    for n in 0..2 { common::two_accounts::confirm(&c, two.id(n), Some("fp")); }
+    assert_eq!(backfill(&db, user).await, Ok(true));
+    let [_, d] = rows_of(&c, &two);
+    assert!(points(&c, &d).is_empty(), "the duplicate's");
+    assert_eq!(points(&c, &third), [p("2026-05-05", 40.0)], "C's observed point");
 }

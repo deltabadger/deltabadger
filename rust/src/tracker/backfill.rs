@@ -594,6 +594,14 @@ fn apply(held: &mut Held, t: &Stored, linked: &dyn Fn(&Stored) -> bool, by_id: &
     Ok(())
 }
 
+/// Deletes `accounts`' stored days up to `last` (one statement; ids are our own).
+pub fn prune(c: &Connection, user_id: i64, last: NaiveDate, accounts: &[i64]) -> Result<(), FiguresError> {
+    if accounts.is_empty() { return Ok(()); }
+    let ids = accounts.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    c.execute(&format!("DELETE FROM exchange_account_snapshots WHERE user_id = ?1 AND date <= ?2 AND account_id IN ({ids})"), rusqlite::params![user_id, last.to_string()])?;
+    Ok(())
+}
+
 /// `store`: both tables and the version they were swept from, in one transaction; then the price generation.
 pub fn store(c: &crate::engine::model::FencedTransaction<'_>, cipher: &Cipher, user_id: i64, swept: &Swept, last: NaiveDate, version: &str, now: chrono::DateTime<chrono::Utc>) -> Result<(), FiguresError> {
     for (date, day) in &swept.whole { crate::figures::budget::charge(1, 0)?; upsert_whole(c, user_id, *date, day)?; }
@@ -601,28 +609,19 @@ pub fn store(c: &crate::engine::model::FencedTransaction<'_>, cipher: &Cipher, u
     let mut place = |account: i64| -> Result<crate::identity::AccountRow, FiguresError> {
         Ok(match accounts.get(&account) { Some(a) => *a, None => { let a = super::snapshot::placed(c, user_id, account, now)?; accounts.insert(account, a); a } })
     };
-    let mut gone: std::collections::HashSet<i64> = crate::identity::duplicate_ids(c, user_id)?.into_iter().collect();
-    for (account, _, _) in &swept.venue { gone.insert(place(*account)?.id); }
-    // Rewritten, not merged: a day an account no longer has must not stay behind. Kept: a day `record!` observed (its origin
-    // key) of an account this sweep does not rewrite and no duplicate, e.g. one with no counted rows. A day of such an account
-    // with no origin key is a sweep's rebuild from rows that no longer count, and goes. Today is `record!`'s.
-    let held: Vec<(i64, String)> = c.prepare("SELECT account_id, date FROM exchange_account_snapshots WHERE user_id = ?1 AND date <= ?2")?
-        .query_map(rusqlite::params![user_id, last.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    for (account, date) in held {
-        let kept = !gone.contains(&account) && match (crate::identity::AccountRow::by_id(c, account)?, date.parse::<NaiveDate>()) {
-            (Some(a), Ok(d)) => crate::app_config::exists(c, &super::snapshot::origin_key(user_id, Some(&a), d)).map_err(FiguresError::Data)?,
-            _ => false,
-        };
-        if !kept { c.execute("DELETE FROM exchange_account_snapshots WHERE account_id = ?1 AND date = ?2", rusqlite::params![account, date])?; }
-    }
+    let mut gone: Vec<i64> = crate::identity::duplicate_ids(c, user_id)?;
+    for (account, _, _) in &swept.venue { gone.push(place(*account)?.id); }
+    // Rewritten, not merged, for the accounts this sweep rewrites (a day such an account no longer has must not stay behind) and
+    // for standing duplicates. Any other account's days are not the sweep's: an account with no counted rows keeps what the
+    // daily recorder observed (2.x's migrated days too). Today is `record!`'s.
+    // ponytail: an account whose every counted row went keeps its earlier rebuilt days; nothing marks a day as rebuilt.
+    prune(c, user_id, last, &gone)?;
     let mut s = c.prepare_cached(
         "INSERT INTO exchange_account_snapshots (user_id, exchange_id, date, value_usd, invested_usd, held_value_usd, held_cost_usd, partial, created_at, updated_at, account_id) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW'), STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW'), ?9) ON CONFLICT DO NOTHING")?;
     for (account, date, day) in &swept.venue {
         crate::figures::budget::charge(1, 0)?;
         let a = place(*account)?;
-        // The stored figures are now the sweep's, not the recorder's observation.
-        crate::app_config::delete(c, &super::snapshot::origin_key(user_id, Some(&a), *date)).map_err(FiguresError::Data)?;
         let col = |d: &Option<Dec>| d.as_ref().map(super::snapshot::column).transpose();
         s.execute(rusqlite::params![a.user_id, a.exchange_id, date.to_string(), super::snapshot::column(&day.value)?, super::snapshot::column(&day.invested)?,
                                     col(&day.held_value)?, col(&day.held_cost)?, day.partial, a.id])?;
