@@ -91,7 +91,7 @@ fn anything_of_its_own_or_any_disagreement_keeps_the_account() {
         ("unreadable answers on both twins", |c, two| { c.execute(&format!("UPDATE account_transactions SET raw_data = 'not json' WHERE tx_id = 'trade-1' OR id IN (SELECT account_transaction_id FROM exchange_account_rows WHERE account_id = {} AND venue_tx_id = 'trade-1')", two.id(1)), []).unwrap(); }, |k| *k == Kept::Differs),
         ("a note reading null only the copy has", |c, two| { c.execute(&format!("UPDATE account_transactions SET description = 'null' WHERE id IN (SELECT account_transaction_id FROM exchange_account_rows WHERE account_id = {})", two.id(1)), []).unwrap(); }, |k| *k == Kept::Differs),
         ("account 1's balances not read by its current key", |c, two| { c.execute("UPDATE api_keys SET key = 'replaced' WHERE id = ?1", [two.keys[0]]).unwrap(); }, |k| *k == Kept::Balances),
-        ("free and locked swapped", |c, two| { c.execute(&format!("UPDATE exchange_account_balances SET free = '0', locked = '3' WHERE account_id = {}", two.id(1)), []).unwrap(); }, |k| *k == Kept::Balances),
+        ("a total that differs with no movement since the copy's read", |c, two| { c.execute(&format!("UPDATE exchange_account_balances SET free = '2' WHERE account_id = {}", two.id(0)), []).unwrap(); }, |k| *k == Kept::Balances),
         ("a recent partial day account 1 lacks", |c, two| { snapshot(c, two, 1, &now().date_naive().to_string(), "300", true); }, |k| *k == Kept::Snapshots),
         ("a row account 1 lacks", |c, two| { k_row(c, two, 0, Some("trade-9"), "2026-09-09 10:00:00"); }, |k| *k == Kept::Unmatched),
         ("an id-less row", |c, two| { k_row(c, two, 4, None, "2026-09-09 10:00:00"); }, |k| *k == Kept::Unmatched),
@@ -209,4 +209,17 @@ fn a_link_inside_the_copy_mirrored_on_the_survivor_is_joined() {
     assert_eq!(copies::run_all(c, now()).unwrap().len(), 1);
     assert!(!live(c, two.id(1)));
     assert_eq!(one::<i64>(c, &format!("SELECT linked_transaction_id FROM account_transactions WHERE id = {}", w_row("trade-0"))), w_row("deposit-0"), "account 1's link stays");
+}
+
+/// An order opened on account 1 since the copy's last read moves free into locked; a fill after it changes the total and
+/// is in account 1's ledger. Neither keeps the copy.
+#[test]
+fn balances_that_moved_after_the_copys_last_read_are_joined() {
+    let (_d, o, two) = copied();
+    let c = &o.primary;
+    c.execute(&format!("UPDATE exchange_account_balances SET free = '2', locked = '1' WHERE account_id = {}", two.id(0)), []).unwrap();
+    two.trade(c, 0, 0, "trade-later", "0.5", "2026-09-21 10:00:00");
+    c.execute(&format!("UPDATE exchange_account_balances SET free = '2.5' WHERE account_id = {}", two.id(0)), []).unwrap();
+    assert_eq!(copies::run_all(c, now()).unwrap().len(), 1);
+    assert!(!live(c, two.id(1)));
 }
