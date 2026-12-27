@@ -109,7 +109,6 @@ pl:
                 external_sales: "%{label} sprzedał aktywa, których tu nie kupił, więc jego historii nie da się połączyć."
                 interleaved: "Wspólna historia tych botów zmieniłaby ich łączny wynik, więc nie da się ich połączyć."
                 quote: "Wszystkie boty muszą wydawać tę samą walutę."
-                accounts: "Te boty handlują na różnych kontach tej samej giełdy, więc nie można ich połączyć."
                 nothing_to_buy: "Żadne z tych aktywów nie jest już notowane na tej giełdzie."
             index_switch:
                 stop_first: "Najpierw zatrzymaj bota."
@@ -130,7 +129,8 @@ pl:
                 locked_while_running: "Nie można zmieniać aktywów ani wag portfela, gdy bot działa."
             exchange_asset_mismatch: "Nie wszystkie aktywa są notowane na %{exchange_name}"
             archived: "Przywróć tego bota, zanim go uruchomisz"
-            exchange_change_while_open_orders: "Anuluj wszystkie otwarte zlecenia tego bot na %{exchange_name} przed zmianą exchange"
+            exchange_change_while_open_orders: "Ten bot ma otwarte zlecenia na %{exchange_name}. Anuluj je, zanim przeniesiesz go na inną giełdę lub inne konto."
+            exchange_change_busy: "Ten bot wciąż anuluje zlecenia. Spróbuj ponownie za minutę."
             destroy_success: "Bot %{bot_label} został pomyślnie usunięty"
             api_key_success: "Klucze API zostały pomyślnie zapisane"
             coingecko_required: "Klucz API CoinGecko jest wymagany dla botów indeksowych"

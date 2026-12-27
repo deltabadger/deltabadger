@@ -109,7 +109,6 @@ pt:
                 external_sales: "%{label} vendeu ativos que nunca comprou aqui, por isso o seu histórico não pode ser juntado."
                 interleaved: "Combinar os históricos destes bots alteraria o seu resultado total, por isso não podem ser juntados."
                 quote: "Todos os bots têm de gastar a mesma moeda."
-                accounts: "Estes bots negoceiam em contas diferentes da mesma exchange, por isso não podem ser fundidos."
                 nothing_to_buy: "Nenhum destes ativos é negociado nesta exchange."
             index_switch:
                 stop_first: "Primeiro para o bot."
@@ -130,7 +129,8 @@ pt:
                 locked_while_running: "Os ativos e as ponderações da carteira não podem ser alterados enquanto o bot estiver em execução."
             exchange_asset_mismatch: "Nem todos os ativos estão listados em %{exchange_name}"
             archived: "Reative este bot antes de o iniciar"
-            exchange_change_while_open_orders: "Cancela todas as ordens abertas deste bot em %{exchange_name} antes de alterar o exchange"
+            exchange_change_while_open_orders: "Este bot tem ordens abertas em %{exchange_name}. Cancele-as antes de o mudar para outra exchange ou outra conta."
+            exchange_change_busy: "Este bot ainda está a cancelar ordens. Tente novamente dentro de um minuto."
             destroy_success: "Bot %{bot_label} excluído com sucesso"
             api_key_success: "Chaves de API salvas com sucesso"
             coingecko_required: "A chave API do CoinGecko é necessária para bots de índice"

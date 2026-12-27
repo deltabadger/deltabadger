@@ -665,10 +665,79 @@ async fn a_posted_account_must_name_one_and_refusals_name_the_right_account() {
     assert!(mcp_text(&balances).contains("No valid API key found for Kraken 2."), "{balances}");
     c.execute("UPDATE api_keys SET status = 1 WHERE id = ?1", [two.keys[1]]).unwrap();
     c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [two.bots[0]]).unwrap();
-    two.order(c, 0, "open-0", 0, Some(1));
+    let open = two.order(c, 0, "open-0", 0, Some(1));
+    // The owner's rule: the bot moves to the account picked; its open order on account 1 is cancelled in the bot.
     let moved = mcp(c, &app, user, "update_bot_settings", serde_json::json!({"bot_id": two.bots[0], "account_id": two.id(1)}));
-    assert!(mcp_text(&moved).contains("on Kraken 1 before"), "{moved}");
-    assert_eq!(deltabadger::identity::account_of_bot(c, two.bots[0]).unwrap(), Some(two.id(0)));
+    assert_eq!(deltabadger::identity::account_of_bot(c, two.bots[0]).unwrap(), Some(two.id(1)), "{moved}");
+    assert_eq!(one::<i64>(c, &format!("SELECT external_status FROM transactions WHERE id = {open}")), 4);
+}
+
+/// The settled rule for a bot that changes account or exchange (a basket and a signal bot): its open orders on the account
+/// it leaves are cancelled in the bot (Abandoned, what they executed kept) with one line naming that account; one on the
+/// account it moves to is kept. A reversal's cancels still going out refuse the move, writing nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_move_cancels_in_the_bot_the_orders_it_leaves() {
+    let (dir, o) = install();
+    let c = &o.primary;
+    let cipher = seed::cipher();
+    let two = Two::kraken(c, &cipher);
+    let other = Two::venue(c, &cipher, &two.seeded, "Exchanges::Coinbase", "Coinbase");
+    let user = two.seeded.user_id;
+    let app = web_app(dir.path(), c);
+    let line = |bot: i64| -> Vec<serde_json::Value> {
+        let mut s = c.prepare("SELECT details FROM bot_activity_logs WHERE bot_id = ?1 AND event = 'orders_cancelled_left_account' ORDER BY id").unwrap();
+        s.query_map([bot], |r| r.get::<_, String>(0)).unwrap().map(|d| serde_json::from_str(&d.unwrap()).unwrap()).collect()
+    };
+    let status = |tx: i64| one::<i64>(c, &format!("SELECT external_status FROM transactions WHERE id = {tx}"));
+    // A basket on account 1: a partly filled buy there, and one already on account 2 (the account it moves to).
+    let bot = two.bots[0];
+    c.execute("UPDATE bots SET status = 2 WHERE id = ?1", [bot]).unwrap();
+    let left = two.order(c, 0, "left-1", 0, Some(1));
+    c.execute("UPDATE transactions SET amount_exec = 0.0004, quote_amount_exec = 24 WHERE id = ?1", [left]).unwrap();
+    let kept = two.order(c, 1, "kept-2", 0, Some(1));
+    c.execute("UPDATE transactions SET bot_id = ?1 WHERE id = ?2", [bot, kept]).unwrap();
+    // Refused while a reversal's cancel is still to go out through account 1.
+    c.execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rust_reversal_cancels', json('[{\"id\": 1, \"registered\": true, \"sent\": false}]')) WHERE id = ?1", [bot]).unwrap();
+    let refused = mcp(c, &app, user, "update_bot_settings", serde_json::json!({"bot_id": bot, "account_id": two.id(1)}));
+    assert!(mcp_text(&refused).contains("This bot is still cancelling orders. Try again in a minute."), "{refused}");
+    assert_eq!((identity::account_of_bot(c, bot).unwrap(), status(left)), (Some(two.id(0)), 1), "nothing written");
+    c.execute("UPDATE bots SET transient_data = json_remove(transient_data, '$.rust_reversal_cancels') WHERE id = ?1", [bot]).unwrap();
+    let moved = mcp(c, &app, user, "update_bot_settings", serde_json::json!({"bot_id": bot, "account_id": two.id(1)}));
+    assert_eq!(identity::account_of_bot(c, bot).unwrap(), Some(two.id(1)), "{moved}");
+    assert_eq!((status(left), status(kept)), (4, 1));
+    assert_eq!(one::<f64>(c, &format!("SELECT amount_exec FROM transactions WHERE id = {left}")), 0.0004, "what it executed stays");
+    assert_eq!(line(bot), vec![serde_json::json!({ "account": "Kraken 1", "destination": "Kraken 2", "order_ids": "left-1" })]);
+    // A signal bot moved to another exchange: its open order on Kraken 1 is cancelled in the bot.
+    let signal = seed::insert_bot(c, &two.seeded, &seed::BotSpec::weekly(60.0, "2026-09-01 10:00:00"));
+    c.execute("UPDATE bots SET status = 2, type = 'Bots::Signal', settings = json_set(settings, '$.base_asset_id', ?2, '$.quote_asset_id', ?3) WHERE id = ?1", [signal, two.seeded.btc, two.seeded.quote]).unwrap();
+    identity::place_bot(c, signal, user, two.seeded.exchange_id, Some(two.accounts[0]), chrono::Utc::now()).unwrap();
+    let order = two.order(c, 0, "signal-1", 0, Some(0));
+    c.execute("UPDATE transactions SET bot_id = ?1 WHERE id = ?2", [signal, order]).unwrap();
+    let moved = mcp(c, &app, user, "update_bot_settings", serde_json::json!({"bot_id": signal, "exchange_id": other.seeded.exchange_id, "account_id": other.id(0)}));
+    assert_eq!(identity::account_of_bot(c, signal).unwrap(), Some(other.id(0)), "{moved}");
+    assert_eq!(status(order), 4);
+    assert_eq!(line(signal), vec![serde_json::json!({ "account": "Kraken 1", "destination": "Coinbase 1", "order_ids": "signal-1" })]);
+}
+
+/// Plan §8.2: the carry a settings save takes is read under the old settings with the left order's abandonment in it: a
+/// partly filled buy left on account 1 counts only what it executed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_move_and_a_settings_change_in_one_save_carry_only_what_the_left_order_executed() {
+    let (dir, o) = install();
+    let c = &o.primary;
+    let two = Two::kraken(c, &seed::cipher());
+    let user = two.seeded.user_id;
+    let app = web_app(dir.path(), c);
+    let bot = two.bots[0];
+    c.execute("UPDATE bots SET status = 2, started_at = '2026-09-01 10:00:00' WHERE id = ?1", [bot]).unwrap();
+    let left = two.order(c, 0, "left-1", 0, Some(1));
+    c.execute("UPDATE transactions SET amount_exec = 0.0004, quote_amount_exec = 20 WHERE id = ?1", [left]).unwrap();
+    let saved = mcp(c, &app, user, "update_bot_settings", serde_json::json!({"bot_id": bot, "account_id": two.id(1), "quote_amount": 1000}));
+    assert_eq!(one::<i64>(c, &format!("SELECT external_status FROM transactions WHERE id = {left}")), 4, "{saved}");
+    let carry: f64 = one::<String>(c, &format!("SELECT CAST(json_extract(transient_data, '$.missed_quote_amount') AS TEXT) FROM bots WHERE id = {bot}")).parse().unwrap();
+    // Three weekly intervals owed by the test clock's 2026-09-20 (60 each), less the 20 the left order executed: 160, where
+    // reading before the abandonment would count its whole 60 (120).
+    assert_eq!(carry, 160.0, "{saved}");
 }
 
 /// Codex 6a r4: an Alpaca open-order read naming the exchange, neither of whose two accounts has a correct key, names both
@@ -4818,4 +4887,23 @@ fn s7b_merge_carries_ibkr_evidence_and_the_sentinel() {
     let held: Vec<(i64, String, String)> = c.prepare("SELECT account_id, fingerprint, source FROM ibkr_account_evidence ORDER BY fingerprint").unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
     assert_eq!(held, [(two.id(0), "fp-u2".to_string(), "backfill".to_string()), (two.id(0), identity::UNCONFIRMED_AFTER_V2.to_string(), "takeover".to_string())]);
+}
+
+/// Plan §5: after an account move, what a bot holds is its own account's: units count only the rows placed on the account
+/// it trades on, and a crypto seller with rows on its old account is refused by name, as one with rows from another venue.
+#[test]
+fn a_moved_bots_units_are_its_accounts() {
+    let (_dir, o) = install();
+    let c = &o.primary;
+    let two = Two::kraken(c, &seed::cipher());
+    let bot = two.bots[1];
+    for (n, external, units) in [(0, "OB-1", "1.0"), (1, "OB-2", "0.001")] {
+        let row = two.order(c, n, external, 0, Some(2));
+        c.execute("UPDATE transactions SET bot_id = ?1, amount = ?2, amount_exec = ?2 WHERE id = ?3", rusqlite::params![bot, units, row]).unwrap();
+    }
+    let loaded = deltabadger::engine::model::load_bot(c, bot).unwrap();
+    assert_eq!(deltabadger::engine::tick::local_units(c, &loaded, two.seeded.btc).unwrap().to_s_f(), "0.001");
+    c.execute("UPDATE bots SET settings = json_set(settings, '$.direction', 'selling', '$.sell_denomination', 'quote', '$.sell_quote_amount', 50.0) WHERE id = ?1", [bot]).unwrap();
+    let reasons = deltabadger::engine::eligibility::bot_reasons(c, &deltabadger::engine::model::load_bot(c, bot).unwrap()).unwrap();
+    assert!(reasons.iter().any(|r| r.contains("selling with 1 order(s) placed on another venue")), "{reasons:?}");
 }

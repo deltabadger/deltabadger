@@ -102,7 +102,6 @@ sk:
                 external_sales: "%{label} predal aktíva, ktoré tu nikdy nekúpil, takže jeho históriu nemožno zlúčiť."
                 interleaved: "Spojením histórií týchto botov by sa zmenil ich celkový výsledok, preto ich nemožno zlúčiť."
                 quote: "Všetky boty musia míňať rovnakú menu."
-                accounts: "Tieto boty obchodujú na rôznych účtoch tej istej burzy, preto ich nemožno zlúčiť."
                 nothing_to_buy: "Žiadne z týchto aktív sa na tejto burze už neobchoduje."
             index_switch:
                 stop_first: "Najprv bota zastav."
@@ -123,7 +122,8 @@ sk:
                 locked_while_running: "Aktíva ani váhy portfólia nemožno meniť, kým bot beží."
             exchange_asset_mismatch: "Nie vsetky aktiva su dostupne na %{exchange_name}"
             archived: "Než tohto bota spustíte, obnovte ho"
-            exchange_change_while_open_orders: "Pred zmenou burzy zruste vsetky otvorene prikazy tohto bota na %{exchange_name}"
+            exchange_change_while_open_orders: "Tento bot má otvorené príkazy na %{exchange_name}. Zrušte ich, skôr než ho presuniete na inú burzu alebo iný účet."
+            exchange_change_busy: "Bot ešte ruší príkazy. Skúste to znova o minútu."
             destroy_success: "Bot %{bot_label} bol uspesne vymazany"
             api_key_success: "API kluce boli uspesne ulozene"
             coingecko_required: "Pre indexovych botov je potrebny CoinGecko API kluc"

@@ -436,8 +436,13 @@ fn settings_core(tx: &Connection, ctx: &Ctx, owner: i64, bot: &Bot, fields: &Map
     if assets_changed && bot.has_orders {
         for key in ["base_asset_id", "quote_asset_id"].into_iter().filter(|key| asset_changed(key)) { errors.push(error(key, model_message(ctx.locale, key, "unchangeable"))); }
     }
-    if (new_exchange.is_some() || account_changed) && bot.has_waiting_orders {
-        errors.push(error("exchange", i18n::text(ctx.locale, "errors.bots.exchange_change_while_open_orders", &[("exchange_name", Arg::Text(&exchange.1))])));
+    // A move cancels the orders it leaves in the bot (below); an IBKR bot's are bound to its IBKR account, so it moves only
+    // once they are done; a reversal's cancels go out through the bot's own account.
+    if (new_exchange.is_some() || account_changed) && bot.has_waiting_orders && super::draft::ibkr(tx, bot.exchange.id)? {
+        errors.push(error("exchange", i18n::text(ctx.locale, "errors.bots.exchange_change_while_open_orders", &[("exchange_name", Arg::Text(&bot.exchange.label().plain()))])));
+    }
+    if (new_exchange.is_some() || account_changed) && crate::engine::reversal::barred(&crate::engine::model::load_bot(tx, id)?) {
+        errors.push(error("exchange", i18n::text(ctx.locale, "errors.bots.exchange_change_busy", &[])));
     }
     // D-SIG-CONDITIONS / D-SIG-CAP: the rules, parsed, validated and called back as a basket's are.
     let (raw, raw_transient): (String, String) = tx.query_row("SELECT settings, transient_data FROM bots WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -458,8 +463,13 @@ fn settings_core(tx: &Connection, ctx: &Ctx, owner: i64, bot: &Bot, fields: &Map
         if let Some((e, _)) = &new_exchange {
             tx.execute("UPDATE bots SET exchange_id = ?1 WHERE id = ?2", (e, id))?;
         }
-        // #710: on the posted account, or its new exchange's number 1; what it placed keeps its own account.
-        if new_exchange.is_some() || account_changed { crate::identity::place_bot(tx, id, owner, exchange.0, account, ctx.now)?; }
+        // #710: on the posted account, or its new exchange's number 1; what it placed keeps its own account, and its waiting
+        // orders there are cancelled in the bot (engine::polling::left_orders).
+        if new_exchange.is_some() || account_changed {
+            let dest = match account { Some(a) => a, None => crate::identity::Account::first(tx, owner, exchange.0)? };
+            crate::engine::polling::left_orders(tx, &[id], dest, ctx.now)?;
+            crate::identity::place_bot(tx, id, owner, exchange.0, account, ctx.now)?;
+        }
         for (key, value) in assets.iter().filter(|(key, _)| asset_changed(key)) {
             tx.execute("UPDATE bots SET settings = json_set(settings, ?1, json(?2)) WHERE id = ?3", (format!("$.{key}"), value.to_string(), id))?;
         }
