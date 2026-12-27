@@ -139,6 +139,13 @@ fn credentials_retry(c: &Connection, bot_id: i64, now_us: i64) -> Result<i64, En
 /// bound to another account gets a venue that refuses every call, so its placement, recovery, polls, cancels and
 /// liquidation never reach IBKR (D-IBKR-BOT-ACCOUNT).
 pub(crate) fn venue_for<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, bot: &model::Bot) -> Result<(crate::venue::Handle<F::V>, Option<model::CredentialVersion>), EngineError> {
+    // A request with no bot carries its key holder's account (`key_holder`).
+    let scope = match bot.holder() { Some(account) => Some(crate::venue_ids::Scope::of(primary, account)?), None => crate::venue_ids::Scope::of_bot(primary, bot.id)? };
+    built(primary, factory, cipher, bot, scope)
+}
+
+/// `venue_for` with the account scope given (a key holder has no bot to read it from).
+fn built<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, bot: &model::Bot, scope: Option<crate::venue_ids::Scope>) -> Result<(crate::venue::Handle<F::V>, Option<model::CredentialVersion>), EngineError> {
     let (credentials,version,sensitive)=model::credentials_with_redaction(primary,cipher,bot)?;
     let exchange = model::exchange_type(primary, bot)?;
     let venue = if exchange == crate::venue::ibkr::IBKR {
@@ -146,8 +153,7 @@ pub(crate) fn venue_for<F: VenueFactory>(primary: &Connection, factory: &F, ciph
     } else if exchange == crate::venue::kucoin::KUCOIN {
         factory.for_kucoin(credentials, sensitive, version.clone())
     } else { factory.for_bot_with_redaction(&exchange, credentials, sensitive) };
-    // #710: the bot's account; a request with no bot, its key holder's (`key_holder`).
-    let scope = match bot.holder() { Some(account) => Some(crate::venue_ids::Scope::of(primary, account)?), None => crate::venue_ids::Scope::of_bot(primary, bot.id)? };
+    // #710: the scope the caller resolved (`venue_for`: the bot's account, else its key holder's; `venue_for_key`: the account's).
     let venue = match scope { Some(scope) => crate::venue::Venue::for_account(venue, scope), None => venue };
     // #710 7a rule R1: a key found to open another account gets a handle that sends nothing.
     Ok((crate::venue::Handle::new(venue,version.clone()).fenced_by(primary)?,version))
@@ -156,7 +162,8 @@ pub(crate) fn venue_for<F: VenueFactory>(primary: &Connection, factory: &F, ciph
 /// `account`'s trading-key venue, built as a bot's on that venue (`venue_for`): for a request with no bot (an API cancel
 /// by exchange order id). IBKR never reaches here (D-ORDER-IBKR).
 pub(crate) fn venue_for_key<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, account: crate::identity::Account) -> Result<crate::venue::Handle<F::V>, EngineError> {
-    Ok(venue_for(primary, factory, cipher, &model::Bot::key_holder(account))?.0)
+    // With the account's own scope (its venue ids, Bybit's placement time), as the bot that placed there had.
+    Ok(built(primary, factory, cipher, &model::Bot::key_holder(account), Some(crate::venue_ids::Scope::of(primary, &account)?))?.0)
 }
 
 /// A stop request for the loop: the tick in hand finishes, nothing new starts, and `run` returns `EngineError::Stopped`.

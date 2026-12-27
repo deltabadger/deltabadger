@@ -250,6 +250,11 @@ fn classify(e: VenueError, ids: &[String], rules: &VenueRules) -> PollFailure {
     }
 }
 
+/// Whether row `tx_id` was cancelled in its bot (Abandoned).
+pub(crate) fn abandoned(c: &Connection, tx_id: i64) -> Result<bool, EngineError> {
+    Ok(c.query_row("SELECT external_status = 4 FROM transactions WHERE id = ?1", [tx_id], |r| r.get::<_, Option<bool>>(0)).optional()?.flatten().unwrap_or(false))
+}
+
 /// SQL condition: order row `alias` was placed on bot `bot_id`'s account (false when that resolves to none).
 pub(crate) fn orders_of_bot(c: &Connection, bot_id: i64, alias: &str) -> Result<String, EngineError> {
     Ok(match crate::identity::Account::of_bot(c, bot_id)? { Some(account) => account.orders(c, alias)?, None => "0".into() })
@@ -285,6 +290,9 @@ fn apply_committed(c: &Connection, bot_id: i64, tx_id: i64, s: &OrderState, now:
     // A reply of an account the bot or the order has left since (a move cancelled the order in the bot) writes nothing.
     require_owner(&fenced, bot_id, tx_id)?;
     if !same_account(&fenced, bot_id, tx_id, version)? { return Ok(()); }
+    // A sweep or follow-up read the row while it waited; cancelled in the bot since (a move, even one back), it stays so.
+    // A refresh re-reads a row whatever its status (Refresh, Terminal) and keeps doing so.
+    if matches!(mode, PollMode::Sweep | PollMode::FollowUp) && abandoned(&fenced, tx_id)? { return Ok(()); }
     if let Some(cap) = apply_order_in(&fenced, bot_id, tx_id, s, now, mode == PollMode::Terminal, None)? {
         amount_limit::owe_mail(&tx, bot_id, cap, now)?;
         if mode != PollMode::Sweep {
@@ -489,7 +497,7 @@ async fn poll_rows<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model
             // Inconclusive (Exchanges::Kraken#recover_missing_from_trades): the sweep leaves it out of missing; get_order fails
             // without not_found, so the follow-up raises as Bot::FetchAndUpdateOrderJob does.
             if f.status == OrderStatus::Unknown {
-                if mode == PollMode::FollowUp {
+                if matches!(mode, PollMode::FollowUp | PollMode::Refresh) {
                     let tx_id = rows.iter().find(|(_, e, _)| e == &f.txid).map_or(0, |r| r.0);
                     return Err(PollFailure::General(format!("Failed to fetch order {tx_id}. Result: {}", inspect(&[format!("Kraken could not tell whether order {} filled", f.txid)]))));
                 }
@@ -638,7 +646,7 @@ async fn refresh_row<V: Venue>(c: &Connection, venue: &V, bot_id: i64, tx_id: i6
     if venue.rules().follow_up_strict {
         follow_up_strict(c, venue, &bot, rows, tx_id, now, if execution_only { PollMode::Terminal } else { PollMode::Refresh }).await.map(|_| ())
     } else {
-        poll_rows(c, venue, &bot, rows, now, if execution_only { PollMode::Terminal } else { PollMode::FollowUp }).await.map(|_| ())
+        poll_rows(c, venue, &bot, rows, now, if execution_only { PollMode::Terminal } else { PollMode::Refresh }).await.map(|_| ())
     }
 }
 

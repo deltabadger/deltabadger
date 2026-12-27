@@ -804,6 +804,12 @@ impl Draft {
                 self.add("settings", "Sell interval cannot be changed while the bot is selling".into());
             }
         }
+        // An index rebalance's remaining money is its account's too: a pending one holds the bot on it (an exchange change is
+        // refused just below).
+        if self.candidate.kind == Kind::Index && context == ValidationContext::Update && self.candidate.transient.get("rebalance_pending").is_some_and(present)
+            && self.original.exchange.id == self.candidate.exchange.id && self.moves(c)? {
+            self.add("exchange", i18n::text(locale, "errors.bots.multi_asset.locked_while_running", &[]));
+        }
         // The action contract also freezes index composition while running or pending.
         // 2.x currently applies this lock only to baskets; retain its recorded message.
         if self.candidate.kind == Kind::Index && context == ValidationContext::Update

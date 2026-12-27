@@ -206,6 +206,8 @@ pub(crate) fn unread(c: &Connection, bot_id: i64, tx_id: i64, why: &str, version
         super::polling::require_owner(tx, bot_id, tx_id)?;
         // A read of an account the bot or the order has left since writes nothing.
         if !super::polling::same_account(tx, bot_id, tx_id, version)? { return Ok(()); }
+        // An order cancelled in the bot holds nothing again.
+        if super::polling::abandoned(tx, tx_id)? { return Ok(()); }
         if let Some(record) = crate::venue::kucoin::order_record(tx, tx_id).map_err(data)? {
             if settled(tx, tx_id, &record)?.is_some() { return Ok(()); }
         }

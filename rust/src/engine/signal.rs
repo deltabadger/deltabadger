@@ -252,8 +252,8 @@ async fn execute<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &Bot, ru
         Side::Buy if !rule.percentage => None,
         Side::Buy => Some(retrying(venue, || async { Ok(venue.balance_result(&model::quote_symbol(c, bot)?, model::all_crypto(c, bot)?).await.value) }).await?),
         // #710: capped, as a basket's sale is, at the units this account holds of the bot's own orders when any of its
-        // orders were placed on another venue or account (tick::live_free_balance).
-        Side::Sell => Some(retrying(venue, || super::tick::live_free_balance(c, venue, bot, ticker, ticker.base_asset_id)).await?),
+        // orders were placed on another venue or account, less what its waiting sells there still hold (tick::sellable_free_balance).
+        Side::Sell => Some(retrying(venue, || super::tick::sellable_free_balance(c, venue, bot, ticker, ticker.base_asset_id)).await?),
     };
     let held = match held.transpose() { Ok(h) => h, Err(e) => return fail_unsized(c, bot, ticker, side, Source::Webhook(call), vec![message(e)], version, clock.now()) };
     // A price that floored to zero: BigDecimal raises ZeroDivisionError in the sizing, or in #checked_amount_info.

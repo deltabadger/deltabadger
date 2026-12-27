@@ -4907,3 +4907,20 @@ fn a_moved_bots_units_are_its_accounts() {
     let reasons = deltabadger::engine::eligibility::bot_reasons(c, &deltabadger::engine::model::load_bot(c, bot).unwrap()).unwrap();
     assert!(reasons.iter().any(|r| r.contains("selling with 1 order(s) placed on another venue")), "{reasons:?}");
 }
+
+/// An index bot whose rebalance is pending stays on its account: its remaining money is that account's.
+#[tokio::test(flavor = "current_thread")]
+async fn an_index_bot_with_a_pending_rebalance_keeps_its_account() {
+    let (dir, o) = install();
+    let c = &o.primary;
+    let two = Two::kraken(c, &seed::cipher());
+    let user = two.seeded.user_id;
+    let app = web_app(dir.path(), c);
+    let index = seed::insert_bot(c, &two.seeded, &seed::BotSpec::weekly(60.0, "2026-09-01 10:00:00"));
+    c.execute("UPDATE bots SET status = 2, type = 'Bots::DcaIndex', settings = json_set(settings, '$.index_type', 'top', '$.num_coins', 3, '$.allocation_flattening', 0), \
+               transient_data = json_set(transient_data, '$.rebalance_pending', json('{\"buy\": true}')) WHERE id = ?1", [index]).unwrap();
+    identity::place_bot(c, index, user, two.seeded.exchange_id, Some(two.accounts[0]), chrono::Utc::now()).unwrap();
+    let refused = mcp(c, &app, user, "update_bot_settings", serde_json::json!({"bot_id": index, "account_id": two.id(1)}));
+    assert!(mcp_text(&refused).contains("cannot be changed while the bot is running"), "{refused}");
+    assert_eq!(identity::account_of_bot(c, index).unwrap(), Some(two.id(0)));
+}

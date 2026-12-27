@@ -163,10 +163,13 @@ impl Merge {
             let accounts = accounts_at(c, owner, exchange)?;
             merge.account = match merge.account_id.filter(|_| merge.exchange_id == Some(exchange)) {
                 Some(picked) => match crate::identity::pick(c, owner, exchange, Some(picked))? { crate::identity::Pick::One(a) => Some(a), _ => None },
+                // The first source's account there, in selection order (the anchor first).
                 None => {
-                    let mut own = vec![];
-                    for source in &merge.bots { own.extend(crate::identity::Account::of_bot(c, source.bot.id)?); }
-                    accounts.iter().find(|a| own.contains(a)).or(accounts.first()).copied()
+                    let mut found = None;
+                    for source in &merge.bots {
+                        if let Some(a) = crate::identity::Account::of_bot(c, source.bot.id)?.filter(|a| accounts.contains(a)) { found = Some(a); break; }
+                    }
+                    found.or(accounts.first().copied())
                 }
             };
             merge.missing = merge.account.is_none();
@@ -303,6 +306,8 @@ struct Modal<'a> {
     exchange_id: String,
     /// The accounts whose open orders the merged bot cancels in itself (bot.merge.orders_cancelled), when any.
     orders_cancelled: Option<String>,
+    /// The other accounts of the merged bot's exchange its sources bought on (bot.merge.assets_stay_accounts), when any.
+    holdings_stay: Option<String>,
     stack_class: &'static str,
     pills: Vec<Pill>,
     assets_stay: bool,
@@ -314,7 +319,7 @@ pub fn modal(c: &Connection, ctx: &Ctx, merge: &mut Merge, csrf: &str) -> Result
     let refusal = merge.reason(c, now)?.map(|reason| Merge::translate(ctx.locale, &reason));
     let title = if refusal.is_some() { ctx.t("button.merge") } else { i18n::text(ctx.locale, "bot.merge.title", &[("count", i18n::Arg::Count(merge.bots.len() as i64))]) };
     let mut view = Modal { v: ctx, csrf, title, ids: merge.bots.iter().map(|s| s.bot.id).collect(), explanation: String::new(), venues: vec![], exchange_id: String::new(),
-                           orders_cancelled: None, stack_class: "", pills: vec![], assets_stay: false, refusal };
+                           orders_cancelled: None, holdings_stay: None, stack_class: "", pills: vec![], assets_stay: false, refusal };
     if view.refusal.is_none() {
         let (exchange, name) = merge.exchange.clone().ok_or_else(|| super::data("a merge without a venue".into()))?;
         let account = merge.account.ok_or_else(|| super::data("a merge without an account".into()))?;
@@ -329,7 +334,20 @@ pub fn modal(c: &Connection, ctx: &Ctx, merge: &mut Merge, csrf: &str) -> Result
         } else { i18n::escape(&name) };
         let left = crate::engine::polling::left_accounts(c, &view.ids, account)?;
         if !left.is_empty() {
-            view.orders_cancelled = Some(i18n::text(ctx.locale, "bot.merge.orders_cancelled", &[("accounts", i18n::Arg::Text(&crate::v2::to_sentence(&left)))]));
+            let left: Vec<&str> = left.iter().map(String::as_str).collect();
+            view.orders_cancelled = Some(i18n::text(ctx.locale, "bot.merge.orders_cancelled", &[("accounts", i18n::Arg::Text(&super::draft::sentence(&left, ctx.locale)))]));
+        }
+        // Sources on another account of this exchange: what they bought stays on that account.
+        let mut others: Vec<String> = vec![];
+        for source in merge.bots.iter().filter(|s| s.bot.exchange.id == exchange) {
+            if let Some(a) = crate::identity::Account::of_bot(c, source.bot.id)?.filter(|a| *a != account) {
+                let label = crate::engine::polling::account_label(c, &a)?;
+                if !others.contains(&label) { others.push(label); }
+            }
+        }
+        if !others.is_empty() {
+            let others: Vec<&str> = others.iter().map(String::as_str).collect();
+            view.holdings_stay = Some(i18n::text(ctx.locale, "bot.merge.assets_stay_accounts", &[("accounts", i18n::Arg::Text(&super::draft::sentence(&others, ctx.locale)))]));
         }
         let quote = merge.anchor().bot.quote_symbol().unwrap_or("").to_string();
         view.explanation = i18n::t(ctx.locale, "bot.merge.explanation_html", &[("quote", i18n::Arg::Text(&quote)), ("exchange", i18n::Arg::Html(&shown))]);

@@ -2776,6 +2776,24 @@ mod merge {
         Ok(())
     }
 
+    /// Unpicked, the merged bot goes on the first source's account in selection order (the anchor's, Alpaca 2 here), not the
+    /// venue's number 1: the anchor's waiting order is kept, the second bot's on Alpaca 1 cancelled in the bot.
+    #[test]
+    fn bots_on_two_accounts_merge_onto_the_first_sources_account() -> Result {
+        let f = Fixture::new(1, 1)?;
+        let first = first_account(&f)?;
+        let second = second_account(&f, &f.bots[..1])?;
+        let on_second = waiting_on(&f, f.bots[0], second, "on-second")?;
+        let on_first = waiting_on(&f, f.bots[1], first, "on-first")?;
+        f.c.execute("INSERT INTO api_keys (user_id, exchange_id, key, secret, passphrase, status, key_type, created_at, updated_at) SELECT user_id, exchange_id, key || '-2', secret, passphrase, status, key_type, created_at, updated_at FROM api_keys WHERE id = ?1", [f.s.api_key_id])?;
+        let key = f.c.last_insert_rowid();
+        deltabadger::identity::Account::by_id(&f.c, second)?.ok_or("no account")?.add_key(&f.c, key)?;
+        let id = match f.merge()? { Merged::Done(id) => id, Merged::Refused(text) => return Err(text.into()), Merged::Unported(why) => return Err(why.into()) };
+        assert_eq!(deltabadger::identity::account_of_bot(&f.c, id)?, Some(second));
+        assert_eq!((external_status(&f, on_second)?, external_status(&f, on_first)?), (1, 4));
+        Ok(())
+    }
+
     /// Onto another exchange: the sources' open orders on Alpaca are cancelled in the merged bot, named by venue.
     #[test]
     fn merging_onto_another_exchange_cancels_the_orders_left_in_the_bot() -> Result {
@@ -2808,11 +2826,13 @@ mod merge {
         assert!(page.contains(&format!("<option value=\"{e}:{first}\">Alpaca 1</option>")), "{page}");
         assert!(page.contains(&format!("<option selected=\"selected\" value=\"{e}:{second}\">Alpaca 2</option>")), "{page}");
         assert!(page.contains("Open orders on Alpaca 1 will be cancelled in the bot."), "{page}");
+        assert!(page.contains("Assets bought on Alpaca 1 stay there."), "{page}");
         assert!(page.contains(&format!("name=\"exchange_id\" value=\"{e}:{second}\"")), "{page}");
         // Unpicked: the anchor's account, the selector still shown.
         let Loaded::Merge(mut merge) = Merge::load(&f.c, &f.ctx, f.s.user_id, f.bots.clone(), None, None).map_err(|e| format!("{e:?}"))? else { return Err("expected a merge".into()) };
         let page = modal(&f.c, &f.ctx, &mut merge, "token").map_err(|e| format!("{e:?}"))?;
         assert!(page.contains(&format!("<option selected=\"selected\" value=\"{e}:{first}\">Alpaca 1</option>")) && page.contains("<select"), "{page}");
+        assert!(page.contains("Assets bought on Alpaca 2 stay there.") && !page.contains("Open orders on"), "no open order elsewhere, the holdings line alone: {page}");
         // The real request: the modal for account 2, then its Confirm.
         let hash = deltabadger::crypto::hash_password("Correct-horse-9").map_err(|e| format!("{e:?}"))?;
         f.c.execute("UPDATE users SET encrypted_password=?1,confirmed_at=created_at", [hash])?;

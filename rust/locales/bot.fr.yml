@@ -29,6 +29,7 @@ fr:
             no_shared_exchange: "Aucun autre bot en %{quote} ne partage de plateforme avec celui-ci."
             other_exchange: "Le nouveau bot sera sur %{exchange}."
             assets_stay: "Les actifs achetés sur d'autres plateformes restent où ils sont."
+            assets_stay_accounts: "Les actifs achetés sur %{accounts} y restent."
             orders_cancelled: "Les ordres ouverts sur %{accounts} seront annulés dans le bot. S'il en reste d'ouverts, annulez-les directement sur ce compte."
         dca_multi_asset:
             add_asset: "Ajouter un actif"

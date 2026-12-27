@@ -28,6 +28,7 @@ en:
             no_shared_exchange: "No other %{quote} bot shares an exchange with this one."
             other_exchange: "The new bot will be on %{exchange}."
             assets_stay: "Assets bought on other exchanges stay where they are."
+            assets_stay_accounts: "Assets bought on %{accounts} stay there."
             orders_cancelled: "Open orders on %{accounts} will be cancelled in the bot. If any are still open there, cancel them on that account."
         dca_multi_asset:
             add_asset: "Add asset"

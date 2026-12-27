@@ -695,6 +695,7 @@ async fn a_moved_signal_bots_webhook_sale_is_capped_at_its_accounts_units() {
     let bot = c.last_insert_rowid();
     c.execute("INSERT INTO bot_signals (bot_id, direction, amount_type, amount, enabled, token, created_at, updated_at) \
                VALUES (?1, 1, 1, '100', 1, 'tok-1', '2026-08-25 09:00:00', '2026-08-25 09:00:00')", [bot]).unwrap();
+    let rule = c.last_insert_rowid();
     deltabadger::identity::place_bot(c, bot, s.user_id, s.exchange_id, Some(two.accounts[1]), Utc::now()).unwrap();
     for (n, external, units) in [(0, "OB-1", "1.0"), (1, "OB-2", "0.001")] {
         let row = two.order(c, n, external, 0, Some(2));
@@ -707,4 +708,8 @@ async fn a_moved_signal_bots_webhook_sale_is_capped_at_its_accounts_units() {
     assert_eq!(hook::receive(&e.primary, "tok-1", || t(T0), |_, _| Ok(())).unwrap(), Outcome::Accepted);
     run::step(&mut e, &plus(T0, 1.0)).await.unwrap();
     assert_eq!(venue.sent().iter().map(|o| o.volume.clone()).collect::<Vec<_>>(), vec!["0.001".to_string()], "0.001 bought on account 2, never its 1 BTC free");
+    // A second 100% call while the first sale still waits: its 0.001 is put up already, so nothing more is sold.
+    call(&e.primary, bot, rule, 2, "2026-09-01T14:00:03Z");
+    run::step(&mut e, &plus(T0, 3.0)).await.unwrap();
+    assert_eq!((venue.sent().len(), calls(&e.primary, bot)), (1, 0), "the second call ran and sold nothing");
 }

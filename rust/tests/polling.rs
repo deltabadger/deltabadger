@@ -539,3 +539,24 @@ fn an_order_left_on_another_account_no_longer_holds_its_bot() {
     assert_eq!(deltabadger::engine::reconcile::barrier(c, bot).unwrap(), None);
     assert_eq!(lines(&o, "orders_cancelled_left_account"), vec![json!({ "account": "Kraken 1", "destination": "Kraken 2", "order_ids": "OTX-U, OTX-O" })]);
 }
+
+/// A poll paused while the bot moves to account 2 and back to account 1: the order the first move cancelled in the bot stays
+/// cancelled, whatever account 1's late answer says, and owes no KuCoin obligation.
+#[tokio::test(flavor = "current_thread")]
+async fn a_poll_paused_across_a_move_and_back_leaves_the_order_cancelled() {
+    let (_d, o, two) = two_setup();
+    let c = &o.primary;
+    let tx = two.order(c, 0, "OTX-B", 0, Some(1));
+    let path = c.path().unwrap().to_string();
+    let (bot, user, exchange, first, second) = (two.bots[0], two.seeded.user_id, two.seeded.exchange_id, two.accounts[0], two.accounts[1]);
+    let v = FakeVenue::new().order("OTX-B", closed_raw("50000", "0.0012", "60")).on_query(move || {
+        let other = rusqlite::Connection::open(&path).unwrap();
+        polling::left_orders(&other, &[bot], second, now()).unwrap();
+        deltabadger::identity::place_bot(&other, bot, user, exchange, Some(second), now()).unwrap();
+        deltabadger::identity::place_bot(&other, bot, user, exchange, Some(first), now()).unwrap();
+    });
+    let _ = polling::sweep(c, &v, &model::load_bot(c, bot).unwrap(), now()).await;
+    let (ext, exec): (i64, Option<f64>) = c.query_row("SELECT external_status, amount_exec FROM transactions WHERE id = ?1", [tx], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((ext, exec), (4, None));
+    assert_eq!(deltabadger::engine::reconcile::barrier(c, bot).unwrap(), None);
+}
