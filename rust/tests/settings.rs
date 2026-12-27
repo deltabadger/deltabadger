@@ -1135,7 +1135,8 @@ async fn credential_replacement_without_unresolved_orders_succeeds() {
 }
 
 /// A standalone order whose outcome nobody settled (an unanswered send, or one a restart cut off) keeps its account's key:
-/// neither a replacement nor a removal goes through while it exists, and nothing changes.
+/// neither a replacement nor a removal goes through while it is kept (`api_orders::UNCERTAIN_HOLD` after its send time), and
+/// nothing changes; past its hold, the replacement goes through.
 #[tokio::test(flavor="current_thread")]
 async fn an_uncertain_standalone_order_keeps_its_key() {
     for outcome in [r#"{"kind":"ambiguous"}"#, r#"{"kind":"unknown"}"#] {
@@ -1144,7 +1145,7 @@ async fn an_uncertain_standalone_order_keeps_its_key() {
         let mut h=Harness::new(server.uri()).await;h.link();
         h.c.execute("INSERT INTO exchange_accounts(user_id,exchange_id,number,created_at,updated_at)VALUES(?1,?2,1,'2026-01-01','2026-01-01')",(h.seed.user_id,h.seed.exchange_id)).unwrap();
         let account=h.c.last_insert_rowid();
-        h.c.execute("INSERT INTO rust_api_orders(user_id,bot_id,side,amount,amount_type,supplied,state,outcome,created_at,send_by)VALUES(?1,NULL,'buy','10','quote','{}','done',?2,'2026-09-20 10:00:00','2026-09-20 10:01:00')",rusqlite::params![h.seed.user_id,outcome]).unwrap();
+        h.c.execute("INSERT INTO rust_api_orders(user_id,bot_id,side,amount,amount_type,supplied,state,outcome,created_at,send_by)VALUES(?1,NULL,'buy','10','quote','{}','done',?2,?3,?3)",rusqlite::params![h.seed.user_id,outcome,deltabadger::codec::format_time(chrono::Utc::now()-chrono::Duration::hours(23))]).unwrap();
         let order=h.c.last_insert_rowid();
         h.c.execute("INSERT INTO rust_api_order_standalone(order_id,account_id,exchange_id,ticker_id,order_type,surface,external_id,order_snapshot)VALUES(?1,?2,?3,?4,'market','rest',NULL,'{}')",(order,account,h.seed.exchange_id,h.seed.ticker_id)).unwrap();
         let before=h.snapshot();
@@ -1154,6 +1155,9 @@ async fn an_uncertain_standalone_order_keeps_its_key() {
         assert_ne!(r.status,200,"{outcome}: a removal waits");
         assert_eq!(h.snapshot(),before,"{outcome}: nothing changed");
         assert_eq!(h.c.query_row("SELECT count(*) FROM api_keys WHERE id=?1",[h.seed.api_key_id],|r|r.get::<_,i64>(0)).unwrap(),1);
+        h.c.execute("UPDATE rust_api_orders SET created_at=?2,send_by=?2 WHERE id=?1",rusqlite::params![order,deltabadger::codec::format_time(chrono::Utc::now()-chrono::Duration::hours(25))]).unwrap();
+        let r=h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]","account-b-key"),("api_key[secret]","account-b-secret"),("api_key[passphrase]","paper")],Csrf::Header).await;
+        assert_eq!(r.status,200,"{outcome}: 25 hours after its send, the replacement goes through");
     }
 }
 

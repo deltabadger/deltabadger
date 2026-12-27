@@ -721,12 +721,10 @@ fn remove_key(c: &Connection, id: i64, keep: Option<i64>) -> rusqlite::Result<()
     crate::venue::ibkr_account::forget(c, id)
 }
 
-/// SQL (alias `o`, `s`): a standalone order whose send may have reached its venue and whose outcome nobody settled: an
-/// unanswered send (`ambiguous`) or one a restart cut off (`unknown`). Kept with its account link (`api_orders::forget`
-/// and the sweeps leave it): its account's keys are neither replaced nor removed, and a Merge waits (`in_flight_with`).
+/// SQL (alias `o`, `s`): a standalone order whose send may have reached its venue, still kept (`api_orders::uncertain`:
+/// within its hold): its account's keys are neither replaced nor removed, and a Merge waits (`in_flight_with`).
 pub fn uncertain_standalone() -> String {
-    "SELECT o.id FROM rust_api_orders o JOIN rust_api_order_standalone s ON s.order_id = o.id WHERE o.bot_id IS NULL AND o.state = 'done' \
-     AND json_extract(o.outcome, '$.kind') IN ('ambiguous', 'unknown')".into()
+    format!("SELECT o.id FROM rust_api_orders o JOIN rust_api_order_standalone s ON s.order_id = o.id WHERE {}", crate::engine::api_orders::uncertain("o"))
 }
 
 /// What the pre-flight found: every placed standalone order settled at its venue (`Clear`), one still open or unread

@@ -1152,7 +1152,9 @@ fn t15_anything_in_flight_refuses_the_merge() {
 fn uncertain_standalone_claims_keep_their_key_and_the_merge_waits() {
     let (_d, o, two) = duplicate();
     let c = &o.primary;
+    let recent = |hours: i64| deltabadger::codec::format_time(chrono::Utc::now() - chrono::Duration::hours(hours));
     let timed_out = two.standalone(c, 1, "done", Some(r#"{"kind":"ambiguous","errors":["the exchange did not answer in time"]}"#), None);
+    c.execute("UPDATE rust_api_orders SET created_at = ?2, send_by = ?2 WHERE id = ?1", rusqlite::params![timed_out, recent(1)]).unwrap();
     deltabadger::engine::api_orders::forget(c, timed_out).unwrap();
     assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM rust_api_order_standalone WHERE order_id = {timed_out}")), 1, "kept after the web read it");
     refused_unchanged(c, &two, "an unanswered send");
@@ -1161,12 +1163,17 @@ fn uncertain_standalone_claims_keep_their_key_and_the_merge_waits() {
     let (_d, o, two) = duplicate();
     let c = &o.primary;
     let cut_off = two.standalone(c, 1, "sending", None, None);
-    c.execute("UPDATE rust_api_orders SET created_at = '2026-01-01 00:00:00' WHERE id = ?1", [cut_off]).unwrap();
+    c.execute("UPDATE rust_api_orders SET created_at = '2026-01-01 00:00:00', send_by = ?2 WHERE id = ?1", rusqlite::params![cut_off, recent(23)]).unwrap();
     deltabadger::engine::api_orders::sweep_at_start(c, chrono::Utc::now()).unwrap();
     assert_eq!(one::<String>(c, &format!("SELECT json_extract(outcome, '$.kind') FROM rust_api_orders WHERE id = {cut_off}")), "unknown");
     assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM rust_api_order_standalone WHERE order_id = {cut_off}")), 1, "kept by the sweep");
     refused_unchanged(c, &two, "a send a restart cut off");
     assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM api_keys WHERE id = {}", two.keys[1])), 1, "its placing key stays");
+    // Past its hold (`api_orders::UNCERTAIN_HOLD` after its send time) it is no barrier, and the next sweep forgets it.
+    c.execute("UPDATE rust_api_orders SET send_by = ?2 WHERE id = ?1", rusqlite::params![cut_off, recent(25)]).unwrap();
+    assert!(merge_now(c, &two, two.id(1)).unwrap().is_some(), "the merge proceeds");
+    deltabadger::engine::api_orders::sweep_at_start(c, chrono::Utc::now()).unwrap();
+    assert_eq!(one::<i64>(c, &format!("SELECT count(*) FROM rust_api_orders WHERE id = {cut_off}")), 0, "forgotten");
 }
 
 /// A third account gains a standing between the listing (`auto_pairs`) and the attempt: checked again under the lock, the
