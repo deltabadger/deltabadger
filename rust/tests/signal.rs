@@ -674,3 +674,37 @@ async fn a_signal_bot_taken_over_stale_refuses_its_calls_and_api_orders_until_it
     run::step(&mut e, &at("2026-09-01T14:02:01Z")).await.unwrap();
     assert_eq!((tr.posted_orders().len(), calls(&e.primary, bot)), (1, 0), "places once the catalog is fresh");
 }
+
+/// #710 plan §8.4: a signal bot moved from Kraken 1 to Kraken 2, with 1 BTC bought on account 1 and 0.001 on account 2,
+/// sells 100% through the webhook path: account 2 holds 1 BTC of its own (unrelated to the bot), and the sale is capped at
+/// the 0.001 this account's rows bought, never the free balance.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_moved_signal_bots_webhook_sale_is_capped_at_its_accounts_units() {
+    use deltabadger::web::hook::{self, Outcome};
+    let dir = common::baseline_install();
+    let p = Paths::from_env(&|_| None, dir.path());
+    let lock = lease::lock(&p, t("2026-09-01T00:00:00Z")).unwrap();
+    let o = store::open(&p).unwrap();
+    let c = &o.primary;
+    let two = common::two_accounts::Two::kraken(c, &seed::cipher());
+    let s = &two.seeded;
+    c.execute("UPDATE bots SET status = 2", []).unwrap();
+    c.execute("INSERT INTO bots (type, status, exchange_id, user_id, settings, transient_data, started_at, created_at, updated_at) \
+               VALUES ('Bots::Signal', 1, ?1, ?2, ?3, '{}', '2026-08-25 09:00:00', '2026-08-25 09:00:00', '2026-08-25 09:00:00')",
+              params![s.exchange_id, s.user_id, json!({ "base_asset_id": s.btc, "quote_asset_id": s.quote }).to_string()]).unwrap();
+    let bot = c.last_insert_rowid();
+    c.execute("INSERT INTO bot_signals (bot_id, direction, amount_type, amount, enabled, token, created_at, updated_at) \
+               VALUES (?1, 1, 1, '100', 1, 'tok-1', '2026-08-25 09:00:00', '2026-08-25 09:00:00')", [bot]).unwrap();
+    deltabadger::identity::place_bot(c, bot, s.user_id, s.exchange_id, Some(two.accounts[1]), Utc::now()).unwrap();
+    for (n, external, units) in [(0, "OB-1", "1.0"), (1, "OB-2", "0.001")] {
+        let row = two.order(c, n, external, 0, Some(2));
+        c.execute("UPDATE transactions SET bot_id = ?1, amount = ?2, amount_exec = ?2 WHERE id = ?3", params![bot, units, row]).unwrap();
+    }
+    let venue = FakeVenue::from_script(&json!({ "http": { "/0/private/BalanceEx": [{ "error": [], "result": { "ZEUR": { "balance": "0", "hold_trade": "0" },
+                                                                                     "XXBT": { "balance": "1", "hold_trade": "0" } } }] } }))
+        .ticker("XXBTZEUR", "49990.1", "50000.2", "49995.3");
+    let mut e = Engine::new(o.primary, FakeFactory(venue.clone()), seed::cipher(), lock);
+    assert_eq!(hook::receive(&e.primary, "tok-1", || t(T0), |_, _| Ok(())).unwrap(), Outcome::Accepted);
+    run::step(&mut e, &plus(T0, 1.0)).await.unwrap();
+    assert_eq!(venue.sent().iter().map(|o| o.volume.clone()).collect::<Vec<_>>(), vec!["0.001".to_string()], "0.001 bought on account 2, never its 1 BTC free");
+}

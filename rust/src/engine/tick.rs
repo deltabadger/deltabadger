@@ -1002,24 +1002,34 @@ pub async fn live_free_balance<V: Venue + Attributed>(c: &Connection, venue: &V,
     Ok(Ok(if local < free { local } else { free }))
 }
 
-/// Bot::Rebalancer#foreign_rows?: a submitted row of this asset placed on another venue (only a merge writes one).
+/// Bot::Rebalancer#foreign_rows?: a submitted row of this asset placed on another venue (a merge), or another account of
+/// this one (#710: an account change), whose units this account does not hold.
 fn foreign_rows(c: &Connection, bot: &model::Bot, asset_id: i64) -> Result<bool, EngineError> {
-    Ok(c.query_row("SELECT EXISTS (SELECT 1 FROM transactions WHERE bot_id = ?1 AND status = 0 AND base_asset_id = ?2 AND exchange_id != ?3)",
-                   params![bot.id, asset_id, bot.exchange_id], |r| r.get(0))?)
+    Ok(c.query_row(&format!("SELECT EXISTS (SELECT 1 FROM transactions WHERE bot_id = ?1 AND status = 0 AND base_asset_id = ?2 AND NOT coalesce({}, 0))", own_account_rows(c, bot)?),
+                   params![bot.id, asset_id], |r| r.get(0))?)
+}
+
+/// SQL condition on `transactions`: a row placed on the bot's own account (#710), or, for a bot whose account resolves to
+/// none, on its own venue.
+fn own_account_rows(c: &Connection, bot: &model::Bot) -> Result<String, EngineError> {
+    Ok(match super::polling::orders_of_bot(c, bot.id, "transactions")?.as_str() {
+        "0" => format!("transactions.exchange_id = {}", bot.exchange_id),
+        mine => mine.to_string(),
+    })
 }
 
 /// Bot::Rebalancer::UNSPLITTABLE_CATEGORIES: unit counts no corporate action restates.
 const UNSPLITTABLE_CATEGORIES: [&str; 4] = ["Cryptocurrency", "Currency", "Fiat", "Stablecoin"];
 
-/// Bot::Rebalancer#local_units: executed buys minus executed sells of the asset on this bot's own venue, each read by
+/// Bot::Rebalancer#local_units: executed buys minus executed sells of the asset on this bot's own account, each read by
 /// Transaction.confirmed_exec_amounts (a closed row with no executed figure counts its ordered amount), never below 0. An
 /// asset that could have split (a share, a tokenized one) has none: a sum of fills is not what is held.
 pub fn local_units(c: &Connection, bot: &model::Bot, asset_id: i64) -> Result<BigDec, EngineError> {
     let category: Option<String> = c.query_row("SELECT category FROM assets WHERE id = ?1", [asset_id], |r| r.get(0)).optional()?.flatten();
     if !category.is_some_and(|k| UNSPLITTABLE_CATEGORIES.contains(&k.as_str())) { return Ok(BigDec::zero()); }
     let dec = |v: rusqlite::types::ValueRef<'_>| crate::v2::from_sql(v).map_err(|e| EngineError::Data(format!("{e:?}")));
-    let mut s = c.prepare("SELECT side, external_status, amount, amount_exec FROM transactions WHERE bot_id = ?1 AND status = 0 AND exchange_id = ?2 AND base_asset_id = ?3")?;
-    let mut rows = s.query(params![bot.id, bot.exchange_id, asset_id])?;
+    let mut s = c.prepare(&format!("SELECT side, external_status, amount, amount_exec FROM transactions WHERE bot_id = ?1 AND status = 0 AND base_asset_id = ?2 AND {}", own_account_rows(c, bot)?))?;
+    let mut rows = s.query(params![bot.id, asset_id])?;
     let mut net = BigDec::zero();
     while let Some(r) = rows.next()? {
         let (side, external_status): (Option<i64>, Option<i64>) = (r.get(0)?, r.get(1)?);
