@@ -470,3 +470,148 @@ async fn a_kraken_credit_used_is_skipped() {
     let skipped = deltabadger::app_config::get_plain(&c, &format!("rust_sync.skipped:{}", two.keys[0])).unwrap().expect("recorded");
     assert!(skipped.contains("credit_used") && skipped.contains("20"), "{skipped}");
 }
+
+// ---- a backfill keeps the days the daily recorder observed ----
+
+fn usd(v: &str) -> snapshot::Day { let d = deltabadger::figures::dec::Dec::strict(v).unwrap(); snapshot::Day { value: d.clone(), invested: d, held_value: None, held_cost: None, partial: false } }
+fn on(s: &str) -> chrono::NaiveDate { chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap() }
+/// `record!`'s point of account `a` on `date` (its origin stamped).
+fn observe(c: &Connection, a: &AccountRow, date: &str, value: &str) {
+    let tx = c.unchecked_transaction().unwrap();
+    snapshot::upsert_account(&deltabadger::engine::model::fence_versions(&tx, &[]).unwrap(), a, on(date), &usd(value)).unwrap();
+    tx.commit().unwrap();
+}
+/// A sweep's account days (account, date, value), stored up to `last`.
+fn rewrite(c: &Connection, user: i64, venue: &[(i64, &str, &str)], last: &str) {
+    use deltabadger::tracker::backfill;
+    let swept = backfill::Swept { whole: vec![], venue: venue.iter().map(|(a, d, v)| (*a, on(d), usd(v))).collect(), unpriced: Default::default() };
+    let tx = c.unchecked_transaction().unwrap();
+    backfill::store(&deltabadger::engine::model::fence_versions(&tx, &[]).unwrap(), &seed::cipher(), user, &swept, on(last), "v", chrono::Utc::now()).unwrap();
+    tx.commit().unwrap();
+}
+/// Account `a`'s stored points: (date, value).
+fn points(c: &Connection, a: &AccountRow) -> Vec<(String, f64)> {
+    c.prepare("SELECT date, value_usd FROM exchange_account_snapshots WHERE account_id = ?1 ORDER BY date").unwrap()
+        .query_map([a.id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+}
+fn p(d: &str, v: f64) -> (String, f64) { (d.to_string(), v) }
+
+/// A sweeps, B has no counted rows (balance-only): the days the recorder observed of B stay; A's are rewritten. Twice the same.
+#[test]
+fn a_backfill_keeps_the_days_the_recorder_observed_of_an_unswept_account() {
+    let (_d, o) = install();
+    let c = &o.primary;
+    let two = Two::kraken(c, &seed::cipher());
+    let [a, b] = rows_of(c, &two);
+    let user = two.seeded.user_id;
+    for (d, v) in [("2026-09-01", "5"), ("2026-09-02", "6"), ("2026-09-03", "7")] { observe(c, &b, d, v); }
+    observe(c, &a, "2026-09-02", "99");
+    let swept = [(a.id, "2026-09-01", "1"), (a.id, "2026-09-02", "2"), (a.id, "2026-09-03", "3")];
+    for _ in 0..2 {
+        rewrite(c, user, &swept, "2026-09-03");
+        assert_eq!(points(c, &b), [p("2026-09-01", 5.0), p("2026-09-02", 6.0), p("2026-09-03", 7.0)], "B's observed days");
+        assert_eq!(points(c, &a), [p("2026-09-01", 1.0), p("2026-09-02", 2.0), p("2026-09-03", 3.0)], "A rewritten");
+    }
+}
+
+/// An unswept account that sold out (its balances gone) keeps the days the recorder observed: today's balance is no signal.
+#[test]
+fn an_unswept_accounts_observed_day_stays_after_it_sold_out() {
+    let (_d, o) = install();
+    let c = &o.primary;
+    let two = Two::kraken(c, &seed::cipher());
+    let [a, b] = rows_of(c, &two);
+    hold(c, &b, two.seeded.btc, "1", "100", "2026-09-01 10:00:00");
+    observe(c, &b, "2026-09-01", "100");
+    c.execute("DELETE FROM exchange_account_balances WHERE account_id = ?1", [b.id]).unwrap();
+    rewrite(c, two.seeded.user_id, &[(a.id, "2026-09-01", "1")], "2026-09-02");
+    assert_eq!(points(c, &b), [p("2026-09-01", 100.0)]);
+}
+
+/// A day a sweep wrote carries no origin: once its account is no longer swept its rebuilt days go; a day the recorder
+/// observed after the last sweep stays.
+#[test]
+fn rebuilt_days_of_an_account_no_longer_swept_go() {
+    let (_d, o) = install();
+    let c = &o.primary;
+    let two = Two::kraken(c, &seed::cipher());
+    let [a, b] = rows_of(c, &two);
+    let user = two.seeded.user_id;
+    observe(c, &a, "2026-09-01", "50");
+    rewrite(c, user, &[(a.id, "2026-09-01", "1"), (a.id, "2026-09-02", "2"), (b.id, "2026-09-02", "8")], "2026-09-02");
+    observe(c, &a, "2026-09-03", "30");
+    // A's rows are gone; B is still swept.
+    rewrite(c, user, &[(b.id, "2026-09-02", "8"), (b.id, "2026-09-03", "9")], "2026-09-03");
+    assert_eq!(points(c, &a), [p("2026-09-03", 30.0)], "the sweep's figures go, the recorder's stay");
+    assert_eq!(points(c, &b), [p("2026-09-02", 8.0), p("2026-09-03", 9.0)]);
+}
+
+/// A standing duplicate's days go, observed or not.
+#[test]
+fn a_standing_duplicates_days_go() {
+    let (_d, o) = install();
+    let c = &o.primary;
+    let two = Two::kraken(c, &seed::cipher());
+    let [a, b] = rows_of(c, &two);
+    common::two_accounts::stamp_ledgers(c, two.seeded.user_id);
+    two.fingerprint(c, 0, Some("fp"));
+    two.fingerprint(c, 1, Some("fp"));
+    assert_eq!(deltabadger::identity::duplicate_ids(c, two.seeded.user_id).unwrap(), [b.id]);
+    observe(c, &b, "2026-09-01", "5");
+    rewrite(c, two.seeded.user_id, &[(a.id, "2026-09-01", "1")], "2026-09-01");
+    assert!(points(c, &b).is_empty());
+}
+
+struct NoVenue;
+impl deltabadger::sync::jobs::Connect for NoVenue {
+    type T = ScriptedTransport;
+    fn connect(&self, _: &Credentials) -> deltabadger::venue::alpaca::AlpacaVenue<Self::T> {
+        deltabadger::venue::alpaca::AlpacaVenue::new(ScriptedTransport::from_script(&json!({})), deltabadger::venue::alpaca::Urls::for_passphrase(None))
+    }
+}
+async fn backfill(db: &Db, user: i64) -> Result<bool, String> {
+    deltabadger::tracker::jobs::backfill_run(db, &NoVenue, None::<&deltabadger::jobs::market::Feed<ScriptedTransport>>, None, user, &FixedClock("2026-09-20T03:00:00Z".parse().unwrap())).await
+}
+
+/// Through the job: a duplicate D whose January row no longer counts moves the window's start to June; an unrelated
+/// account C's observed May point stays; the whole portfolio's points before June go.
+#[tokio::test(flavor = "current_thread")]
+async fn a_standing_change_keeps_an_unrelated_accounts_observed_point() {
+    let (dir, o) = install();
+    let two = Two::kraken(&o.primary, &seed::cipher());
+    let user = two.seeded.user_id;
+    let c = Connection::open(dir.path().join("production.sqlite3")).unwrap();
+    let third = AccountRow::of(&c, &two.third(&c)).unwrap().unwrap();
+    two.row(&c, 0, DEPOSIT, "USD", "100", Some("dep-a"), None, "2026-06-10 10:00:00");
+    two.row(&c, 1, DEPOSIT, "USD", "100", Some("dep-d"), None, "2026-01-10 10:00:00");
+    observe(&c, &third, "2026-05-05", "40");
+    let db = Db::new(o.primary, seed::cipher());
+    assert_eq!(backfill(&db, user).await, Ok(true));
+    let first = |c: &Connection| one::<String>(c, &format!("SELECT min(date) FROM portfolio_snapshots WHERE user_id = {user}"));
+    assert_eq!(first(&c), "2026-01-10");
+    common::two_accounts::stamp_ledgers(&c, user);
+    for n in 0..2 { common::two_accounts::confirm(&c, two.id(n), Some("fp")); }
+    assert_eq!(backfill(&db, user).await, Ok(true));
+    assert_eq!(first(&c), "2026-06-10", "the whole points before the new first go");
+    let [a, d] = rows_of(&c, &two);
+    assert!(points(&c, &d).is_empty(), "the duplicate's");
+    assert_eq!(points(&c, &a).first().map(|p| p.0.as_str()), Some("2026-06-10"));
+    assert_eq!(points(&c, &third), [p("2026-05-05", 40.0)], "C's observed point");
+}
+
+/// No historical rows at all: the job writes nothing and deletes nothing; a migrated day (no origin) of a balance-only
+/// account stays.
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_history_a_migrated_day_stays() {
+    let (dir, o) = install();
+    let two = Two::kraken(&o.primary, &seed::cipher());
+    let user = two.seeded.user_id;
+    let c = Connection::open(dir.path().join("production.sqlite3")).unwrap();
+    let [_, b] = rows_of(&c, &two);
+    hold(&c, &b, two.seeded.btc, "1", "100", "2026-09-01 10:00:00");
+    c.execute("INSERT INTO exchange_account_snapshots (user_id, exchange_id, date, value_usd, invested_usd, partial, created_at, updated_at, account_id) \
+               VALUES (?1, ?2, '2026-08-01', 100, 100, 0, 'now', 'now', ?3)", params![user, b.exchange_id, b.id]).unwrap();
+    let db = Db::new(o.primary, seed::cipher());
+    backfill(&db, user).await.unwrap();
+    assert_eq!(points(&c, &b), [p("2026-08-01", 100.0)]);
+}

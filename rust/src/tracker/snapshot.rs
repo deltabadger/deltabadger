@@ -147,10 +147,14 @@ pub fn write(c: &crate::engine::model::FencedTransaction<'_>, user_id: i64, rows
     Ok(())
 }
 
-/// `<user>:<exchange>:<date>` for a number 1 (2.x's form, kept), `<user>:<exchange>:<account>:<date>` for an account 2+.
-fn record_origin(c:&crate::engine::model::FencedTransaction<'_>,user:i64,scope:Option<&AccountRow>,date:NaiveDate)->Result<(),FiguresError>{
+/// The key `record!` stamps a point it wrote under: `<user>:<exchange>:<date>` for a number 1 (2.x's form, kept),
+/// `<user>:<exchange>:<account>:<date>` for an account 2+, `<user>:all:<date>` for the whole portfolio.
+pub(crate) fn origin_key(user:i64,scope:Option<&AccountRow>,date:NaiveDate)->String{
     let scope=match scope{None=>"all".into(),Some(a) if a.number==1=>a.exchange_id.to_string(),Some(a)=>format!("{}:{}",a.exchange_id,a.id)};
-    let key=crate::jobs::state::key("snapshot_origin",Some(&format!("{user}:{scope}:{date}")));
+    crate::jobs::state::key("snapshot_origin",Some(&format!("{user}:{scope}:{date}")))
+}
+fn record_origin(c:&crate::engine::model::FencedTransaction<'_>,user:i64,scope:Option<&AccountRow>,date:NaiveDate)->Result<(),FiguresError>{
+    let key=origin_key(user,scope,date);
     crate::app_config::set_plain(c,&key,&c.producer_stamp().to_string(),chrono::Utc::now()).map_err(FiguresError::Data)
 }
 
