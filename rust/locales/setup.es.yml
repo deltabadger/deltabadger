@@ -31,6 +31,7 @@ es:
                 connected: "Conectados"
                 brokers: "Brókers"
                 exchanges: "Exchanges"
+            index_more: "Más"
             market_data:
                 intro: "Los índices necesitan datos de mercado en tiempo real. Conecta la API de datos de Deltabadger (acciones y criptomonedas) o una cuenta gratuita de CoinGecko (solo criptomonedas)."
                 providers: "Proveedores de datos de mercado"

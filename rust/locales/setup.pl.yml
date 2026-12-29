@@ -31,6 +31,7 @@ pl:
                 connected: "Połączone"
                 brokers: "Brokerzy"
                 exchanges: "Giełdy"
+            index_more: "Więcej"
             market_data:
                 intro: "Indeksy potrzebują danych rynkowych na żywo. Podłącz API danych Deltabadger (akcje i kryptowaluty) lub darmowe konto CoinGecko (tylko kryptowaluty)."
                 providers: "Dostawcy danych rynkowych"

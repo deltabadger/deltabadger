@@ -31,6 +31,7 @@ nl:
                 connected: "Verbonden"
                 brokers: "Brokers"
                 exchanges: "Exchanges"
+            index_more: "Meer"
             market_data:
                 intro: "Indexen hebben live marktgegevens nodig. Koppel de Deltabadger-data-API (aandelen en crypto) of een gratis CoinGecko-account (alleen crypto)."
                 providers: "Aanbieders van marktgegevens"

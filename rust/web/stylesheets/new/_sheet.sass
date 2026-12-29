@@ -916,7 +916,7 @@ turbo-frame.sitem
     text-align: left
     color: var(--ink)
     cursor: pointer
-    &:last-of-type
+    &:not(:has(~ .index-row, ~ .index-row-linked))
         border-bottom: none
     &:hover, &.modal--search__assets__item__highlight
         background: var(--silver)

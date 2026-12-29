@@ -31,6 +31,7 @@ fr:
                 connected: "Connectés"
                 brokers: "Courtiers"
                 exchanges: "Exchanges"
+            index_more: "En savoir plus"
             market_data:
                 intro: "Les indices ont besoin de données de marché en direct. Connectez l’API de données Deltabadger (actions et cryptos) ou un compte CoinGecko gratuit (cryptos uniquement)."
                 providers: "Fournisseurs de données de marché"

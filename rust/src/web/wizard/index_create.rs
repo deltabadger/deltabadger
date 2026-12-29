@@ -81,6 +81,9 @@ pub const CALLBACKS: &[(&str, &str, &str, &str, &str)] = &[
 /// Bots::DcaIndex::COUNT_NAMED_INDICES: (index_category_id, prefix, name).
 pub const COUNT_NAMED: &[(&str, &str, &str)] = &[("nasdaq-100", "ND", "ND100")];
 
+/// The index of five to ten stocks that is followed whole.
+pub const SOVEREIGN_10: &str = "sovereign-10";
+
 pub fn count_named(category: Option<&str>) -> Option<(&'static str, &'static str)> {
     COUNT_NAMED.iter().find(|(id, ..)| Some(*id) == category).map(|(_, prefix, name)| (*prefix, *name))
 }
@@ -213,6 +216,8 @@ pub fn build(c: &Connection, config: &Value, locale: &str) -> Result<Built, WebE
     default(&mut settings, "limit_ordered", json!(false));
     default(&mut settings, "limit_order_pcnt_distance", json!(0.001));
     let bounded = bounded(index_row(c, &settings)?.as_ref());
+    // Its size varies by month, so a bot follows the whole list and not today's count.
+    if text(&settings, "index_category_id") == Some(SOVEREIGN_10) && bounded.is_some() && !present(settings.get("num_coins")) { default(&mut settings, "hold_all", json!(true)); }
     default(&mut settings, "num_coins", json!(bounded.map_or(10, |size| size.min(10))));
     default(&mut settings, "allocation_flattening", json!(0.0));
     // clamp_num_coins_to_bounded_index.

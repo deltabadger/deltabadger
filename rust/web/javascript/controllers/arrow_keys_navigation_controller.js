@@ -14,6 +14,8 @@ export default class extends Controller {
     // own outside the list (a step's Next, the track, a menu) keeps them: its Enter is its own.
     const control = event.target.closest?.("button, a[href], select, textarea, [contenteditable]");
     if (control && !this.element.contains(control)) return;
+    // So does a link inside the list that is not one of its rows (an index's "More").
+    if (event.key === "Enter" && control?.matches("a[href]") && !this.buttonTargets.includes(control)) return;
 
     const handleNavigation = (direction) => {
       if (!this.navigationInitialized) {
