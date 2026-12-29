@@ -296,6 +296,26 @@ async fn the_follow_picker_is_the_index_rows_with_todays_offer() {
     assert!(follow.body.contains("class=\"index-row\"") && follow.body.contains("wizard-search__input") && !follow.body.contains("itile"), "{}", follow.body);
 }
 
+/// Sovereign 10's row links to its page beside the button that picks it, and a new bot follows the whole index.
+#[tokio::test]
+async fn sovereign_10_links_to_its_page_and_is_followed_whole() {
+    let mut u = universe();
+    seed::insert_index(&u.o.primary, "sovereign-10", &["AAA.US", "BBB.US", "CCC.US"], &json!({ "AAA.US": 0.5, "BBB.US": 0.3, "CCC.US": 0.2 }));
+    let id = mixed(&u);
+    let follow = u.b.get(&u.app, &format!("/bots/{id}/index/new")).await;
+    let row = segment(&follow.body, "class=\"index-row-linked\"", "</div>");
+    let (button, link) = row.split_once("</button>").expect("the row's button");
+    assert!(button.contains("data-index-category-id=\"sovereign-10\"") && !button.contains("<a "), "{row}");
+    assert!(link.contains("href=\"https://hq.sovereignoptimist.com/sovereign-10\" target=\"_blank\" rel=\"noopener\">More</a>"), "{row}");
+    assert_eq!(follow.body.matches("index-row-linked\"").count(), 1, "the other rows have no link");
+
+    let config = |category: &str| json!({ "exchange_id": u.s.exchange_id, "settings": { "index_type": "category", "index_category_id": category, "index_name": "Sovereign 10" } });
+    let built = deltabadger::web::wizard::index_create::build(&u.o.primary, &config("sovereign-10"), "en").unwrap();
+    assert_eq!((built.settings["num_coins"].clone(), built.settings["hold_all"].clone()), (json!(3), json!(true)));
+    let other = deltabadger::web::wizard::index_create::build(&u.o.primary, &config("cat-b"), "en").unwrap();
+    assert!(other.settings.get("hold_all").is_none());
+}
+
 #[tokio::test]
 async fn the_sheet_opens_with_the_groups_sliders_and_404s_otherwise() {
     let mut u = universe();

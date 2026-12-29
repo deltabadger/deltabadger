@@ -31,6 +31,7 @@ cs:
                 connected: "Připojené"
                 brokers: "Brokeři"
                 exchanges: "Burzy"
+            index_more: "Více"
             market_data:
                 intro: "Indexy potřebují živá tržní data. Připojte datové API Deltabadger (akcie i kryptoměny) nebo bezplatný účet CoinGecko (jen kryptoměny)."
                 providers: "Poskytovatelé tržních dat"

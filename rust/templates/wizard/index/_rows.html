@@ -5,7 +5,11 @@
   {#- The list's keys are the rows' (from the search box too); the switch and the connect form keep their own Enter. #}
   <form class="index-rows selectable-options" data-controller="arrow-keys-navigation" data-action="keydown@window-&gt;arrow-keys-navigation#navigate" data-turbo-frame="modal_content" action="{{ action }}" accept-charset="UTF-8" method="post"><input type="hidden" name="authenticity_token" value="{{ csrf }}" />
 {%- for tile in tiles %}
-    <button type="submit" name="index_type" value="{{ tile.index_type }}" class="index-row" data-index-filter-target="tile" data-index-order="{{ loop.index0 }}" data-index-name="{{ tile.name }}" data-index-category-id="{{ tile.external_id }}" data-index-description="{{ tile.description }}" data-action="click-&gt;index-filter#select" data-arrow-keys-navigation-target="item button">
+{#- A link can't sit in the row's button: the two share a wrapper, which the search then filters. #}
+{%- if tile.page().is_some() %}
+    <div class="index-row-linked" data-index-filter-target="tile" data-index-order="{{ loop.index0 }}" data-index-name="{{ tile.name }}" data-index-description="{{ tile.description }}">
+{%- endif %}
+    <button type="submit" name="index_type" value="{{ tile.index_type }}" class="index-row"{% if tile.page().is_none() %} data-index-filter-target="tile"{% endif %} data-index-order="{{ loop.index0 }}" data-index-name="{{ tile.name }}" data-index-category-id="{{ tile.external_id }}" data-index-description="{{ tile.description }}" data-action="click-&gt;index-filter#select" data-arrow-keys-navigation-target="item button">
       <span class="index-row__line">
         <span class="index-row__name">{{ tile.name }}</span>
 {%- if tile.has_coins %}
@@ -19,6 +23,10 @@
       <span class="index-row__description" title="{{ tile.description }}">{{ tile.description }}</span>
 {%- endif %}
     </button>
+{%- if let Some(page) = tile.page() %}
+      <a class="index-row-linked__more" href="{{ page }}" target="_blank" rel="noopener">{{ v.t("bot.setup.index_more") }}</a>
+    </div>
+{%- endif %}
 {%- endfor %}
     <input type="hidden" name="index_category_id" value="" data-index-filter-target="categoryIdField" />
     <input type="hidden" name="index_name" value="" data-index-filter-target="nameField" />

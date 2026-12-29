@@ -109,6 +109,11 @@ pub(crate) struct IndexTile { pub(crate) row_id: i64, pub(crate) stored_name: Op
     /// The venue types its `available_exchanges` names (none: every venue).
     pub(crate) venues: Vec<String> }
 
+impl IndexTile {
+    /// The page that explains the index, for its row's "More" link.
+    pub(crate) fn page(&self) -> Option<&'static str> { (self.external_id == create::SOVEREIGN_10).then_some("https://hq.sovereignoptimist.com/sovereign-10") }
+}
+
 /// Index.followable_on(exchange, quote_asset_id): the indices of which at least MINIMUM_SUPPORTED_COINS members exported for the
 /// venue's class trade there at the quote; `current` (an index bot's own index) is left out, as Bots::IndicesController does.
 pub(crate) struct Followable<'a> { pub exchange_id: i64, pub class: &'a str, pub quote: Option<i64>, pub current: Option<i64>,

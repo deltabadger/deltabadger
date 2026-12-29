@@ -31,6 +31,7 @@ en:
                 connected: "Connected"
                 brokers: "Brokers"
                 exchanges: "Exchanges"
+            index_more: "More"
             market_data:
                 intro: "Indexes need live market data. Connect the Deltabadger data API (stocks and crypto) or a free CoinGecko account (crypto only)."
                 providers: "Market data providers"

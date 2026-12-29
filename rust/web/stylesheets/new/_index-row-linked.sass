@@ -1,0 +1,18 @@
+// An index's row with a link to its page under the button that picks it.
+.index-row-linked
+    border-bottom: 1px solid var(--zinc)
+    &:not(:has(~ .index-row, ~ .index-row-linked))
+        border-bottom: none
+    .index-row
+        padding-bottom: 0.5rem
+    &__more
+        display: inline-block
+        padding: 0 2rem 1.5rem
+        font-size: 1.5rem
+        color: var(--grass)
+        text-decoration: none
+        &:hover
+            text-decoration: underline
+.sheet__pane .index-view .index-row-linked__more
+    padding-left: var(--sheet-side-padding)
+    padding-right: var(--sheet-side-padding)

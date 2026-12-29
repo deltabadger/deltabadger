@@ -31,6 +31,7 @@ sv:
                 connected: "Anslutna"
                 brokers: "Mäklare"
                 exchanges: "Börser"
+            index_more: "Mer"
             market_data:
                 intro: "Index behöver marknadsdata i realtid. Anslut Deltabadgers data-API (aktier och krypto) eller ett gratis CoinGecko-konto (bara krypto)."
                 providers: "Leverantörer av marknadsdata"
