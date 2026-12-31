@@ -1633,12 +1633,14 @@ fn tracker_step(c:&Connection,app:&App,ctx:&Ctx,exchange:i64,pick:Picked,class:&
 /// (D-TRACKER-SHEET): the pane's search box over the venues, brokers and exchanges apart; the track's Exchange current.
 /// No "Connected" group (the bot wizards' D-WIZARD-CONNECTED-GROUP): connecting is for a new key, and a connected account's
 /// key is repaired from its own Reconnect or sync-warning link.
+/// D-IBKR-NOT-OFFERED: Interactive Brokers only to go on with a connection still being made (`ibkr::resumable`).
 pub async fn pick_form(axum::extract::State(app):axum::extract::State<App>,axum::extract::Extension(ctx):axum::extract::Extension<Ctx>)->Result<Response,WebError>{
     let Some(user)=ctx.user().cloned() else {return Ok(auth::unauthenticated(&ctx))};
     let inner=app.clone();let owner=user.clone();
     let (venues,shell)=app.db(move|c|{
         let mut s=c.prepare("SELECT id,name,type FROM exchanges WHERE available=1")?;
-        let venues=s.query_map([],|r|Ok(crate::web::bot::Exchange{id:r.get(0)?,name:r.get::<_,Option<String>>(1)?.unwrap_or_default(),class:r.get(2)?,maker_fee:None,number:None}))?.collect::<Result<Vec<_>,_>>()?;
+        let mut venues=s.query_map([],|r|Ok(crate::web::bot::Exchange{id:r.get(0)?,name:r.get::<_,Option<String>>(1)?.unwrap_or_default(),class:r.get(2)?,maker_fee:None,number:None}))?.collect::<Result<Vec<_>,_>>()?;
+        if !super::ibkr::resumable(c,&inner,owner.id)? {venues.retain(|v|v.class!=crate::venue::ibkr::IBKR);}
         Ok((venues,crate::web::shell::Shell::load(c,&inner,&owner)?))
     }).await?;
     use crate::web::wizard::{self, exchanges, Stop};

@@ -33,6 +33,8 @@ fr:
             ibkr_reports_other: "Cet identifiant IBKR ouvre maintenant un autre compte, donc rien n'a été enregistré ici. Recommencez pour connecter ce compte séparément."
             ibkr_takeover_held: "%{account} contient peut-être déjà l'historique de ce compte venant de l'autre application. L'ajouter comme compte à part peut le compter deux fois dans vos totaux."
             ibkr_fenced: "Cet identifiant IBKR ouvre maintenant un autre compte que celui-ci : rien n'est envoyé pour ce compte tant qu'il ne l'ouvre pas à nouveau. Saisissez à nouveau les identifiants pour ajouter l'autre compte."
+            ibkr_institutional_only: "IBKR n’accepte plus de nouvelles connexions que pour les comptes institutionnels. Avec un compte individuel, le portail affiche “OAuth1.0a is only available to institutional clients” et la connexion est impossible."
+            ibkr_no_way_back: "IBKR n’accepte plus de nouvelles connexions pour les comptes individuels : vous ne pourrez peut-être pas vous reconnecter."
             merge_conflict_html: "%{duplicate} et %{survivor} ne concordent pas sur ces opérations : %{rows}. Mets-les en accord et Deltabadger réunira les comptes tout seul."
             merge_withdrawal_key_html: "Une fois les comptes réunis, ces règles de retrait passeraient par une autre clé de retrait : %{rules}. Supprime la clé de retrait de %{duplicate} ou de %{survivor} et Deltabadger réunira les comptes tout seul. Rajoute ensuite la clé."
             merge_foreign_order: "un ordre déjà enregistré sur cette plateforme"

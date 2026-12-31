@@ -43,25 +43,31 @@
 {% when State::Connected %}
   <p class="set-api__note">{{ v.t("settings.ibkr.connected")|safe }}</p>
   <p class="sform__error">{{ v.t("settings.ibkr.single_key_warning")|safe }}</p>
+  <p class="set-api__note">{{ v.t("settings.accounts.ibkr_no_way_back")|safe }}</p>
 {% call reset("settings.ibkr.disconnect", "rbutton--danger") %}{% endcall %}
 {% when State::Fenced %}
   <p class="sform__error">{{ v.t("settings.accounts.ibkr_fenced")|safe }}</p>
 {% call credentials() %}{% endcall %}
+  <p class="set-api__note">{{ v.t("settings.accounts.ibkr_no_way_back")|safe }}</p>
 {% call reset("settings.ibkr.disconnect", "rbutton--danger") %}{% endcall %}
 {% when State::Unusable %}
   <p class="sform__error">{{ UNUSABLE }}</p>
+  <p class="set-api__note">{{ v.t("settings.accounts.ibkr_no_way_back")|safe }}</p>
 {% call reset("settings.ibkr.disconnect", "rbutton--danger") %}{% endcall %}
 {% when State::Stalled with (duration) %}
   <p class="sform__error">{{ duration|safe }}</p>
   <p class="set-api__note">{{ v.t("settings.ibkr.activation_failed_fix")|safe }}</p>
+  <p class="set-api__note">{{ v.t("settings.accounts.ibkr_no_way_back")|safe }}</p>
 {% call reset("settings.ibkr.start_over", "rbutton--secondary") %}{% endcall %}
 {% call credentials() %}{% endcall %}
 {% when State::Pending %}
   <p class="set-api__note">{{ v.t("settings.ibkr.activation_pending")|safe }}</p>
   <p class="set-api__note">{{ v.t("settings.ibkr.reenter_intro")|safe }}</p>
 {% call credentials() %}{% endcall %}
+  <p class="set-api__note">{{ v.t("settings.accounts.ibkr_no_way_back")|safe }}</p>
 {% call reset("settings.ibkr.start_over", "rbutton--secondary") %}{% endcall %}
 {% when State::Downloads %}
+  <p class="sform__error">{{ v.t("settings.accounts.ibkr_institutional_only")|safe }}</p>
 {% call form_start() %}{% endcall %}
   <section class="set-api__instructions">
     <ol>

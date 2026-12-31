@@ -5,8 +5,8 @@
 // driven over its DevTools protocol with bun's own WebSocket and fetch.
 // It checks what the page-parity harness cannot see: that the compiled JS and CSS leave the page
 // visible after sign-in, and that the real @rails/actioncable client connects once, receives the
-// server's pings, and keeps that one connection. With UNPORTED_VENUE (an exchange id), it also picks that venue in the index
-// wizard's venue step, where the refusal must show in the modal. With INDEX_WIZARD ({ venue, key, secret, btc }) and BOT_ID, it
+// server's pings, and keeps that one connection. With UNPORTED_VENUE (an exchange id), it also posts that venue from the index
+// wizard's venue step, which must not offer it, and where the refusal must show in the modal. With INDEX_WIZARD ({ venue, key, secret, btc }) and BOT_ID, it
 // walks the index wizard in the sheet opened over that bot's page (D-INDEX-IN-ASSETS): the index picked with the arrow keys
 // from a filtered list, a correct key on to the quote step inside the sheet, and a quote search after the market data went
 // away showing its connect form in the sheet; then (PLAN index-as-ingredient slice 6) an index beside BTC, removed and
@@ -236,9 +236,11 @@ try {
       body: "index_type=top&index_category_id=&index_name=" }).then((response) => response.status)` })).result?.result?.value;
     if (picked >= 400) throw new Error(`picking Top coins answered ${picked}`);
     await evaluate(`document.querySelector("turbo-frame#modal_content").src = "/bots/dca_indexes/pick_exchange/new"`);
-    const button = `#exchange-picker button[value="${UNPORTED_VENUE}"]`;
+    // The step does not offer the venue (D-IBKR-NOT-OFFERED): a tile is made to post it, as a page left open would.
+    const button = '#exchange-picker form[action="/bots/dca_indexes/pick_exchange"] button[value]:not([formaction])';
     await until("the venue step", () => call(function (sel) { return !!document.querySelector(sel); }, button));
-    await call(function (sel) { document.querySelector(sel).click(); }, button);
+    if (await call(function (id) { return !!document.querySelector(`#exchange-picker button[value="${id}"]`); }, UNPORTED_VENUE)) throw new Error("the venue step offers a venue this build does not trade");
+    await call(function (sel, id) { const tile = document.querySelector(sel); tile.value = id; tile.click(); }, button, UNPORTED_VENUE);
     await until("the refusal in the modal", () => evaluate(`(document.querySelector("turbo-frame#modal_content")?.innerText ?? "").includes("Not available yet")`));
     if (await evaluate(`document.body.innerText.includes("Content missing")`)) throw new Error("the page shows Turbo's Content missing");
     console.log("unported venue: the key step's refusal shows in the wizard's modal");

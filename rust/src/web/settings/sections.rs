@@ -582,9 +582,12 @@ pub fn api_keys(ctx: &Ctx, csrf: &str, keys: &[Key], duplicates: &[(String, Stri
             } else {
                 String::new()
             };
+            // D-IBKR-NOT-OFFERED: an individual's IBKR connection may not be made again.
+            let last = if key.name_id == "ibkr" { format!(" {}", ctx.t("settings.accounts.ibkr_no_way_back")) } else { String::new() };
+            let question = format!("{}{last}", ctx.t("settings.api_keys.confirm_delete"));
             let control = format!(
                 "{permissions}\n        {}\n",
-                super::dialog::confirm(csrf, &ctx.t("button.remove"), &ctx.t("settings.api_keys.confirm_delete"), &ctx.t("button.delete"), &ctx.path(&format!("/settings/destroy_api_key/{}", key.id)), "delete", &[])
+                super::dialog::confirm(csrf, &ctx.t("button.remove"), &question, &ctx.t("button.delete"), &ctx.path(&format!("/settings/destroy_api_key/{}", key.id)), "delete", &[])
             );
             let label = format!(
                 "{}{}",

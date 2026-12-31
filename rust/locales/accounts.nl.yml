@@ -33,6 +33,8 @@ nl:
             ibkr_reports_other: "Deze IBKR-login opent nu een ander account, dus hier is niets opgeslagen. Begin opnieuw om dat account apart te koppelen."
             ibkr_takeover_held: "%{account} bevat misschien al geschiedenis van dit account uit de andere app. Als apart account toevoegen kan die dubbel tellen in je totalen."
             ibkr_fenced: "Deze IBKR-login opent nu een ander account dan dit, dus er wordt niets voor dit account verstuurd tot hij het weer opent. Voer de gegevens opnieuw in om het andere account toe te voegen."
+            ibkr_institutional_only: "IBKR accepteert nieuwe koppelingen alleen nog van institutionele rekeningen. Heb je een particuliere rekening, dan meldt het portaal “OAuth1.0a is only available to institutional clients” en kun je die niet koppelen."
+            ibkr_no_way_back: "IBKR accepteert geen nieuwe koppelingen meer van particuliere rekeningen, dus mogelijk kun je daarna niet opnieuw koppelen."
             merge_conflict_html: "%{duplicate} en %{survivor} verschillen op deze posten: %{rows}. Trek ze gelijk, dan voegt Deltabadger de accounts vanzelf samen."
             merge_withdrawal_key_html: "Na het samenvoegen zouden deze opnameregels een andere opnamesleutel gebruiken: %{rules}. Verwijder de opnamesleutel van %{duplicate} of %{survivor}, dan voegt Deltabadger de accounts vanzelf samen. Voeg de sleutel daarna weer toe."
             merge_foreign_order: "een order die al op deze exchange is vastgelegd"

@@ -33,6 +33,8 @@ de:
             ibkr_reports_other: "Dieser IBKR-Login öffnet jetzt ein anderes Konto, deshalb wurde hier nichts gespeichert. Fang neu an, um dieses Konto separat zu verbinden."
             ibkr_takeover_held: "%{account} enthält vielleicht schon Verlauf dieses Kontos aus der anderen App. Als eigenes Konto hinzugefügt, kann er in deinen Summen doppelt zählen."
             ibkr_fenced: "Dieser IBKR-Login öffnet jetzt ein anderes Konto als dieses. Für dieses Konto wird nichts gesendet, bis er es wieder öffnet. Gib die Zugangsdaten noch einmal ein, um das andere Konto hinzuzufügen."
+            ibkr_institutional_only: "IBKR nimmt neue Verbindungen nur noch von institutionellen Konten an. Mit einem Privatkonto zeigt das Portal “OAuth1.0a is only available to institutional clients”, und du kannst es nicht verbinden."
+            ibkr_no_way_back: "IBKR nimmt keine neuen Verbindungen von Privatkonten mehr an. Möglicherweise kannst du dich danach nicht wieder verbinden."
             merge_conflict_html: "%{duplicate} und %{survivor} weichen bei diesen Einträgen voneinander ab: %{rows}. Gleiche sie an, dann führt Deltabadger die Konten von selbst zusammen."
             merge_withdrawal_key_html: "Nach dem Zusammenführen würden diese Auszahlungsregeln über einen anderen Auszahlungsschlüssel laufen: %{rules}. Entferne den Auszahlungsschlüssel von %{duplicate} oder %{survivor}, dann führt Deltabadger die Konten von selbst zusammen. Füge den Schlüssel danach wieder hinzu."
             merge_foreign_order: "eine Order, die auf dieser Börse bereits erfasst ist"

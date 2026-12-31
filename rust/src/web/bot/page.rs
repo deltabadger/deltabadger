@@ -163,6 +163,9 @@ fn other_exchanges(c: &Connection, bot: &Bot, user_id: i64) -> Result<Vec<OtherE
             }
         }
     };
+    // D-IBKR-NOT-OFFERED: no bot runs on Interactive Brokers.
+    let ibkr: Option<i64> = c.query_row("SELECT id FROM exchanges WHERE type = ?1", [crate::venue::ibkr::IBKR], |r| r.get(0)).optional()?;
+    let ids = ids.into_iter().filter(|id| Some(*id) != ibkr || *id == bot.exchange.id);
     // #710: an exchange with 2+ live accounts lists each of them (the bot's own excepted), its own exchange included; one
     // with fewer is one item, as before.
     let own = crate::identity::Account::of_bot(c, bot.id)?;

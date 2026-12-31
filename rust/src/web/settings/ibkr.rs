@@ -135,6 +135,13 @@ fn unfinished(c: &Connection, app: &App, user: i64) -> Result<bool, WebError> {
         && crate::identity::accounts_of(c, user, key.exchange)?.len() <= 1 && registration(c, app, user, None)?.is_none())
 }
 
+/// D-IBKR-NOT-OFFERED: IBKR's portal refuses individual accounts OAuth since September 2026, so a new connection is offered
+/// nowhere. The tracker's tile stays for one still being made that it goes on with (`tracker_step`'s untargeted pick); any
+/// other key has its own Reconnect.
+pub fn resumable(c: &Connection, app: &App, user: i64) -> Result<bool, WebError> {
+    Ok(unfinished(c, app, user)? || registration(c, app, user, None)?.is_some())
+}
+
 /// The wizard's state for `key` at `ctx.now`.
 pub fn state(ctx: &Ctx, key: Option<&Stored>) -> State {
     let Some(key) = key else { return State::None };

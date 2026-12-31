@@ -33,6 +33,8 @@ cs:
             ibkr_reports_other: "Toto přihlášení IBKR teď otevírá jiný účet, a proto se tu nic neuložilo. Začněte znovu a připojte ten účet zvlášť."
             ibkr_takeover_held: "%{account} možná už obsahuje historii tohoto účtu z druhé aplikace. Když ho přidáte jako samostatný účet, může se ve vašich součtech započítat dvakrát."
             ibkr_fenced: "Toto přihlášení IBKR teď otevírá jiný účet než tento, takže se pro tento účet nic neodesílá, dokud ho znovu neotevře. Zadejte údaje znovu a přidejte druhý účet."
+            ibkr_institutional_only: "IBKR teď přijímá nová připojení jen od institucionálních účtů. U individuálního účtu portál zobrazí “OAuth1.0a is only available to institutional clients” a připojit ho nejde."
+            ibkr_no_way_back: "IBKR už nepřijímá nová připojení od individuálních účtů, takže se možná nepůjde znovu připojit."
             merge_conflict_html: "%{duplicate} a %{survivor} se v těchto záznamech liší: %{rows}. Sjednoť je a Deltabadger účty sloučí sám."
             merge_withdrawal_key_html: "Po sloučení by tato pravidla pro výběry používala jiný klíč pro výběry: %{rules}. Odeber klíč pro výběry u %{duplicate} nebo %{survivor} a Deltabadger účty sloučí sám. Potom klíč přidej znovu."
             merge_foreign_order: "příkaz, který už je na této burze zaznamenaný"

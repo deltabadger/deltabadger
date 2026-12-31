@@ -50,27 +50,29 @@ fn offered(side: Side) -> String {
 }
 
 /// Bots::DcaMultiAsset#eligible_pairs over ?1 venue, ?2 quote, ?3 members (JSON), ?4 their count: the (venue, quote) pairs listing
-/// every member; Exchange.tradeable is available and not retired.
+/// every member; Exchange.tradeable is available and not retired. D-IBKR-NOT-OFFERED: nor Interactive Brokers.
 const ELIGIBLE_PAIRS: &str = "SELECT p.exchange_id, p.quote_asset_id FROM tickers p JOIN exchanges e ON e.id = p.exchange_id \
-     WHERE p.available = 1 AND p.trading_enabled = 1 AND e.available = 1 AND e.type IS NOT 'Exchanges::Bitmart' AND (?1 IS NULL OR e.id = ?1) \
+     WHERE p.available = 1 AND p.trading_enabled = 1 AND e.available = 1 AND e.type IS NOT 'Exchanges::Bitmart' AND e.type IS NOT 'Exchanges::Ibkr' AND (?1 IS NULL OR e.id = ?1) \
      AND (?2 IS NULL OR p.quote_asset_id = ?2) AND (?4 = 0 OR p.base_asset_id IN (SELECT value FROM json_each(?3))) \
      GROUP BY p.exchange_id, p.quote_asset_id HAVING ?4 = 0 OR COUNT(DISTINCT p.base_asset_id) = ?4";
 
 /// Bots::DcaMultiAsset#available_exchanges_for_current_settings (every tradeable venue, the basket's own venue not narrowing it):
 /// the venues with an eligible pair, by id. With `single`, Bot::AssetConfigurable's one-pair version for the wizard's blank
 /// one-asset bot: any available venue (retired ones included) with a tradeable ticker in the quote and of the base it holds.
+/// D-IBKR-NOT-OFFERED: never Interactive Brokers, which runs no bot here and takes no new connection from an individual.
 pub fn available_exchanges(c: &Connection, basket: &Basket, single: Option<Option<i64>>) -> Result<Vec<super::Exchange>, WebError> {
     let (_, quote, members, count, _) = offered_params(basket, Side::Base);
     let row = |r: &rusqlite::Row| Ok(super::Exchange {
         id: r.get(0)?, name: r.get::<_, Option<String>>(1)?.unwrap_or_default(), class: r.get::<_, Option<String>>(2)?.unwrap_or_default(), maker_fee: r.get(3)?, number: None,
     });
-    let found = match single {
+    let mut found = match single {
         Some(base) => c.prepare("SELECT id, name, type, maker_fee FROM exchanges WHERE available = 1 AND id IN (SELECT exchange_id FROM tickers \
                                  WHERE available = 1 AND trading_enabled = 1 AND (?1 IS NULL OR quote_asset_id = ?1) AND (?2 IS NULL OR base_asset_id = ?2)) ORDER BY id")?
             .query_map(params![quote, base], row)?.collect::<Result<Vec<_>, _>>()?,
         None => c.prepare(&format!("SELECT id, name, type, maker_fee FROM exchanges WHERE id IN (SELECT exchange_id FROM ({ELIGIBLE_PAIRS})) ORDER BY id"))?
             .query_map(params![Option::<i64>::None, quote, members, count], row)?.collect::<Result<Vec<_>, _>>()?,
     };
+    found.retain(|venue| venue.class != crate::venue::ibkr::IBKR);
     Ok(found)
 }
 

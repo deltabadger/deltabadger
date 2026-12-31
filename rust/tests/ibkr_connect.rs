@@ -238,6 +238,57 @@ async fn the_ibkr_tile_goes_on_with_the_connection_it_started() {
     assert_eq!(fx.c.query_row("SELECT count(*) FROM ibkr_registrations", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
 
+/// D-IBKR-NOT-OFFERED: IBKR refuses individual accounts a new connection, so no venue step offers it. The tracker's keeps the
+/// tile for a connection still being made (its keys, or a registration beside an account), the only way back to it.
+#[tokio::test(flavor = "current_thread")]
+async fn ibkr_is_offered_only_to_go_on_with_an_unfinished_connection() {
+    let mut fx = hosted().await;
+    let tile = format!("name=\"exchange_id\" type=\"submit\" value=\"{}\"", fx.exchange);
+    let bot_tile = format!("name=\"bots_dca_single_asset[exchange_id]\" type=\"submit\" value=\"{}\"", fx.exchange);
+    async fn step(fx: &mut Fx, path: &str) -> String {
+        let answer = fx.browser.send(&fx.app, "GET", path, None, Csrf::None, &[("Turbo-Frame", "modal")]).await;
+        assert_eq!(answer.status, 200, "{path}");
+        answer.body
+    }
+    assert!(!step(&mut fx, "/tracker/pick_exchange/new").await.contains(&tile), "no connection: not offered");
+    fx.browser.send(&fx.app, "GET", "/bots/new", None, Csrf::None, &[("Turbo-Frame", "modal")]).await;
+    assert!(!step(&mut fx, "/bots/dca_single_assets/pick_exchange/new").await.contains(&bot_tile), "no bot runs there");
+    fx.sheet_post("/settings/ibkr_connect", &[]).await;
+    // An incorrect key is not the tile's to go on with (it would start a second one): its Reconnect opens it.
+    for (status, offered) in [(0, true), (3, true), (2, false), (1, false)] {
+        fx.c.execute("UPDATE api_keys SET status = ?1", [status]).unwrap();
+        assert_eq!(step(&mut fx, "/tracker/pick_exchange/new").await.contains(&tile), offered, "status {status}");
+    }
+    fx.sheet_post("/settings/ibkr_connect", &[("registration", "new")]).await;
+    let registrations = |c: &rusqlite::Connection| c.query_row("SELECT count(*), max(id) FROM ibkr_registrations", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap();
+    let (count, id) = registrations(&fx.c);
+    assert_eq!(count, 1);
+    assert!(step(&mut fx, "/tracker/pick_exchange/new").await.contains(&tile), "a registration waits");
+    // The tile pressed: that registration, not another.
+    let exchange = fx.exchange.to_string();
+    fx.browser.send(&fx.app, "POST", "/tracker/pick_exchange", Some(&[("exchange_id", exchange.as_str()), ("untargeted", "1")]), Csrf::Header, &[]).await;
+    let sheet = step(&mut fx, "/tracker/add_api_key/new").await;
+    assert!(!starts_itself(&sheet) && sheet.contains(&format!("name=\"registration\" value=\"{id}\"")), "{sheet}");
+    assert_eq!(registrations(&fx.c), (1, id));
+}
+
+/// The sheet says so where it matters: before the portal's steps, and by what gives a connection up.
+#[tokio::test(flavor = "current_thread")]
+async fn the_sheet_says_ibkr_refuses_individual_accounts() {
+    let mut fx = hosted().await;
+    fx.sheet_post("/settings/ibkr_connect", &[]).await;
+    let (_, body) = fx.chip("").await;
+    let warned = body.find("OAuth1.0a is only available to institutional clients").expect("the portal's own words");
+    assert!(warned < body.find("ndcdyn.interactivebrokers.com/oauth/").unwrap(), "{body}");
+    for (status, at) in [(3, "2026-09-09 00:00:00"), (3, "2026-08-01 00:00:00"), (1, "2026-09-09 00:00:00")] {
+        fx.c.execute("UPDATE api_keys SET status = ?1, updated_at = ?2", (status, at)).unwrap();
+        let (_, body) = fx.chip("").await;
+        assert!(body.contains("you may not be able to connect again"), "status {status}, {at}: {body}");
+    }
+    let keys = fx.browser.send(&fx.app, "GET", "/settings/api_keys", None, Csrf::None, &[]).await;
+    assert!(keys.body.contains("you may not be able to connect again"), "the key's Remove: {}", keys.body);
+}
+
 /// Start over from the sheet stays in the sheet, which starts again on new keys.
 #[tokio::test(flavor = "current_thread")]
 async fn start_over_from_the_sheet_stays_in_it() {
