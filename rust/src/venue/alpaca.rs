@@ -809,9 +809,9 @@ pub fn preflight_after(c: &Connection, cipher: &Cipher, ids: Vec<i64>, mut probl
 
 /// `ids`, then every other bot the engine will call a venue for: one with an outstanding order or a placement intent.
 pub fn with_owing(c: &Connection, mut ids: Vec<i64>) -> rusqlite::Result<Vec<i64>> {
-    let mut s = c.prepare(
-        "SELECT bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL \
-         UNION SELECT id FROM bots WHERE json_extract(transient_data, '$.rust_placement') IS NOT NULL ORDER BY 1")?;
+    let mut s = c.prepare(&format!(
+        "SELECT bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL AND {} \
+         UNION SELECT id FROM bots WHERE json_extract(transient_data, '$.rust_placement') IS NOT NULL ORDER BY 1", crate::engine::retired::TRACKED))?;
     let owing = s.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
     for id in owing { if !ids.contains(&id) { ids.push(id); } }
     Ok(ids)

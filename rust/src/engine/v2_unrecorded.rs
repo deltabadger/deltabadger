@@ -56,6 +56,22 @@ type Source = (i64, &'static str, i64, String, String, Option<Value>);
 /// Records the obligations of 2.x's ownership that ended with this takeover: sources created after `since` (the last
 /// handback, r5.1; None = an install Rust never ran) and before `now`. Idempotent on (source, source_ref).
 pub fn collect(tx: &Connection, queue: &Connection, since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Result<usize, EngineError> {
+    let mut n = 0;
+    for (bot, source, sref, from, to, scope) in sources(tx, queue, since, now)? {
+        n += tx.execute("INSERT INTO rust_v2_unrecorded (bot_id, source, source_ref, span_from, span_to, scope, collected_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (source, source_ref) DO NOTHING",
+                        params![bot, source, sref, from, to, scope.map(|s| s.to_string()), format_time(now)])?;
+    }
+    Ok(n)
+}
+
+/// (bot, the exchange its failed order names) of each source `collect` would record.
+pub(crate) fn suspects(c: &Connection, queue: &Connection, since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Result<Vec<(i64, Option<i64>)>, EngineError> {
+    Ok(sources(c, queue, since, now)?.into_iter().map(|(bot, _, _, _, _, scope)| (bot, scope.and_then(|s| s["exchange_id"].as_i64()))).collect())
+}
+
+/// What `collect` records, read-only.
+fn sources(tx: &Connection, queue: &Connection, since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Result<Vec<Source>, EngineError> {
     let owned = |t: DateTime<Utc>| since.is_none_or(|s| t > s) && t < now;
     let until = format_time(now);
     let mut found: Vec<Source> = vec![];
@@ -130,13 +146,7 @@ pub fn collect(tx: &Connection, queue: &Connection, since: Option<DateTime<Utc>>
             Err(e) => found.push((bot, QUEUE_JOB, id, until.clone(), until.clone(), Some(json!({ "time_error": e })))),
         }
     }
-    let mut n = 0;
-    for (bot, source, sref, from, to, scope) in found {
-        n += tx.execute("INSERT INTO rust_v2_unrecorded (bot_id, source, source_ref, span_from, span_to, scope, collected_at) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (source, source_ref) DO NOTHING",
-                        params![bot, source, sref, from, to, scope.map(|s| s.to_string()), until])?;
-    }
-    Ok(n)
+    Ok(found)
 }
 
 /// Does a failed row's saved error leave the order's fate unknown (r3.3, Exchange#ambiguous_placement_error? read from

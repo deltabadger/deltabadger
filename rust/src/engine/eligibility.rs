@@ -601,6 +601,7 @@ fn install(c: &Connection, mut items: Option<&mut std::collections::BTreeSet<Str
     let mut s = c.prepare("SELECT id FROM bots ORDER BY id")?;
     let ids = s.query_map([], |r| r.get(0))?.collect::<Result<Vec<i64>, _>>()?;
     for id in ids {
+        if super::retired::dropped(c, id)? { continue; }
         let (bot, reasons) = match model::load_bot(c, id).and_then(|b| bot_reasons_with(c, &b).map(|r| (b, r))) {
             Ok(x) => x,
             Err(e) => {
@@ -626,8 +627,8 @@ fn install(c: &Connection, mut items: Option<&mut std::collections::BTreeSet<Str
         let composition_only = rebalances && reasons.iter().all(|r| r.starts_with(UNBALANCED));
         // Imported rows are never polled, by 2.x or here (polling.rs): no work.
         let outstanding: i64 = c.query_row(&format!("SELECT count(*) FROM transactions WHERE bot_id = ?1 AND status = 0 AND external_status IN (0, 1) \
-                                            AND ({o} IS NULL OR {o} NOT LIKE 'imported_%') \
-                                            AND NOT (?2 AND transaction_type IN ('REBALANCE', 'LIQUIDATION', 'REDEPLOY'))", o = crate::venue_ids::order_id(c, "transactions")?), params![id, composition_only], |r| r.get(0))?;
+                                            AND ({o} IS NULL OR {o} NOT LIKE 'imported_%') AND {tracked} \
+                                            AND NOT (?2 AND transaction_type IN ('REBALANCE', 'LIQUIDATION', 'REDEPLOY'))", o = crate::venue_ids::order_id(c, "transactions")?, tracked = super::retired::TRACKED), params![id, composition_only], |r| r.get(0))?;
         let mut work = v2_work(c, &bot)?;
         // bot_reasons admitted this halt with only the stopped-basket allocation exception left.
         if composition_only { work.retain(|reason| !halt_reason(reason)); }

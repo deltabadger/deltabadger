@@ -118,16 +118,6 @@ pub fn apply(tx: &Connection, cipher: Option<&Cipher>, report: &dyn Fn(&Connecti
     let mut lines = vec![];
     for (id, said) in left { lines.push(format!("{}: {}", name(tx, id)?, said.join(" "))); }
     for id in &after.rules { lines.push(format!("Rule {id}: {}", rule_stopped(tx, *id)?)); }
-    // An Interactive Brokers order open on an install 2.x owns: the engine that placed it settles it, this one never could.
-    // An install this engine already owns is not refused for one.
-    if let Some(cipher) = cipher {
-        if !crate::lease::read(tx, cipher)?.is_some_and(|v| v["engine"] == "rust") {
-            for (line, settles) in super::retired::open_orders(tx)? {
-                lines.push(format!("{line}. {}", if settles { "In the earlier version, open the bot's page: it shows when the order is done, and you can cancel it there." }
-                                                 else { "The earlier version can't close it either, because the bot was deleted or moved to another exchange." }));
-            }
-        }
-    }
     if !lines.is_empty() { return Ok(Err(Hard { lines, details })); }
     Ok(Ok(Plan { bots, rules, report: after, converted, indexes, indexes_kept }))
 }

@@ -147,6 +147,7 @@ pub fn take_over(lock: &EngineLock, o: &Opened, cipher: &Cipher, version: &str, 
     let mut s = o.primary.prepare("SELECT type FROM bots")?;
     for class in s.query_map([], |r| r.get::<_, String>(0))? { class?; }
     drop(s);
+    if let Some(refusal) = ibkr_refusal(o, Some(cipher), now)? { return Err(EngineError::HardStop(refusal)); }
     let done_before = queue_done(&o.primary)?;
     let (signal_jobs, unread_signals) = signal_jobs(o, &done_before)?;
     let mut work = queue_work(o, &done_before)?;
@@ -156,7 +157,6 @@ pub fn take_over(lock: &EngineLock, o: &Opened, cipher: &Cipher, version: &str, 
         work.details.push(format!("solid_queue_jobs {row}: Rule job without an active job id or a readable rule"));
     }
     work.v2_ambiguous = v2_ambiguous(&o.primary)?;
-    if !lease::read(&o.primary, cipher)?.is_some_and(|v| v["engine"] == "rust") { ibkr_unknown(&o.primary, &mut work)?; }
     if !work.hard.is_empty() {
         return Err(EngineError::HardStop(super::set_aside::hard_stop(&super::set_aside::Hard { lines: work.hard, details: work.details })));
     }
@@ -347,19 +347,30 @@ fn v2_ambiguous(c: &Connection) -> Result<Vec<i64>, EngineError> {
     Ok(ids)
 }
 
-/// An order 2.x may have sent for an Interactive Brokers bot and never recorded is a hard stop, where another venue's bot
-/// carries a line: the connection that could still show it goes with the takeover (`retired::retire`).
-fn ibkr_unknown(c: &Connection, w: &mut QueueWork) -> Result<(), EngineError> {
-    let mut bots: Vec<i64> = w.unrecorded.iter().chain(&w.v2_ambiguous).copied().chain(w.signals.iter().map(|s| s.bot))
-        .chain(w.commands.iter().filter(|(_, _, ambiguous)| *ambiguous).map(|(bot, _, _)| *bot)).collect();
-    bots.sort_unstable();
-    bots.dedup();
-    for bot in bots {
-        if !c.query_row("SELECT EXISTS (SELECT 1 FROM bots b JOIN exchanges e ON e.id = b.exchange_id WHERE b.id = ?1 AND e.type = ?2)", params![bot, super::retired::IBKR], |r| r.get::<_, bool>(0))? { continue; }
-        w.hard.push(format!("{}: an order may have been placed on Interactive Brokers before the update, and its result isn't known. Check it there, then delete the bot in the earlier version.", super::set_aside::name(c, bot)?));
-        w.details.push(format!("bot {bot}: an Interactive Brokers order of unknown outcome"));
+/// The takeover's refusal for Interactive Brokers (`retired::refusal`), read-only, so `check` and `serve` say it before anything is
+/// claimed: None on an install this engine owns. Without a cipher the plain stamps say who does.
+pub fn ibkr_refusal(o: &Opened, cipher: Option<&Cipher>, now: DateTime<Utc>) -> Result<Option<String>, EngineError> {
+    let c = &o.primary;
+    let handed_back = lease::plain_at(c, lease::HANDED_BACK_AT)?;
+    let owned = match cipher {
+        Some(cipher) => lease::read(c, cipher)?.is_some_and(|v| v["engine"] == "rust"),
+        None => lease::plain_at(c, lease::TAKEN_OVER_AT)?.is_some_and(|taken| handed_back.is_none_or(|back| back < taken)),
+    };
+    if owned { return Ok(None); }
+    let work = queue_work(o, &queue_done(c)?)?;
+    let mut unknown: std::collections::BTreeSet<i64> = work.recorded_nowhere.iter().copied().chain(work.signals.iter().map(|s| s.bot))
+        .chain(work.commands.iter().filter(|(_, class, ambiguous)| *ambiguous && ["Bot::LiquidateExitedJob", "Bot::RedeployJob"].contains(&class.as_str())).map(|(bot, _, _)| *bot))
+        .collect();
+    let mut s = c.prepare("SELECT b.id, b.transient_data FROM bots b JOIN exchanges e ON e.id = b.exchange_id WHERE e.type = ?1 AND b.status <> ?2")?;
+    let bots = s.query_map(params![super::retired::IBKR, BotStatus::Deleted as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    for (id, transient) in &bots { if !crate::rotation::in_progress(c, *id, transient.as_deref(), now)?.is_empty() { unknown.insert(*id); } }
+    unknown.retain(|id| bots.iter().any(|(b, _)| b == id));
+    // A failed order says which exchange it was sent to; the other traces are their bot's.
+    let ibkr: Option<i64> = c.query_row("SELECT id FROM exchanges WHERE type = ?1", [super::retired::IBKR], |r| r.get(0)).optional()?;
+    for (bot, exchange) in super::v2_unrecorded::suspects(c, &o.queue, handed_back, now)? {
+        if exchange.map_or_else(|| bots.iter().any(|(b, _)| *b == bot), |e| Some(e) == ibkr) { unknown.insert(bot); }
     }
-    Ok(())
+    super::retired::refusal(c, &unknown)
 }
 
 /// What the claim transaction does with 2.x's queue, and what it deletes after the commit.
@@ -375,6 +386,8 @@ struct QueueWork {
     commands: Vec<(i64, String, bool)>,
     /// Bots of a claimed or failed Bot::ActionJob (C12), and (v2_ambiguous) those 2.x's last line left ambiguous.
     unrecorded: Vec<i64>,
+    /// Bots whose placed order only a queue row names (Bot::FetchAndCreateOrderJob).
+    recorded_nowhere: Vec<i64>,
     v2_ambiguous: Vec<i64>,
     /// (job, scope) of the wake rows, one per pair (V2_WAKES_KEY).
     wakes: Vec<(&'static str, Option<i64>)>,
@@ -422,8 +435,10 @@ fn queue_work(o: &Opened, skip: &[i64]) -> Result<QueueWork, EngineError> {
                 let order = argument(args, 1).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
                 match bot_of(args, None) {
                     // A soft-deleted bot's order is still on the exchange: only a bot whose row is gone has nothing to record it in.
-                    Some(bot) if !bot_row(c, bot)? => { w.done.push(row.id); w.dropped += 1; }
+                    // Nor has a deleted Interactive Brokers bot (`retired::dropped`).
+                    Some(bot) if !bot_row(c, bot)? || super::retired::dropped(c, bot)? => { w.done.push(row.id); w.dropped += 1; }
                     Some(bot) => {
+                        w.recorded_nowhere.push(bot);
                         w.hard.push(format!("{}: order {order} was placed on your exchange before the update but isn't recorded here yet.", super::set_aside::name(c, bot)?));
                         w.details.push(format!("solid_queue_jobs {}: Bot::FetchAndCreateOrderJob bot {bot} order {order}", row.id));
                     }

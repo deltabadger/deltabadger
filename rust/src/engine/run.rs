@@ -217,7 +217,7 @@ impl Shutdown {
 
 /// Every order still unknown/open, whatever its bot's status (2.x's adopt_handback! polls them all): (tx, bot).
 fn outstanding_orders(c: &Connection) -> Result<Vec<(i64, i64)>, EngineError> {
-    let mut s = c.prepare("SELECT id, bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL ORDER BY id")?;
+    let mut s = c.prepare(&format!("SELECT id, bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL AND {} ORDER BY id", super::retired::TRACKED))?;
     let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(i64, i64)>, _>>()?;
     Ok(rows)
 }

@@ -77,6 +77,8 @@ fn main() {
             });
             if cipher.is_none() { println!("{SECRET_NOT_CHECKED}"); }
             store::migrate_copy(&copy).unwrap_or_else(|e| refuse_store(e, &paths, &env));
+            // The takeover's refusal for Interactive Brokers, before everything it would judge after it.
+            if let Some(refusal) = handover::ibkr_refusal(&copy, cipher.as_ref(), chrono::Utc::now()).unwrap_or_else(|e| fail(&Refusal::Failed(e).message())) { fail(&refusal) }
             let c = copy.primary;
             if let Some(cipher) = &cipher {
                 deltabadger::engine::provider::bind(&c,cipher,&env).unwrap_or_else(|_|fail("index configuration reader unavailable"));
@@ -757,6 +759,11 @@ fn serve(env: &dyn Fn(&str) -> Option<String>) -> i32 {
     // The takeover's own set-aside, on a transaction rolled back: the bots it will stop, or the hard stop, before the web.
     {
         let now = chrono::Utc::now();
+        match handover::ibkr_refusal(&o, Some(&cipher), now) {
+            Ok(None) => {}
+            Ok(Some(refusal)) => fail_plain(&refusal),
+            Err(e) => fail_as(Why::SetAside, &Refusal::Failed(e).message()),
+        }
         let tx = deltabadger::engine::model::immediate(&o.primary).unwrap_or_else(|e| fail(&format!("{e:?}")));
         let outcome = deltabadger::engine::set_aside::apply(&tx, Some(&cipher), &|c| handover::startup_report(c, &cipher, now), now);
         // Rolled back before anything else: a refusal page must not hold a write transaction on the install.

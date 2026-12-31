@@ -654,30 +654,38 @@ pub fn owed(lock: &crate::lease::EngineLock, copy: &crate::store::Opened, now: D
     Ok(lines)
 }
 
+/// What bot `id` has in progress, by its own markers and orders.
+pub(crate) fn in_progress(c: &Connection, id: i64, transient: Option<&str>, now: DateTime<Utc>) -> rusqlite::Result<Vec<&'static str>> {
+    use crate::engine::{liquidation, redeploy, signal};
+    let mut lines = vec![];
+    let t: Value = transient.and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
+    if crate::engine::rebalance::is_pending(&t) { lines.push("a rebalance is part-way through."); }
+    if t.get(signal::MARKER_KEY).is_some_and(Value::is_object) || t.get("rust_placement").is_some_and(|v| !v.is_null()) {
+        lines.push("it has an order whose result isn't known yet.");
+    }
+    // The request run_commands takes, and what composition counts as in flight (a marker, a waiting or an abandoned
+    // unresolved order): takeover admits these on a stopped bot (Codex branch review r1).
+    let bot = crate::engine::model::load_bot(c, id).ok();
+    let in_flight = |f: &dyn Fn(&crate::engine::model::Bot) -> Result<bool, crate::engine::EngineError>| bot.as_ref().is_none_or(|b| f(b).unwrap_or(true));
+    let liquidating: bool = c.query_row(&format!("SELECT coalesce({}, 0) FROM bots WHERE id = ?1", liquidation::PENDING_SQL), [id], |r| r.get(0))?
+        || in_flight(&|b| crate::engine::composition::liquidation_in_flight(c, b, now));
+    if liquidating { lines.push("a sale of its holdings hasn't finished."); }
+    let redeploying: bool = c.query_row(&format!("SELECT coalesce({}, 0) FROM bots WHERE id = ?1", redeploy::PENDING_SQL), [id], |r| r.get(0))?
+        || in_flight(&|b| crate::engine::composition::redeploy_in_flight(c, b));
+    if redeploying { lines.push("a redeploy hasn't finished."); }
+    Ok(lines)
+}
+
 /// What the takeover lets through but a venue key is still needed for (Codex plan r3–r5).
 fn left_over(c: &Connection, now: DateTime<Utc>) -> rusqlite::Result<Vec<String>> {
-    use crate::engine::{liquidation, redeploy, signal};
     let mut lines = vec![];
     let mut s = c.prepare("SELECT id, transient_data FROM bots ORDER BY id")?;
     let bots = s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
     drop(s);
     for (id, transient) in bots {
-        let t: Value = transient.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
+        if crate::engine::retired::dropped(c, id)? { continue; }
         let n = name(c, id)?;
-        if crate::engine::rebalance::is_pending(&t) { lines.push(format!("{n}: a rebalance is part-way through.")); }
-        if t.get(signal::MARKER_KEY).is_some_and(Value::is_object) || t.get("rust_placement").is_some_and(|v| !v.is_null()) {
-            lines.push(format!("{n}: it has an order whose result isn't known yet."));
-        }
-        // The request run_commands takes, and what composition counts as in flight (a marker, a waiting or an abandoned
-        // unresolved order): takeover admits these on a stopped bot (Codex branch review r1).
-        let bot = crate::engine::model::load_bot(c, id).ok();
-        let in_flight = |f: &dyn Fn(&crate::engine::model::Bot) -> Result<bool, crate::engine::EngineError>| bot.as_ref().is_none_or(|b| f(b).unwrap_or(true));
-        let liquidating: bool = c.query_row(&format!("SELECT coalesce({}, 0) FROM bots WHERE id = ?1", liquidation::PENDING_SQL), [id], |r| r.get(0))?
-            || in_flight(&|b| crate::engine::composition::liquidation_in_flight(c, b, now));
-        if liquidating { lines.push(format!("{n}: a sale of its holdings hasn't finished.")); }
-        let redeploying: bool = c.query_row(&format!("SELECT coalesce({}, 0) FROM bots WHERE id = ?1", redeploy::PENDING_SQL), [id], |r| r.get(0))?
-            || in_flight(&|b| crate::engine::composition::redeploy_in_flight(c, b));
-        if redeploying { lines.push(format!("{n}: a redeploy hasn't finished.")); }
+        lines.extend(in_progress(c, id, transient.as_deref(), now)?.into_iter().map(|what| format!("{n}: {what}")));
     }
     // A liquidation or redeploy filled with its proceeds or spend not read yet: re-read with the key for seven days
     // (composition::scan, run.rs's late refresh; Codex branch review r2).
@@ -695,7 +703,7 @@ fn left_over(c: &Connection, now: DateTime<Utc>) -> rusqlite::Result<Vec<String>
         lines.push(format!("{}: an order it asked to cancel hasn't been confirmed cancelled yet.", name(c, bot)?));
     }
     drop(s);
-    let mut s = c.prepare("SELECT DISTINCT bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL ORDER BY 1")?;
+    let mut s = c.prepare(&format!("SELECT DISTINCT bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL AND {} ORDER BY 1", crate::engine::retired::TRACKED))?;
     for id in s.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()? { lines.push(format!("{}: it has open orders.", name(c, id)?)); }
     drop(s);
     if table(c, "rust_api_orders")? {
