@@ -32,7 +32,6 @@ fn registered(c: &Connection) -> Vec<Box<dyn jobs::Job>> {
     all.push(Box::new(deltabadger::sync::binance_repair::HistoryRepair::new(LiveFactory::new()).beside()));
     all.push(Box::new(deltabadger::identity::Discovery { venues: LiveFactory::new() }));
     all.extend(jobs::reference::catalogue_jobs(&env, PathBuf::from(jobs::reference::BUNDLE), jobs::reference::LiveFetch::default()));
-    all.push(Box::new(deltabadger::sync::jobs::IbkrActivation { venues: LiveFactory::new() }));
     all.push(Box::new(deltabadger::sync::binance_order_links::OrderLinks));
     all.push(Box::new(deltabadger::engine::v2_unrecorded::Report::new(LiveFactory::new())));
     let rates = std::sync::Arc::new(jobs::data_api::RateCache::default());

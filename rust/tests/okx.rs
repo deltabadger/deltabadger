@@ -294,7 +294,7 @@ fn okx_intent() -> (tempfile::TempDir, deltabadger::store::Opened, model::Bot, S
     let t = ScriptedTransport::default();
     t.set_now(at);
     let v = OkxVenue::new(t.clone(), URL);
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(at)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &FixedClock(at)).unwrap() else { panic!() };
     (dir, o, bot, t, v, *intent)
 }
 
@@ -447,7 +447,7 @@ async fn an_okx_keys_host_is_part_of_its_stamp_and_goes_with_its_material() {
 async fn an_eea_keys_venue_calls_the_eea_host() {
     use deltabadger::venue::okx::OkxRegion::{Eea, Global};
     use deltabadger::venue::VenueFactory;
-    let creds = |okx_region| deltabadger::crypto::Credentials { key: "k".into(), secret: "s".into(), passphrase: Some("p".into()), redaction_values: vec![], ibkr: None, okx_region };
+    let creds = |okx_region| deltabadger::crypto::Credentials { key: "k".into(), secret: "s".into(), passphrase: Some("p".into()), redaction_values: vec![], okx_region };
     for (region, host) in [(Global, URL), (Eea, okx::EEA_URL)] {
         let deltabadger::venue::live::LiveVenue::Okx(v) = deltabadger::venue::alpaca::LiveFactory::new().for_bot(okx::OKX, Some(creds(region))) else { panic!("an OKX venue") };
         assert_eq!(v.placement_identity().unwrap()["host"], host);

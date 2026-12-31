@@ -739,8 +739,8 @@
     "edits": [
       {
         "file": "web/figure/loading.rs",
-        "old": "(Some(credentials),Some(version))=>(serde_json::json!([user,version.cache_stamp(),ibkr.stamp()]),Producer::alpaca_key(version),Some(credentials)),",
-        "new": "(Some(credentials),Some(version))=>{let stored:(Option<String>,Option<String>,Option<String>)=c.query_row(\"SELECT key,secret,passphrase FROM api_keys WHERE id=?1\",[version.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;(serde_json::json!([user,stored,ibkr.stamp()]),Producer::alpaca_key(version),Some(credentials))},",
+        "old": "(Some(credentials),Some(version))=>(serde_json::json!([user,version.cache_stamp()]),Producer::alpaca_key(version),Some(credentials)),",
+        "new": "(Some(credentials),Some(version))=>{let stored:(Option<String>,Option<String>,Option<String>)=c.query_row(\"SELECT key,secret,passphrase FROM api_keys WHERE id=?1\",[version.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;(serde_json::json!([user,stored]),Producer::alpaca_key(version),Some(credentials))},",
         "count": 1,
         "which": null
       }
@@ -2421,7 +2421,7 @@
     "edits": [
       {
         "file": "web/settings/keys.rs",
-        "old": "values.extend([original.key.as_ref(),original.secret.as_ref(),original.passphrase.as_ref()].into_iter().flatten().chain(original.extras.iter().flatten()).cloned());",
+        "old": "let values=[&original.key,&original.secret,&original.passphrase].into_iter().flatten().cloned().collect();",
         "new": "let _ = original;",
         "count": 1,
         "which": null

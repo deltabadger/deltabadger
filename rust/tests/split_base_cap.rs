@@ -661,7 +661,7 @@ async fn a_split_stored_between_the_begin_and_the_dispatch_sends_nothing() {
     let composition = placement::composition_snapshot(c, &bot).unwrap();
     let reconciled = splits::snapshot(c, &bot, at(NOW)).unwrap();
     let version = model::credential_version(c, &bot).unwrap();
-    let placement::Begun::Intent(intent) = placement::begin_with_credentials(c, &bot, &plan, &[&ticker], &composition, &reconciled, &version, None, false, None, &FixedClock(at(NOW))).unwrap()
+    let placement::Begun::Intent(intent) = placement::begin_with_credentials(c, &bot, &plan, &[&ticker], &composition, &reconciled, &version, None, false, &FixedClock(at(NOW))).unwrap()
         else { panic!("begun") };
     c.execute_batch(REVERSE_LATE).unwrap();
     let t = script(holding("AAPL", "32"));

@@ -188,7 +188,7 @@
   {
     "label": "validation-original-material",
     "file": "web/settings/keys.rs",
-    "anchor": "values.extend([original.key.as_ref(),original.secret.as_ref(),original.passphrase.as_ref()].into_iter().flatten().chain(original.extras.iter().flatten()).cloned());",
+    "anchor": "let values=[&original.key,&original.secret,&original.passphrase].into_iter().flatten().cloned().collect();",
     "count": 1
   }
 ]

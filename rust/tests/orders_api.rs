@@ -1,6 +1,6 @@
 //! PLAN-A9 slice O1: what the order routes and tools answer where 2.x has no answer to record. The refusals before the
 //! venue are compared with 2.x on the page grid (api_orders_*) and the MCP control grid
-//! (order_*); this file holds the named divergences: D-ORDER-AMOUNT-VALIDATION and D-ORDER-IBKR (its `not_ported` answer
+//! (order_*); this file holds the named divergences: D-ORDER-AMOUNT-VALIDATION and D-ORDER-NOT-TRADED (its `not_ported` answer
 //! gives the Idempotency-Key back). Cancels past the checks are sent (slice O2): tests/cancel_order.rs.
 //!
 //! Slice O3 (the second half): an order through a signal bot, queued for the engine and waited for (D-ORDER-QUEUED,
@@ -86,7 +86,7 @@ async fn rest_refuses_what_v2_hands_the_venue_and_queues_standalone_past_every_c
         assert_eq!((status, answer), (422, json!({"data": null, "error": {"code": code, "message": message}})), "{body}");
     }
     let stored = keys(&d).len();
-    // D-ORDER-IBKR: 2.x's checks pass on a venue this build does not trade: 501, and the key is given back.
+    // D-ORDER-NOT-TRADED: 2.x's checks pass on a venue this build does not trade: 501, and the key is given back.
     let ibkr = json!({"type": "limit_buy", "exchange_name": "Interactive Brokers", "base_asset": "BTC", "quote_asset": "USD", "amount": 10, "price": 400});
     for _ in 0..2 {
         let (status, answer) = order(&app, ibkr.clone(), "same-key").await;
@@ -108,7 +108,7 @@ async fn rest_refuses_what_v2_hands_the_venue_and_queues_standalone_past_every_c
     assert_eq!((status, answer), (409, json!({"data": null, "error": {"code": "venue_busy", "message": "Alpaca is busy with another order from your bots. Nothing was placed; try again."}})));
     assert_eq!(keys(&d).last().unwrap(), &("through-bot".to_string(), "completed".to_string()));
     assert_eq!(Connection::open(d.path().join("production.sqlite3")).unwrap().query_row("SELECT count(*) FROM rust_api_orders", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
-    // D-ORDER-IBKR: a cancel past 2.x's checks on a venue this build does not trade (a cancel elsewhere is sent: tests/cancel_order.rs).
+    // D-ORDER-NOT-TRADED: a cancel past 2.x's checks on a venue this build does not trade (a cancel elsewhere is sent: tests/cancel_order.rs).
     let (status, _, answer) = send(&app, "DELETE", "/api/v1/orders/venue-1?exchange_name=interactive%20brokers", "orders-api", None, &[]).await;
     assert_eq!((status, answer["error"]["code"].clone()), (501, json!("not_ported")));
 }
@@ -143,7 +143,7 @@ async fn mcp_answers_venue_busy_with_no_engine_and_on_ibkr_dry_runs() {
     }
     assert_eq!(call("market_buy", json!({"bot_id": bot, "amount": 10})).await,
                refused("BTC is locked until 2026-10-24 after a sale at a loss. Change this in account settings."));
-    // Paper trading, the rule off again: D-ORDER-AMOUNT-VALIDATION and D-ORDER-IBKR answer before the dry run would.
+    // Paper trading, the rule off again: D-ORDER-AMOUNT-VALIDATION and D-ORDER-NOT-TRADED answer before the dry run would.
     Connection::open(d.path().join("production.sqlite3")).unwrap()
         .execute("UPDATE users SET wash_sale_enabled=0, mcp_settings=json_set(mcp_settings,'$.dry_run',json('true'))", []).unwrap();
     assert_eq!(call("market_buy", json!({"exchange_name": "Alpaca", "base_asset": "BTC", "quote_asset": "USD", "amount": -1})).await,
@@ -1078,7 +1078,7 @@ async fn open_orders_name_every_exchange_not_read_live_on_both_surfaces() {
     assert_eq!(lines[2..], [line("Interactive Brokers"), line("Kraken")]);
 
     // Balances on Kraken: the 501 names what is read.
-    let balances = "this build reads balances from Alpaca and Interactive Brokers only";
+    let balances = "this build reads balances from Alpaca only";
     let (status, _, body) = send(&app, "GET", &format!("/api/v1/exchanges/{kraken}/balances"), "orders-api", None, &[]).await;
     assert_eq!((status, body["error"]["code"].as_str(), body["error"]["message"].as_str()), (501, Some("not_ported"), Some(balances)), "{body}");
     assert_eq!(mcp(app.clone()).await("get_exchange_balances", json!({"exchange_name": "Kraken"})).await, balances);

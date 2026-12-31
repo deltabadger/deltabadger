@@ -245,25 +245,6 @@ fn compromised_is_judged_before_the_clear() {
 }
 
 #[test]
-fn interactive_brokers_needs_its_own_confirmation() {
-    let f = install(SECRET);
-    let c = db(f.dir.path());
-    c.execute("INSERT INTO exchanges (type, name, maker_fee, taker_fee, created_at, updated_at) VALUES ('Exchanges::Ibkr', 'IBKR', '0', '0', ?1, ?1)", [T]).unwrap();
-    let ibkr = c.last_insert_rowid();
-    c.execute("INSERT INTO api_keys (user_id, exchange_id, key, rsa_signature_key, status, key_type, created_at, updated_at) VALUES (1, ?1, 'consumer', ?2, 1, 0, ?3, ?3)",
-              (ibkr, cipher_for(SECRET).encrypt("-----BEGIN PRIVATE KEY-----"), T)).unwrap();
-    drop(c);
-    let before = files(f.dir.path());
-    let o = run(f.dir.path(), SECRET, &["encryption-reset", "--confirm", "clear-credentials"]);
-    assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("re-run with --confirm-ibkr as well."), "{}", err(&o));
-    assert_eq!(files(f.dir.path()), before);
-    let o = run(f.dir.path(), SECRET, &["encryption-reset", "--confirm", "clear-credentials", "--confirm-ibkr"]);
-    assert!(o.status.success(), "{}{}", out(&o), err(&o));
-    assert!(out(&o).contains("Interactive Brokers: once the app is back up"));
-}
-
-#[test]
 fn the_reset_refuses_while_the_engine_holds_the_install() {
     let f = install(SECRET);
     let paths = deltabadger::store::Paths::from_env(&|_| None, f.dir.path());

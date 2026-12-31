@@ -404,7 +404,6 @@ async fn a_booking_writes_v2_accepted_row_and_the_follow_up_settles_it() {
     assert_eq!(row, json!({ "status": 0, "external_status": 0, "external_id": "BTCEUR-7", "side": 0, "order_type": 0, "amount": null, "quote_amount": 20,
                             "price": 50000, "amount_exec": null, "quote_amount_exec": null, "bot_interval": "week", "bot_quote_amount": 20, "created_at": AT,
                             "run_identity": null, "transaction_type": "REGULAR", "base_asset_id": f.s.btc }), "no intent, route or reservation");
-    assert_eq!(count(&f.c, "SELECT count(*) FROM ibkr_reservations"), 0);
     assert_eq!(f.c.query_row("SELECT transaction_id FROM account_transactions WHERE id = ?1", [mine], |r| r.get::<_, Option<i64>>(0)).unwrap(), Some(tx), "its fill linked");
     let resolution: (i64, String, i64, i64, String, String) = f.c.query_row("SELECT obligation_id, resolution, offer_id, transaction_id, confirmed_base, confirmed_quote \
         FROM rust_v2_unrecorded_resolutions", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap();

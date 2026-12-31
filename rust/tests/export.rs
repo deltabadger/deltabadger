@@ -865,42 +865,6 @@ fn a_3_0_export_restores_on_3_0_signed_in_with_the_same_password_and_2fa() {
     assert!(deltabadger::web::session::open(&derive(&env[0].1), &cookie, now()).is_none());
 }
 
-/// D-EXPORT-ACCOUNT-ANCHORS-KEPT: the download keeps which account each bot and key belongs to, readable under the
-/// shipped pair, so a restored IBKR bot refuses a connection to another account instead of trading there.
-#[test]
-fn a_restored_bot_keeps_its_account_and_refuses_another() {
-    let keys = EncryptionKeys::resolve(&|_| None, VECTOR_SECRET).unwrap();
-    let cipher = Cipher::new(&keys);
-    let b = Box::new();
-    let (s, _, _) = credential_install(&b, &cipher);
-    let c = b.db();
-    c.execute("UPDATE exchanges SET type = 'Exchanges::Ibkr', name = 'Interactive Brokers' WHERE id = ?1", [s.exchange_id]).unwrap();
-    let bot = seed::insert_bot(&c, &s, &BotSpec::weekly(60.0, "2026-01-01 00:00:00"));
-    deltabadger::venue::ibkr_account::assign_bot_account(&c, bot, now()).unwrap();
-    // #710 7b §2: as every start backfills it, the account holds history of the IBKR account it knows.
-    deltabadger::venue::ibkr_account::backfill(&c, &cipher, now()).unwrap();
-    drop(c);
-    b.exported();
-    let (to, env) = restore(&b, &keys);
-    ok(&cli(to.path(), &env, &["check"]));
-    let r = Connection::open(to.path().join("production.sqlite3")).unwrap();
-    let restored = Cipher::new(&EncryptionKeys { primary_key: env[1].1.clone(), key_derivation_salt: env[2].1.clone() });
-    assert!(deltabadger::identity::existing_key(&r, &restored).is_some(), "the identity key reads, so startup clears no identity");
-    let account: String = r.query_row("SELECT account_id_enc FROM exchange_accounts", [], |r| r.get(0)).unwrap();
-    assert_eq!(restored.decrypt(&account).unwrap(), "PLANTED-account-id");
-    assert_eq!(r.query_row("SELECT count(*) FROM exchange_account_credentials", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "observations of the old key go");
-    // The owner deletes the connection and connects another IBKR account: the bot refuses it.
-    deltabadger::venue::ibkr_account::forget(&r, s.api_key_id).unwrap();
-    // #710 7a §9.5: the account keeps its known IBKR account, so the connection itself refuses another one.
-    assert!(deltabadger::venue::ibkr_account::bind(&r, &restored, s.api_key_id, "U7654321", now()).unwrap().is_err());
-    // Past that (the account's identity cleared), the bot still refuses it.
-    // (#710 7b rule 6: as an emptied number 1 forgets it, its IBKR history evidence with it.)
-    r.execute_batch("UPDATE exchange_accounts SET fingerprint = NULL, account_id_enc = NULL; DELETE FROM ibkr_account_evidence").unwrap();
-    deltabadger::venue::ibkr_account::bind(&r, &restored, s.api_key_id, "U7654321", now()).unwrap().unwrap();
-    let refused = deltabadger::venue::ibkr_account::check_bot_account(&r, &restored, bot).unwrap().unwrap_err();
-    assert!(refused.starts_with("This bot belongs to IBKR account PLANTED-ibkr-account"), "{refused}");
-}
-
 #[test]
 fn an_owed_withdrawal_survives_is_never_sent_again_and_resolves_by_hand() {
     let keys = EncryptionKeys::resolve(&|_| None, VECTOR_SECRET).unwrap();

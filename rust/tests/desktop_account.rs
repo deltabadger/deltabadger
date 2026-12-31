@@ -319,7 +319,7 @@ const HIDDEN_SETTINGS: &[&str] = &[
 const SERVED_SETTINGS: &[&str] = &[
     "/settings/account", "/settings/api", "/settings/api_key_permissions", "/settings/api_keys", "/settings/browser_sign_in_code",
     "/settings/connect", "/settings/destroy_api_key", "/settings/disconnect_market_data", "/settings/disconnect_stocks",
-    "/settings/download_api_docs", "/settings/ibkr_connect", "/settings/ibkr_connect/activate", "/settings/ibkr_connect/download",
+    "/settings/download_api_docs",
     "/settings/mcp", "/settings/regenerate_api_token", "/settings/resync_assets", "/settings/revoke_mcp_client",
     "/settings/update_client_tool_permissions", "/settings/update_locale", "/settings/update_market_data", "/settings/update_mcp_dry_run",
     "/settings/update_mcp_tool_group_permissions", "/settings/update_mcp_tool_permissions", "/settings/update_name",
@@ -350,7 +350,7 @@ fn every_route_of_the_router_is_classified() {
                     else { None })
         .collect();
     actions.extend(web::settings::preferences::ACTIONS.iter().map(|a| format!("/settings/{a}")));
-    actions.extend([web::settings::ibkr::PATH.to_string(), web::settings::platform::PATH.to_string()]);
+    actions.push(web::settings::platform::PATH.to_string());
     for action in &actions {
         let path = action.trim_end_matches('/');
         let hidden = HIDDEN_SETTINGS.contains(&path);

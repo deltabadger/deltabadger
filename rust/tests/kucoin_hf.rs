@@ -232,7 +232,7 @@ async fn m04_expired_preparation_refreshes_before_dispatch_and_never_switches_fa
         v.prepare().await.unwrap();
         t.set_now(at + chrono::Duration::seconds(300));
         let clock = FixedClock(at + chrono::Duration::seconds(300));
-        let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &clock).unwrap() else { panic!() };
+        let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &clock).unwrap() else { panic!() };
         let raw = model::load_bot(&o.primary, bot.id).unwrap().rust_placement().unwrap();
         assert_eq!(raw["kucoin_account_mode"], "ClassicLf");
         assert_eq!(raw["cl_ord_id"], intent.cl_ord_id);
@@ -266,7 +266,7 @@ async fn m03_rotation_during_expired_preparation_cannot_dispatch_or_relabel_inte
     v.prepare().await.unwrap();
     t.set_now(at + chrono::Duration::seconds(300));
     let clock = FixedClock(at + chrono::Duration::seconds(300));
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &clock).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &clock).unwrap() else { panic!() };
     let writer = rusqlite::Connection::open(dir.path().join("production.sqlite3")).unwrap();
     let h = hook(&t, MODE, move || { writer.execute("UPDATE api_keys SET secret='replacement'", []).unwrap(); });
     let v = KucoinVenue::new(h, URL).with_account_context(version, resolver);
@@ -289,7 +289,7 @@ async fn m04_failed_refresh_never_clears_an_earlier_ambiguous_dispatch() {
     let resolver = Resolver::default();
     let v = KucoinVenue::new(t.clone(), URL).with_account_context(version.clone(), resolver.clone());
     v.prepare().await.unwrap();
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(at)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &FixedClock(at)).unwrap() else { panic!() };
     assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(at)).await.unwrap(), placement::Sent::Ambiguous(_)));
     resolver.invalidate(URL, version.id);
     let fail = ScriptedTransport::default();
@@ -778,7 +778,7 @@ async fn o01_an_hf_order_dispatches_on_the_hf_route_and_is_recorded_once() {
     let (dir, o, bot, plan) = engine_setup();
     let t = ScriptedTransport::default(); t.set_now(at);
     let v = hf_venue(&t, model::credential_version(&o.primary, &bot).unwrap().unwrap()).await;
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &clock).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &clock).unwrap() else { panic!() };
     assert_eq!(model::load_bot(&o.primary, bot.id).unwrap().rust_placement().unwrap()["kucoin_account_mode"], "ClassicHf");
     t.reply("POST /api/v1/hf/orders", 200, json!({"code":"200000","data":{"orderId":"670fd33bf9406e0007ab3945","clientOid":intent.cl_ord_id}}));
     let sent = placement::send_recorded(&o.primary, &v, &bot, &intent, &clock).await.unwrap();
@@ -794,7 +794,7 @@ async fn o01_an_hf_order_dispatches_on_the_hf_route_and_is_recorded_once() {
     let t = ScriptedTransport::default(); t.set_now(at); classic(&t, false);
     let lf = KucoinVenue::new(t.clone(), URL).with_account_context(model::credential_version(&o.primary, &bot).unwrap().unwrap(), Resolver::default());
     lf.prepare().await.unwrap();
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, lf.placement_identity(), None, &clock).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, lf.placement_identity(), &clock).unwrap() else { panic!() };
     let t2 = ScriptedTransport::default(); t2.set_now(at);
     let hf = hf_venue(&t2, model::credential_version(&o.primary, &bot).unwrap().unwrap()).await;
     assert!(matches!(placement::send_recorded(&o.primary, &hf, &bot, &intent, &clock).await.unwrap(), placement::Sent::NotSent(_)));
@@ -820,7 +820,7 @@ async fn o02_every_hf_placement_answer_has_its_database_effect() {
         let (dir, o, bot, plan) = engine_setup();
         let t = ScriptedTransport::default(); t.set_now(at);
         let v = hf_venue(&t, model::credential_version(&o.primary, &bot).unwrap().unwrap()).await;
-        let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &clock).unwrap() else { panic!() };
+        let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &clock).unwrap() else { panic!() };
         let r = &c["response"];
         match r["transport_error"].as_str() {
             Some("NotSent") => { t.network("POST /api/v1/hf/orders", "pre_send", "refused"); }
@@ -848,7 +848,7 @@ async fn o02_every_hf_placement_answer_has_its_database_effect() {
 }
 
 fn creds(key: &str) -> deltabadger::crypto::Credentials {
-    deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), key: key.into(), secret: "s".into(), passphrase: Some("p".into()), redaction_values: vec![] }
+    deltabadger::crypto::Credentials { okx_region: Default::default(), key: key.into(), secret: "s".into(), passphrase: Some("p".into()), redaction_values: vec![] }
 }
 /// An admitted HF venue sending with key `key`, after one accepted HF order for the seeded bot: (dir, store, bot, transport,
 /// venue, transaction id, external id).
@@ -860,7 +860,7 @@ async fn placed(key: &str, limit_plan: bool) -> (tempfile::TempDir, deltabadger:
     let t = ScriptedTransport::default(); t.set_now(at); classic(&t, true);
     let v = KucoinVenue::new(t.clone(), URL).with_identity(&creds(key)).with_account_context(model::credential_version(&o.primary, &bot).unwrap().unwrap(), Resolver::default());
     v.prepare().await.unwrap();
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(at)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &FixedClock(at)).unwrap() else { panic!() };
     t.reply("POST /api/v1/hf/orders", 200, json!({"code":"200000","data":{"orderId":"HF1","clientOid":intent.cl_ord_id}}));
     assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(at)).await.unwrap(), placement::Sent::Accepted(_)));
     let id = o.primary.query_row("SELECT id FROM transactions WHERE external_id='HF1'", [], |r| r.get(0)).unwrap();
@@ -991,7 +991,7 @@ async fn r1_4_hf_recovery_checks_the_order_type() {
     plan.limit = true;
     let t = ScriptedTransport::default(); t.set_now(at);
     let v = hf_venue(&t, model::credential_version(&o.primary, &bot).unwrap().unwrap()).await;
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(at)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &FixedClock(at)).unwrap() else { panic!() };
     t.reply("POST /api/v1/hf/orders", 503, json!({"code":"230005","msg":"The system is busy, please try again later"}));
     assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(at)).await.unwrap(), placement::Sent::Ambiguous(_)));
     let key = format!("GET /api/v1/hf/orders/client-order/{}?symbol=BTC-EUR", intent.cl_ord_id);
@@ -1028,7 +1028,7 @@ fn begins(c: &rusqlite::Connection, bot: i64, at: chrono::DateTime<chrono::Utc>)
     use deltabadger::engine::{placement, FixedClock};
     let (_d, _o, _b, plan) = engine_setup();
     let b = model::load_bot(c, bot).unwrap();
-    let begun = placement::begin_held(c, &b, &plan, None, None, &FixedClock(at)).unwrap();
+    let begun = placement::begin_identified(c, &b, &plan, None, &FixedClock(at)).unwrap();
     let placed = matches!(begun, placement::Begun::Intent(_));
     if placed { placement::drop_intent(c, bot).unwrap(); }
     placed
@@ -1558,7 +1558,7 @@ async fn ambiguous_intent(key: &str) -> (tempfile::TempDir, deltabadger::store::
     let t = ScriptedTransport::default(); t.set_now(t0); classic(&t, true);
     let v = KucoinVenue::new(t.clone(), URL).with_identity(&creds(key)).with_account_context(model::credential_version(&o.primary, &bot).unwrap().unwrap(), Resolver::default());
     v.prepare().await.unwrap();
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(t0)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &FixedClock(t0)).unwrap() else { panic!() };
     t.reply("POST /api/v1/hf/orders", 503, json!({"code":"230005","msg":"The system is busy, please try again later"}));
     assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(t0)).await.unwrap(), placement::Sent::Ambiguous(_)));
     (dir, o, bot, t, v, *intent)
@@ -1625,7 +1625,7 @@ async fn r06_shutdown_over_7_days_reconciles_before_spending() {
     let (dir, o, bot, t, v, id, ext) = placed("KEY-A", false).await;
     let t0 = at("2026-10-30T12:00:00Z");
     let (_d, _o2, _b, plan) = engine_setup();
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &model::load_bot(&o.primary, bot.id).unwrap(), &plan, v.placement_identity(), None, &FixedClock(t0)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &model::load_bot(&o.primary, bot.id).unwrap(), &plan, v.placement_identity(), &FixedClock(t0)).unwrap() else { panic!() };
     t.network("POST /api/v1/hf/orders", "post_send", "reset");
     assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(t0)).await.unwrap(), placement::Sent::Ambiguous(_)));
     t.reply(&format!("GET /api/v1/hf/orders/client-order/{}?symbol=BTC-EUR", intent.cl_ord_id), 200, json!({"code":"400100","msg":"order not exist"}));
@@ -2191,7 +2191,7 @@ async fn uta_placed(limit_plan: bool) -> (tempfile::TempDir, deltabadger::store:
     plan.limit = limit_plan;
     let t = ScriptedTransport::default(); t.set_now(at);
     let v = uta_venue(&t, model::credential_version(&o.primary, &bot).unwrap().unwrap()).await;
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(at)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &FixedClock(at)).unwrap() else { panic!() };
     t.reply("POST /api/ua/v2/unified/order/place", 200, json!({"code":"200000","data":{"orderId":"U1","clientOid":intent.cl_ord_id,"tradeType":"SPOT","ts":1}}));
     assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(at)).await.unwrap(), placement::Sent::Accepted(_)));
     let id = o.primary.query_row("SELECT id FROM transactions WHERE external_id='U1'", [], |r| r.get(0)).unwrap();
@@ -2226,7 +2226,7 @@ async fn u2_a_uta_order_dispatches_on_the_uta_route_and_is_recorded_once() {
     let t1 = ScriptedTransport::default(); t1.set_now(at); classic(&t1, false);
     let lf = KucoinVenue::new(t1.clone(), URL).with_account_context(model::credential_version(&o2.primary, &bot2).unwrap().unwrap(), Resolver::default());
     lf.prepare().await.unwrap();
-    let placement::Begun::Intent(intent) = placement::begin_held(&o2.primary, &bot2, &plan, lf.placement_identity(), None, &FixedClock(at)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o2.primary, &bot2, &plan, lf.placement_identity(), &FixedClock(at)).unwrap() else { panic!() };
     let t2 = ScriptedTransport::default(); t2.set_now(at);
     let uta = uta_venue(&t2, model::credential_version(&o2.primary, &bot2).unwrap().unwrap()).await;
     assert!(matches!(placement::send_recorded(&o2.primary, &uta, &bot2, &intent, &FixedClock(at)).await.unwrap(), placement::Sent::NotSent(_)));
@@ -2269,7 +2269,7 @@ async fn u2_every_uta_placement_answer_has_its_database_effect() {
         let (dir, o, bot, plan) = engine_setup();
         let t = ScriptedTransport::default(); t.set_now(at);
         let v = uta_venue(&t, model::credential_version(&o.primary, &bot).unwrap().unwrap()).await;
-        let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &clock).unwrap() else { panic!() };
+        let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &clock).unwrap() else { panic!() };
         let mut body = if c["response"].is_null() { json!("") } else { c["response"].clone() };
         if body["data"]["clientOid"] == "5f1c1f3e-2b8f-4c4e-9a59-0d9c3f1b6a02" { body["data"]["clientOid"] = json!(intent.cl_ord_id); }
         t.reply("POST /api/ua/v2/unified/order/place", c["status"].as_u64().unwrap_or(200) as u16, body);
@@ -2401,7 +2401,7 @@ async fn u2_uta_recovery_by_client_oid() {
         plan.limit = true;
         let t = ScriptedTransport::default(); t.set_now(at);
         let v = uta_venue(&t, model::credential_version(&o.primary, &bot).unwrap().unwrap()).await;
-        let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(at)).unwrap() else { panic!() };
+        let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &FixedClock(at)).unwrap() else { panic!() };
         t.reply("POST /api/ua/v2/unified/order/place", 200, json!({"code":"166115","msg":"System busy. Please try again later."}));
         assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(at)).await.unwrap(), placement::Sent::Ambiguous(_)));
         let mut answer = c["response"].clone();
@@ -2560,7 +2560,7 @@ async fn u3a_uta_orders_and_intents_refuse_the_handback() {
     let (dir, o, bot, plan) = engine_setup();
     let t = ScriptedTransport::default(); t.set_now(at0);
     let v = uta_venue(&t, model::credential_version(&o.primary, &bot).unwrap().unwrap()).await;
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(at0)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &FixedClock(at0)).unwrap() else { panic!() };
     t.reply("POST /api/ua/v2/unified/order/place", 504, json!({"code":"504000","msg":"Gateway timeout."}));
     assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(at0)).await.unwrap(), placement::Sent::Ambiguous(_)));
     refused(&dir, &o, &format!("bot {}: KuCoin HF and Unified account orders are Rust-only", bot.id)).await;
@@ -2575,7 +2575,7 @@ async fn u3a_uta_recovery_checks_the_order_type() {
     plan.limit = true;
     let t = ScriptedTransport::default(); t.set_now(at0);
     let v = uta_venue(&t, model::credential_version(&o.primary, &bot).unwrap().unwrap()).await;
-    let placement::Begun::Intent(intent) = placement::begin_held(&o.primary, &bot, &plan, v.placement_identity(), None, &FixedClock(at0)).unwrap() else { panic!() };
+    let placement::Begun::Intent(intent) = placement::begin_identified(&o.primary, &bot, &plan, v.placement_identity(), &FixedClock(at0)).unwrap() else { panic!() };
     t.reply("POST /api/ua/v2/unified/order/place", 200, json!({"code":"166115","msg":"System busy. Please try again later."}));
     assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(at0)).await.unwrap(), placement::Sent::Ambiguous(_)));
     let key = format!("GET {UTA_DETAIL}?clientOid={}&symbol=BTC-EUR&tradeType=SPOT", intent.cl_ord_id);

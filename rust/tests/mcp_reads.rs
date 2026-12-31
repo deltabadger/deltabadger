@@ -167,7 +167,7 @@ async fn four_reads_match_v2() {
             // B-1: the balances 501 names the venues whose balances this build reads (2.x reads every venue; no 501).
             // D-OPEN-ORDERS-UNREAD-NAMED: 2.x drops an exchange whose open orders it cannot list;
             // this build names it on its own line after the orders (and in `unavailable`). Only those lines change.
-            "m3_other_venue"=>vec![("Failed to fetch balances from Kraken: EAPI:Invalid key","this build reads balances from Alpaca and Interactive Brokers only"),("| Kraken | ext: Limited-1",UNREAD_KRAKEN_AFTER_LIMITED)],
+            "m3_other_venue"=>vec![("Failed to fetch balances from Kraken: EAPI:Invalid key","this build reads balances from Alpaca only"),("| Kraken | ext: Limited-1",UNREAD_KRAKEN_AFTER_LIMITED)],
             "m3_other_venue_missing_key"=>vec![("| Kraken | ext: Limited-1",UNREAD_KRAKEN_AFTER_LIMITED)],
             "m3_unread_venue"=>vec![("| Alpaca | ext: external-limit","| Alpaca | ext: external-limit\n! Kraken: not read live on this build — only your bots' orders there are listed"),
                                     ("No open orders found.","No open orders found on the exchanges that answered.\n! Kraken: not read live on this build — only your bots' orders there are listed")],
