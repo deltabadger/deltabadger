@@ -224,17 +224,16 @@ pub fn begin(c: &Connection, bot: &Bot, plan: &OrderPlan, clock: &dyn Clock) -> 
 
 /// Tests only: an operation context and a sale's loss verdict, driven without the sizing fence.
 pub fn begin_unfenced(c: &Connection, bot: &Bot, plan: &OrderPlan, op: Option<Op<'_>>, loss: bool, clock: &dyn Clock) -> Result<Intent, EngineError> {
-    match begin_checked(c, bot, plan, clock, None, None, None, op, loss, None, None)? {
+    match begin_checked(c, bot, plan, clock, None, None, None, op, loss, None)? {
         Begun::Intent(intent) => Ok(*intent),
         Begun::BelowMinimum(_) => Err(EngineError::Data("order below minimum after exact cap guard".into())),
-        Begun::Refused(why) => Err(EngineError::Data(why)),
         Begun::Changed | Begun::Fenced | Begun::CredentialsChanged | Begun::LedgerStale(_) | Begun::WashSaleLocked => Err(EngineError::Data("unfenced placement skipped".into())),
     }
 }
 
-/// Tests only: `begin` with the sending venue's `identity` and `hold` (an IBKR order's, `Venue::placement_hold`), unfenced.
-pub fn begin_held(c: &Connection, bot: &Bot, plan: &OrderPlan, identity: Option<Value>, hold: Option<&crate::venue::PlacementHold>, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c, bot, plan, clock, None, None, identity, None, false, hold, None)
+/// Tests only: `begin` with the sending venue's `identity`, unfenced.
+pub fn begin_identified(c: &Connection, bot: &Bot, plan: &OrderPlan, identity: Option<Value>, clock: &dyn Clock) -> Result<Begun, EngineError> {
+    begin_checked(c, bot, plan, clock, None, None, identity, None, false, None)
 }
 
 /// `begin`, fenced: under the same write lock, the bot must still be working and its composition (exchange, quote asset and
@@ -247,7 +246,7 @@ pub fn begin_held(c: &Connection, bot: &Bot, plan: &OrderPlan, identity: Option<
 /// edit: it places an order sized before an edit landed, a divergence. The fence only ever removes such
 /// an order; what it would have bought stays owed through pending_quote_amount.
 pub fn begin_unless_changed(c: &Connection, sized_from: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c, sized_from, plan, clock, Some((tickers, composition, reconciled)), None, None, None, false, None, None)
+    begin_checked(c, sized_from, plan, clock, Some((tickers, composition, reconciled)), None, None, None, false, None)
 }
 
 /// BelowMinimum: the exact-cap guard (amount::guard_exact_cap) reduced the order below the venue minimum; the
@@ -257,18 +256,15 @@ pub fn begin_unless_changed(c: &Connection, sized_from: &Bot, plan: &OrderPlan, 
 /// nothing was written or sent, and the tick returns its checkpoint (tick.rs) instead of ending as a success.
 /// WashSaleLocked: a buy of an asset the account locked after it was sized; nothing
 /// was written.
-/// Refused: the venue's own check in the intent's transaction refused the order (an IBKR order: its account, its contract
-/// or its sell cap, `ibkr_reservations::reserve`); nothing was written, the reason is the user's.
-pub enum Begun { Intent(Box<Intent>), Changed, Fenced, CredentialsChanged, BelowMinimum(Box<OrderPlan>), LedgerStale(Box<super::staleness::Stale>), WashSaleLocked, Refused(String) }
+pub enum Begun { Intent(Box<Intent>), Changed, Fenced, CredentialsChanged, BelowMinimum(Box<OrderPlan>), LedgerStale(Box<super::staleness::Stale>), WashSaleLocked }
 /// Production placement always passes the version captured with the venue credentials (L).
 #[allow(clippy::too_many_arguments)]
 /// `identity` is the sending venue's `placement_identity()`: recorded in the intent before the send, so recovery never asks
 /// another account or another Alpaca host about this order (`identity_mismatch`).
 /// `loss`: a sell the caller judged a sale at a loss (wash::sell_at_loss over the sized order): its wash-sale claim is taken
 /// in the intent's own transaction, after every fence (D-WASH-CLAIM-WITH-INTENT).
-/// `hold`: what the venue read for this order under its lock (`Venue::placement_hold`), checked in the intent's transaction.
-pub fn begin_with_credentials(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, loss: bool, hold: Option<&crate::venue::PlacementHold>, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c,bot,plan,clock,Some((tickers,composition,reconciled)),Some(version),identity,None,loss,hold,None)
+pub fn begin_with_credentials(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, loss: bool, clock: &dyn Clock) -> Result<Begun, EngineError> {
+    begin_checked(c,bot,plan,clock,Some((tickers,composition,reconciled)),Some(version),identity,None,loss,None)
 }
 
 /// An intent's order kind; one written before rebalancing existed names none: it was a REGULAR order. None: unreadable.
@@ -284,16 +280,16 @@ pub fn intent_kind(v: &Value) -> Option<TxKind> {
 /// for a sell, mark_buy_attempted! for a buy), so a crash after the send always leaves both the intent and the phase.
 #[allow(clippy::too_many_arguments)]
 /// A sell's `loss` claims the lock and rewrites 2.x's three keys in the same transaction.
-pub fn begin_rebalance(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, state: &super::rebalance::Pending, loss: bool, hold: Option<&crate::venue::PlacementHold>, generation: Option<i64>, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c,bot,plan,clock,Some((tickers,composition,reconciled)),Some(version),identity,Some(Op::Rebalance(state)),loss,hold,generation)
+pub fn begin_rebalance(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, state: &super::rebalance::Pending, loss: bool, generation: Option<i64>, clock: &dyn Clock) -> Result<Begun, EngineError> {
+    begin_checked(c,bot,plan,clock,Some((tickers,composition,reconciled)),Some(version),identity,Some(Op::Rebalance(state)),loss,generation)
 }
 /// A composition operation's intent, with the same snapshot, credential and reversal fences as rebalance.
 #[allow(clippy::too_many_arguments)]
-pub fn begin_operation(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, op: Op<'_>, loss: bool, hold: Option<&crate::venue::PlacementHold>, clock: &dyn Clock) -> Result<Begun, EngineError> {
-    begin_checked(c, bot, plan, clock, Some((tickers, composition, reconciled)), Some(version), identity, Some(op), loss, hold, None)
+pub fn begin_operation(c: &Connection, bot: &Bot, plan: &OrderPlan, tickers: &[&model::Ticker], composition: &Value, reconciled: &super::splits::Snapshot, version: &Option<model::CredentialVersion>, identity: Option<Value>, op: Op<'_>, loss: bool, clock: &dyn Clock) -> Result<Begun, EngineError> {
+    begin_checked(c, bot, plan, clock, Some((tickers, composition, reconciled)), Some(version), identity, Some(op), loss, None)
 }
 #[allow(clippy::too_many_arguments)]
-fn begin_checked(c: &Connection, bot: &Bot, plan: &OrderPlan, clock: &dyn Clock, fence: Option<(&[&model::Ticker], &Value, &super::splits::Snapshot)>, version: Option<&Option<model::CredentialVersion>>, identity: Option<Value>, op: Option<Op<'_>>, loss: bool, hold: Option<&crate::venue::PlacementHold>, generation: Option<i64>) -> Result<Begun, EngineError> {
+fn begin_checked(c: &Connection, bot: &Bot, plan: &OrderPlan, clock: &dyn Clock, fence: Option<(&[&model::Ticker], &Value, &super::splits::Snapshot)>, version: Option<&Option<model::CredentialVersion>>, identity: Option<Value>, op: Option<Op<'_>>, loss: bool, generation: Option<i64>) -> Result<Begun, EngineError> {
     let context_matches = matches!((plan.kind, op),
         (TxKind::Regular, None) | (TxKind::Rebalance, Some(Op::Rebalance(_))) |
         (TxKind::Liquidation, Some(Op::Liquidation { .. })) | (TxKind::Redeploy, Some(Op::Redeploy)));
@@ -415,11 +411,6 @@ fn begin_checked(c: &Connection, bot: &Bot, plan: &OrderPlan, clock: &dyn Clock,
     // intent's own ticker by its id, as recovery will.
     let mut v = intent.to_json()?;
     Intent::from_json(&tx, bot, &v,intent.credential_version.clone())?;
-    // The venue's own check, in this transaction (IBKR's account, contract and sell reservation; nothing elsewhere).
-    if let Some(why) = crate::venue::ibkr_reservations::reserve(&tx, &current, plan, &intent.cl_ord_id, hold, now)? {
-        super::log(&format!("[engine] bot {}: {} order not placed: {why}", bot.id, plan.ticker.ticker));
-        return Ok(Begun::Refused(why));
-    }
     // What the order is sent under: `stranded` refuses any change to it until the order settles.
     v["exchange_id"] = json!(current.exchange_id);
     // #710: the account it is placed on; the order is that account's when accepted, whatever the bot's is by then.
@@ -493,11 +484,6 @@ pub fn begin_signal(c: &Connection, sized_from: &Bot, plan: &OrderPlan, claim: C
     if let Some((tx_id, why)) = super::reconcile::barrier(&tx, current.id)? {
         super::log(&format!("[engine] bot {}: {} order not placed: KuCoin order of transaction {tx_id}: {why}", current.id, plan.ticker.ticker));
         return Ok(SignalClaim::Blocked);
-    }
-    // An IBKR order needs its venue's hold (begin_checked); a signal bot on IBKR is refused (eligibility::signal_admission).
-    if model::exchange_type(&tx, &current)? == crate::venue::ibkr::IBKR {
-        super::log(&format!("[engine] bot {}: {} order not placed: IBKR takes no signal orders", sized_from.id, plan.ticker.ticker));
-        return Ok(SignalClaim::Changed);
     }
     let now = clock.now();
     let call = match claim { Claim::Webhook(call) => Some(call), Claim::Api(_) | Claim::Replace { .. } => None };
@@ -712,9 +698,7 @@ fn skips_below_minimum(intent: &Intent) -> bool {
 }
 
 /// Acquire the dispatch write lock before rechecking the captured generation. The crypto adapters and Alpaca have no
-/// blocking preflight or session lock between this check and HTTP send. IBKR's has: its add_order reads the contract rules
-/// and waits for its login's lock (up to ibkr::LOCK_WAIT) before the POST, and a stop landing in that wait does not
-/// withdraw the order, as a stop landing during Clients::Ibkr's IbkrLock wait does not in 2.x. STOP can
+/// blocking preflight or session lock between this check and HTTP send. STOP can
 /// invalidate this run while the response is in flight; the accepted order still gets recorded.
 pub async fn send<V: Venue>(c: &Connection, venue: &V, intent: &Intent, clock: &dyn Clock) -> Result<Sent, EngineError> {
     // Preparation may perform HTTP. Refresh before the existing dispatch fence, so a rotation during
@@ -998,10 +982,6 @@ fn identity_mismatch(intent: &Value, now: Option<Value>) -> Option<&'static str>
     if mode(intent) != mode(&now) { return Some(if mode(intent) { "in Alpaca live mode and the key is now paper" } else { "in Alpaca paper mode and the key is now live" }); }
     if let (Some(sent), Some(host)) = (intent["host"].as_str(), now["host"].as_str()) {
         if sent != host { return Some("to another host than the venue is now reached at"); }
-    }
-    // D-IBKR-BOT-ACCOUNT: an IBKR order is looked up only in the account it went to.
-    if let Some(sent) = intent["ibkr_account_ref"].as_str() {
-        if Some(sent) != now["ibkr_account_ref"].as_str() { return Some("to another IBKR account than the connection now names"); }
     }
     match intent["key_fingerprint"].as_str() {
         Some(sent) if Some(sent) != now["key_fingerprint"].as_str() => Some("under another API key id than the key now holds"),

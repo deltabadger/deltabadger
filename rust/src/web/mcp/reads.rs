@@ -7,8 +7,8 @@ use serde_json::{json,Value};
 use std::collections::HashSet;
 pub const NAMES:[&str;4]=["get_exchange_balances","list_open_orders","get_bot_details","get_portfolio_summary"];
 const ONLY:&str="this build reads Alpaca only";
-/// The balances this build reads: Alpaca's and Interactive Brokers' (the 501 for any other venue).
-const BALANCES_ONLY:&str="this build reads balances from Alpaca and Interactive Brokers only";
+/// The balances this build reads: Alpaca's (the 501 for any other venue).
+const BALANCES_ONLY:&str="this build reads balances from Alpaca only";
 /// D-OPEN-ORDERS-UNREAD-NAMED: an exchange whose open orders this build does not read live is named in `unavailable`
 /// with this reason. 2.x drops it silently (only Alpaca has `list_open_orders`).
 const UNREAD:&str="not read live on this build";
@@ -37,8 +37,6 @@ impl std::ops::Deref for Material { type Target=Credentials;fn deref(&self)->&Cr
 pub enum Fetch {
     Bound{inner:Box<Fetch>,versions:Vec<crate::engine::model::CredentialVersion>},
     Balances{user:i64,exchange:i64,name:String,credentials:Material},
-    /// IBKR's balances: the account its key is bound to (D-IBKR-ACCOUNT), read through the key's session.
-    IbkrBalances{user:i64,exchange:i64,name:String,credentials:Material,account:String},
     /// `unread`: the exchanges asked about whose open orders this build does not read live (D-OPEN-ORDERS-UNREAD-NAMED).
     /// `ids`: the bot orders' (account, venue id) pairs; `venues`: one per account's trading key (exchange, account, name).
     Orders{user:i64,local:Vec<String>,rows:Vec<Value>,ids:HashSet<(i64,String)>,venues:Vec<(i64,i64,String,Option<Material>)>,unread:Vec<(crate::identity::Label,Option<i64>)>},
@@ -49,14 +47,14 @@ impl Fetch {
     fn producers(&self)->Vec<crate::engine::model::CredentialVersion>{
         match self {
             Self::Bound{versions,..}=>versions.clone(),
-            Self::Balances{credentials,..}|Self::IbkrBalances{credentials,..}=>vec![credentials.origin.clone()],
+            Self::Balances{credentials,..}=>vec![credentials.origin.clone()],
             Self::Orders{venues,..}=>venues.iter().filter_map(|(_,_,_,c)|c.as_ref().map(|c|c.origin.clone())).collect(),
             Self::Summary{credentials,..}=>credentials.iter().map(|c|c.origin.clone()).collect(),
         }
     }
 }
 type RawOrders = Vec<Box<serde_json::value::RawValue>>;
-pub enum Fetched { Bound(Box<Fetched>,Vec<crate::engine::model::CredentialVersion>), Done(Read), Balances(i64,i64,String,crate::v2::BigDec,Vec<sync::balances::Position>), IbkrBalances(i64,i64,String,String), Orders(i64,Vec<String>,Vec<Value>,HashSet<(i64,String)>,Vec<(i64,i64,String,Result<RawOrders,String>)>,Vec<(crate::identity::Label,Option<i64>)>), Summary(i64,Cache,At,bool) }
+pub enum Fetched { Bound(Box<Fetched>,Vec<crate::engine::model::CredentialVersion>), Done(Read), Balances(i64,i64,String,crate::v2::BigDec,Vec<sync::balances::Position>), Orders(i64,Vec<String>,Vec<Value>,HashSet<(i64,String)>,Vec<(i64,i64,String,Result<RawOrders,String>)>,Vec<(crate::identity::Label,Option<i64>)>), Summary(i64,Cache,At,bool) }
 /// What a read asks for, as each surface names it: MCP by the tool's arguments, REST by its route's parameters.
 /// `account`: the posted `account_id` (#710, PLAN-710-6 §4.4), Null when none.
 pub enum Ask { Details(i64), Balances{name:String,id:Option<String>,account:Value}, Orders(Option<String>,Value), Summary }
@@ -128,12 +126,6 @@ fn plan_inner(c:&Connection,app:&App,user:i64,ask:Ask)->Result<Planned,WebError>
             // #710 (§4.4): a live read is one account's key; with 2+ live accounts one must be named.
             let picked=match read_account(c,user,exchange,&name,&account,true)? {Ok(Some(a))=>a,Ok(None)=>return Err(error()),Err(read)=>return Ok(Planned::Done(read))};
             let Some(credentials)=credentials(c,app,&picked)? else{return Ok(Planned::Done(failed(Domain::PermissionDenied,"api_key_missing",format!("No valid API key found for {}. Please add an API key in Settings.",crate::identity::label_or(c,picked.id,&name)?.plain()))))};
-            if kind==crate::venue::ibkr::IBKR {
-                let key:i64=trading_key(c,&picked)?.ok_or_else(error)?;
-                let bound=crate::venue::ibkr_account::binding(c,key)?.and_then(|b|b.account_id(&app.cipher));
-                let Some(account)=bound else {return Ok(Planned::Done(failed(Domain::UpstreamFailed,"balances_fetch_failed",format!("Failed to fetch balances from {name}: the IBKR connection has not named its account yet"))))};
-                return Ok(Planned::Fetch(Fetch::IbkrBalances{user,exchange,name,credentials,account}));
-            }
             if kind!="Exchanges::Alpaca" {return Ok(Planned::Done(unported(BALANCES_ONLY,true)))} // 2.x reads the venue; a failed read is a tool error.
             Ok(Planned::Fetch(Fetch::Balances{user,exchange,name,credentials}))
         },
@@ -239,21 +231,6 @@ async fn fetch_inner(app:&App,fetch:Fetch)->Fetched{
                 Err((why,false))=>Fetched::Done(failed(Domain::UpstreamFailed,"balances_fetch_failed",format!("Failed to fetch balances from {name}: {}",sync::scrub(&why,&credentials)))),
             }
         },
-        Fetch::IbkrBalances{user,exchange,name,credentials,account}=>{
-            let failed_with=|why:&str|Fetched::Done(failed(Domain::UpstreamFailed,"balances_fetch_failed",format!("Failed to fetch balances from {name}: {}",sync::scrub(why,&credentials))));
-            let Some(login)=credentials.credentials.ibkr.as_deref().and_then(|m|crate::venue::ibkr::login(&credentials.origin,m).ok()) else {return failed_with("the IBKR connection is incomplete")};
-            let cipher=app.cipher.clone();
-            let egress=app.db(move|c|Ok(crate::venue::live::egress(c,&cipher,&|k|std::env::var(k).ok(),"ibkr",&crate::venue::http::client()))).await;
-            let client=match egress {Ok(Ok((client,_)))=>client,Ok(Err(why))=>return failed_with(&why),Err(_)=>return failed_with("the ibkr proxy setting is unreadable")};
-            let transport=crate::venue::http::ReqwestTransport::ibkr(client,login.clone());
-            // #710 7b rule 12: behind the post-lock gate.
-            let (cipher,material)=(app.cipher.clone(),credentials.credentials.clone());
-            let reads=app.db(move|c|Ok(crate::venue::ibkr_account::reads(c,&cipher,&material))).await.unwrap_or_else(|_|Some(crate::venue::ibkr_account::Reads::closed()));
-            match sync::balances::ibkr_read_gated(&transport,login,&crate::engine::SystemClock,&account,&app.venue_key_url(crate::venue::ibkr::IBKR),reads,&credentials.origin).await {
-                Ok(text)=>Fetched::IbkrBalances(user,exchange,name,text),
-                Err(why)=>failed_with(&why),
-            }
-        },
         Fetch::Orders{user,local,rows,ids,venues,unread}=>{
             let mut out=vec![];
             for (id,account,name,credentials) in venues {
@@ -271,8 +248,8 @@ async fn fetch_inner(app:&App,fetch:Fetch)->Fetched{
             let mut cache=Cache::default();
             cache.produced_by(producer);
             // Without a usable Alpaca key the other venues are read, and Alpaca's market data is a settled failure.
-            let (venues,ibkr)={ let (cipher,base)=(app.cipher.clone(),app.venue_key_url(crate::venue::ibkr::IBKR)); app.db(move|c|Ok((figure::loading::venue_egresses(c,&cipher),figure::loading::ibkr_wire(c,&cipher,user,base)))).await.unwrap_or_default() };
-            let wire=match &credentials { Some(credentials)=>Wire::new(credentials,app.figure_source.clone()).with_origin(credentials.origin.clone()), None=>Wire::of(None,app.figure_source.clone()) }.with_venues(venues).with_ibkr(ibkr);
+            let venues={ let cipher=app.cipher.clone(); app.db(move|c|Ok(figure::loading::venue_egresses(c,&cipher))).await.unwrap_or_default() };
+            let wire=match &credentials { Some(credentials)=>Wire::new(credentials,app.figure_source.clone()).with_origin(credentials.origin.clone()), None=>Wire::of(None,app.figure_source.clone()) }.with_venues(venues);
             let ready=figure::loading::fill_with(app,user,&mut cache,&wire,now,read_limits::check,move|c,r|global(c,user,r,now).is_ok()).await;
             Fetched::Summary(user,cache,now,ready)
         }
@@ -314,7 +291,7 @@ fn finish_in(c:&Connection,fetch:Fetched)->Result<Read,WebError>{
         return finish_in(c,*inner)
     }
 
-    let user=match &fetch{Fetched::Balances(u,..)|Fetched::IbkrBalances(u,..)|Fetched::Orders(u,..)|Fetched::Summary(u,..)=>Some(*u),Fetched::Done(..)|Fetched::Bound(..)=>None};
+    let user=match &fetch{Fetched::Balances(u,..)|Fetched::Orders(u,..)|Fetched::Summary(u,..)=>Some(*u),Fetched::Done(..)|Fetched::Bound(..)=>None};
     if let Some(user)=user{if !read_limits::check(c,user)?{return Ok(unported(read_limits::REFUSAL,false))}}
     match fetch{
         Fetched::Bound(..)=>Err(error()),
@@ -322,12 +299,6 @@ fn finish_in(c:&Connection,fetch:Fetched)->Result<Read,WebError>{
         Fetched::Balances(user,exchange,name,cash,held)=>{
             let catalog=sync::balances::catalog_for(c,user,exchange).map_err(|_|error())?;
             balance_rows(c,&name,sync::balances::complete_balances(&catalog,cash,held))
-        },
-        Fetched::IbkrBalances(user,exchange,name,text)=>{
-            let catalog=sync::balances::catalog_for(c,user,exchange).map_err(|_|error())?;
-            let names=sync::balances::ibkr_names(c,exchange).map_err(|_|error())?;
-            let held=match sync::balances::ibkr_balances(&text,&names,catalog.asset_ids()) {Ok(held)=>held,Err(_)=>Err("unreadable IBKR balances".into())};
-            balance_rows(c,&name,held)
         },
         Fetched::Orders(_user,mut local,mut rows,ids,venues,unread)=>{
             let mut unavailable=vec![];let mut missing=vec![];

@@ -118,6 +118,16 @@ pub fn apply(tx: &Connection, cipher: Option<&Cipher>, report: &dyn Fn(&Connecti
     let mut lines = vec![];
     for (id, said) in left { lines.push(format!("{}: {}", name(tx, id)?, said.join(" "))); }
     for id in &after.rules { lines.push(format!("Rule {id}: {}", rule_stopped(tx, *id)?)); }
+    // An Interactive Brokers order open on an install 2.x owns: the engine that placed it settles it, this one never could.
+    // An install this engine already owns is not refused for one.
+    if let Some(cipher) = cipher {
+        if !crate::lease::read(tx, cipher)?.is_some_and(|v| v["engine"] == "rust") {
+            for (line, settles) in super::retired::open_orders(tx)? {
+                lines.push(format!("{line}. {}", if settles { "In the earlier version, open the bot's page: it shows when the order is done, and you can cancel it there." }
+                                                 else { "The earlier version can't close it either, because the bot was deleted or moved to another exchange." }));
+            }
+        }
+    }
     if !lines.is_empty() { return Ok(Err(Hard { lines, details })); }
     Ok(Ok(Plan { bots, rules, report: after, converted, indexes, indexes_kept }))
 }
@@ -223,7 +233,6 @@ pub fn sentence(c: &Connection, bot_id: i64, reason: &Reason) -> Result<String, 
             capital(&feature(setting).unwrap_or_else(|| "one of its conditions".into())), action(a)),
         Kind::Feature(Feature::ConditionCandles(key)) => format!("{} isn't available on {} yet. Turn it off in the bot's settings, {again}",
             capital(&feature(key).unwrap_or_else(|| "one of its conditions".into())), exchange_name(c, bot_id)?),
-        Kind::Feature(Feature::IbkrLimit) => format!("Limit orders on Interactive Brokers aren't supported yet. Switch the bot to market orders, {again}"),
         Kind::Feature(Feature::IndexSelling) => format!("An index bot can't sell. Switch it back to buying, {again}"),
         Kind::Feature(Feature::BotType(_)) => "This kind of bot isn't supported yet. Keep it stopped.".into(),
         Kind::Legacy(skip) => legacy_sentence(c, bot_id, skip)?,

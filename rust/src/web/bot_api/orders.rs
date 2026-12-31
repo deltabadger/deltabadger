@@ -8,7 +8,7 @@
 //! stored route where there is one.
 //!
 //! Named divergences: D-ORDER-AMOUNT-VALIDATION (a standalone amount, price or amount_type 2.x hands to the venue is
-//! refused with BotOrder's texts), D-ORDER-IBKR (a venue this build does not trade passes 2.x's checks, then answers
+//! refused with BotOrder's texts), D-ORDER-NOT-TRADED (a venue this build does not trade passes 2.x's checks, then answers
 //! `not_ported`), D-ORDER-DRY-NO-READ (a standalone dry run reads no price) and D-ORDER-DRY-CANCEL (a dry-run cancel
 //! answers its success text; 2.x's Exchange::Dryable raises). D-ORDER-MARKET-PRICE (REST): a market order's `price`,
 //! which OrdersController permits and the market services do not take (2.x raises and leaves the key in progress), is
@@ -42,8 +42,8 @@ pub struct Caller { pub user: i64, pub dry_run: bool, pub mcp: bool }
 
 fn failure(status: Domain, code: &'static str, message: impl Into<String>) -> Res { Res::failure(status, code, message.into()) }
 fn not_ported(what: &str) -> Res { failure(Domain::NotPorted, "not_ported", refused(what)) }
-/// D-ORDER-IBKR.
-const IBKR: &str = "orders through MCP or the REST API on this exchange";
+/// D-ORDER-NOT-TRADED.
+const NOT_TRADED: &str = "orders through MCP or the REST API on this exchange";
 
 /// `value.to_s` as 2.x writes a parameter: text as it is, a Float as Float#to_s.
 pub(crate) fn to_s(v: &Value) -> String {
@@ -113,7 +113,7 @@ fn wash_refusal(c: &Connection, now: chrono::DateTime<chrono::Utc>, who: Caller,
     let day = date.pred_opt().ok_or_else(|| WebError::Config("wash lock deadline out of range".into()))?;
     Ok(Some(failure(Domain::Conflict, "wash_sale_locked", format!("{} is locked until {day} after a sale at a loss. Change this in account settings.", ticker.base_code))))
 }
-/// Whether this build places orders on the venue at all (D-ORDER-IBKR).
+/// Whether this build places orders on the venue at all (D-ORDER-NOT-TRADED).
 fn trades(kind: &str) -> bool { crate::venue::registry::row(kind).is_some_and(|r| r.trades) }
 
 /// What `place` came to: an answer now, or an order the engine places (the row is committed; wake the engine, then `wait`).
@@ -171,7 +171,7 @@ fn standalone_checked(c: &Connection, now: chrono::DateTime<chrono::Utc>, who: C
     if !number(arg(args, "amount")).is_some_and(|n| n.is_positive()) { return done(invalid_number("amount")) }
     let Some(amount_type) = amount_type(kind, args) else { return done(invalid_amount_type()) };
     if kind.limit() && !number(arg(args, "price")).is_some_and(|n| n.is_positive()) { return done(invalid_number("price")) }
-    if !trades(&venue) { return done(not_ported(IBKR)) }
+    if !trades(&venue) { return done(not_ported(NOT_TRADED)) }
     let queued = Queued { id: 0, bot_id: None, exchange: name, shown, pair: format!("{base}/{quote}"), base: base.clone(), side: kind.side(), amount: arg(args, "amount").clone(),
                           amount_type, order_type: if kind.limit() { "limit" } else { "market" }, price: if kind.limit() { arg(args, "price").clone() } else { Value::Null } };
     // Exchange::Dryable#create_dry_order's answer; D-ORDER-DRY-NO-READ: no price is read for it.
@@ -263,7 +263,7 @@ pub fn through_bot(c: &Connection, now: chrono::DateTime<chrono::Utc>, who: Call
     let Some(through) = find_bot(c, who.user, id)? else { return done(bot_not_found()) };
     if let Some(refusal) = bot_refusal(c, &through, args)? { return done(refusal) }
     if let Some(refusal) = venue_refusal(c, now, who, kind, &through)? { return done(refusal) }
-    if !trades(&through.venue) { return done(not_ported(IBKR)) }
+    if !trades(&through.venue) { return done(not_ported(NOT_TRADED)) }
     let (base, quote) = pair(c, &through)?;
     let mut queued = Queued { id: 0, bot_id: Some(id), exchange: through.exchange.clone(), shown: through.shown.clone(), pair: format!("{base}/{quote}"), base, side: kind.side(), amount: arg(args, "amount").clone(), amount_type,
                               order_type: "market", price: Value::Null };
@@ -479,7 +479,7 @@ pub fn cancel(c: &Connection, who: Caller, order_id: &Value, exchange_name: &Val
             }
             // D-CANCEL-NO-EXTERNAL-ID, as the bot page: a row with no order id has nothing to name, so nothing is sent.
             if external.is_empty() { return Ok(Cancel::Done(cancel_failed("the order has no exchange order id"))) }
-            if !trades(&venue) { return Ok(Cancel::Done(not_ported(IBKR))) }
+            if !trades(&venue) { return Ok(Cancel::Done(not_ported(NOT_TRADED))) }
             let answer = json!({ "dry_run": who.dry_run, "id": id, "exchange": exchange, "pair": pair, "side": side, "cancelled": true });
             if who.dry_run { return Ok(Cancel::Done(Res::success(answer))) }
             return Ok(Cancel::Send(CancelJob { target: Target::Row { bot, tx: id, external }, answer }));
@@ -510,7 +510,7 @@ pub fn cancel(c: &Connection, who: Caller, order_id: &Value, exchange_name: &Val
     };
     let Some(account) = account else { return Ok(Cancel::Done(api_key_missing(&crate::identity::label_or(c, picked.id, &name)?.plain()))) };
     if !has_correct_key(c, &account)? { return Ok(Cancel::Done(api_key_missing(&crate::identity::label_or(c, account.id, &name)?.plain()))) }
-    if !trades(&venue) { return Ok(Cancel::Done(not_ported(IBKR))) }
+    if !trades(&venue) { return Ok(Cancel::Done(not_ported(NOT_TRADED))) }
     let answer = json!({ "dry_run": who.dry_run, "external_id": order_id, "exchange": name, "cancelled": true });
     if who.dry_run { return Ok(Cancel::Done(Res::success(answer))) }
     if let Some((_, identity, snapshot, _)) = log {

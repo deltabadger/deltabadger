@@ -436,8 +436,6 @@ pub fn insert_as(c: &Connection, user: i64, mut bot: Built, now: DateTime<Utc>, 
               rusqlite::params![user, bot.exchange_id, bot.label, position, Value::Object(bot.settings).to_string(), transient.to_string(), at, status as i64])?;
     let id = c.last_insert_rowid();
     if let Some(exchange) = bot.exchange_id { crate::identity::place_bot(c, id, user, exchange, account, now)?; }
-    // D-IBKR-ACCOUNT: a bot created on a bound IBKR key belongs to its account from the start.
-    crate::venue::ibkr_account::assign_bot_account(c, id, now)?;
     let loaded = crate::engine::model::load_bot(c, id)?;
     // A derivation that finds nothing tradeable is 2.x's Failure, which the after_save callback does not act on.
     let _ = crate::engine::basket::refresh_composition(c, &loaded, now)?;

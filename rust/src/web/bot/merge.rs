@@ -57,8 +57,7 @@ struct Source {
 
 /// Why the merge cannot go ahead: a key under errors.bots.merge, with what it names.
 /// `Unrun`: this build's own refusal (engine.write_refused), a venue it does not run the merged bot on (eligibility::admission).
-/// `Open`: an IBKR source's open orders, bound to its IBKR account (D-IBKR-BOT-ACCOUNT), which the merged bot would leave.
-enum Reason { Plain(&'static str), Bot(&'static str, String), Open(String, String), Unrun(&'static str), MaxAssets }
+enum Reason { Plain(&'static str), Bot(&'static str, String), Unrun(&'static str), MaxAssets }
 
 pub struct Merge {
     ids: Vec<i64>,
@@ -93,10 +92,6 @@ fn exchange_name(c: &Connection, id: i64) -> Result<Option<String>, WebError> {
 pub(super) fn unrun(c: &Connection, exchange: i64) -> Result<Option<&'static str>, WebError> {
     let class: Option<String> = c.query_row("SELECT type FROM exchanges WHERE id = ?1", [exchange], |r| r.get(0)).optional()?.flatten();
     Ok(eligibility::admission(class.as_deref(), false, false))
-}
-
-fn waiting(c: &Connection, bot: i64) -> Result<bool, WebError> {
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM transactions WHERE bot_id = ?1 AND status = 0 AND external_status IN (0, 1))", [bot], |r| r.get(0))?)
 }
 
 /// The accounts a merged bot may trade on at `exchange`: its one account, or each live one (#710).
@@ -214,14 +209,7 @@ impl Merge {
         let Some((exchange, _)) = self.exchange.clone() else { return Ok(Some(Reason::Plain("no_common_exchange"))) };
         if let Some(why) = unrun(c, exchange)? { return Ok(Some(Reason::Unrun(why))); }
         // #710: the picked account is not a live one of the venue.
-        let Some(account) = self.account.filter(|_| !self.missing) else { return Ok(Some(Reason::Plain("missing"))) };
-        // The merged bot cancels in itself the orders its sources rest on any other account (write_merged); an IBKR
-        // source's are bound to its IBKR account, so it merges only once they are done.
-        for source in &self.bots {
-            if super::draft::ibkr(c, source.bot.exchange.id)? && crate::identity::Account::of_bot(c, source.bot.id)? != Some(account) && waiting(c, source.bot.id)? {
-                return Ok(Some(Reason::Open(source.bot.label.clone(), source.bot.exchange.label().plain())));
-            }
-        }
+        if self.missing || self.account.is_none() { return Ok(Some(Reason::Plain("missing"))); }
         self.books = vec![];
         for source in &self.bots {
             let books = walk::metrics(c, &Subject::load(c, source.bot.id).map_err(fig)?, now).map_err(fig)?;
@@ -236,7 +224,6 @@ impl Merge {
         match reason {
             Reason::Plain(k) => i18n::text(locale, &key(k), &[]),
             Reason::Bot(k, label) => i18n::text(locale, &key(k), &[("label", i18n::Arg::Text(label))]),
-            Reason::Open(label, exchange) => i18n::text(locale, &key("open_orders"), &[("label", i18n::Arg::Text(label)), ("exchange", i18n::Arg::Text(exchange))]),
             Reason::Unrun(why) => write_refused(locale, why),
             Reason::MaxAssets => i18n::text(locale, "errors.bots.multi_asset.max_assets", &[("max", i18n::Arg::Text(&super::MAX_ASSETS.to_string()))]),
         }

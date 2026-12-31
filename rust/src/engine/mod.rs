@@ -95,6 +95,7 @@ pub mod signal;
 pub mod api_orders;
 pub mod wash;
 
+pub mod retired;
 pub mod reversal;
 pub mod reconcile;
 pub mod conditions;

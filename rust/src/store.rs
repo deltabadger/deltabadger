@@ -1034,9 +1034,9 @@ pub fn ensure_rust_only_exchanges(c: &Connection, now: chrono::DateTime<chrono::
     Ok(())
 }
 
-/// 2.x's seeds' 15 exchanges, in its order: (type, name, maker_fee, taker_fee), then the Rust-only ones (a fresh install
+/// 2.x's seeds' exchanges but Interactive Brokers (`engine::retired`), in its order: (type, name, maker_fee, taker_fee), then the Rust-only ones (a fresh install
 /// has no 2.x to hand back to).
-const EXCHANGES: [(&str, &str, &str, &str); 16] = [
+const EXCHANGES: [(&str, &str, &str, &str); 15] = [
     ("Exchanges::Binance", "Binance", "0.1", "0.1"), ("Exchanges::BinanceUs", "Binance.US", "0.0", "0.01"),
     ("Exchanges::Kraken", "Kraken", "0.25", "0.4"), ("Exchanges::Coinbase", "Coinbase", "0.6", "1.2"),
     ("Exchanges::Bitget", "Bitget", "0.1", "0.1"), ("Exchanges::Kucoin", "KuCoin", "0.1", "0.1"),
@@ -1044,7 +1044,7 @@ const EXCHANGES: [(&str, &str, &str, &str); 16] = [
     ("Exchanges::Gemini", "Gemini", "0.2", "0.4"), ("Exchanges::Bitvavo", "Bitvavo", "0.15", "0.25"),
     ("Exchanges::Hyperliquid", "Hyperliquid", "0.01", "0.035"), ("Exchanges::Bingx", "BingX", "0.1", "0.1"),
     ("Exchanges::Bitrue", "Bitrue", "0.1", "0.1"), ("Exchanges::Alpaca", "Alpaca", "0.0", "0.0"),
-    ("Exchanges::Ibkr", "Interactive Brokers", "0.0", "0.0"), RUST_ONLY_EXCHANGES[0],
+    RUST_ONLY_EXCHANGES[0],
 ];
 
 /// The seed bundle's files, by path in byte order (2.x's sorted glob: binance.json before binance_us.json).
@@ -1092,7 +1092,7 @@ fn seed_from(c: &Connection, cipher: &crate::crypto::Cipher, env: &dyn Fn(&str) 
     for (path, _) in files.iter().filter(|(p, _)| p.starts_with("tickers/")) {
         let stem = path.trim_start_matches("tickers/").trim_end_matches(".json");
         let Some((id, _)) = venues.iter().find(|(_, ty)| crate::jobs::reference::name_id(ty) == stem) else { continue };
-        let plan = import::plan_tickers_with(c, *id, data(path), None, false)?;
+        let plan = import::plan_tickers(c, *id, data(path), None)?;
         import::write_tickers(c, *id, plan, now)?;
     }
     // `ENV[...].present?` and a blank provider (always blank on a fresh install, checked as 2.x checks it).

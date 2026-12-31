@@ -61,7 +61,6 @@ pub enum Feature {
     Action { setting: String, action: String },
     /// A condition that needs candles on an exchange that has none here, by the switch's key.
     ConditionCandles(String),
-    IbkrLimit,
     IndexSelling,
     /// A bot class this build does not run.
     BotType(String),
@@ -253,10 +252,6 @@ fn bot_reasons_with(c: &Connection, bot: &Bot) -> Result<Vec<Reason>, EngineErro
         r.push(why(Kind::Settings, "smart interval amount missing, not a JSON number, or not positive"));
     }
     if bot.limit_ordered() && bot.limit_distance().is_none() { r.push(why(Kind::Settings, "limit_order_pcnt_distance is not a number")); }
-    // D-IBKR-NOLIMIT: IBKR prices step by per-contract bands Rust has not recorded yet; its orders are market orders.
-    if exchange.as_deref() == Some(crate::venue::ibkr::IBKR) && bot.settings.as_object().is_some_and(|o| o.iter().any(|(k, v)| k.ends_with("limit_ordered") && set(v))) {
-        r.push(why(Kind::Feature(Feature::IbkrLimit), IBKR_NO_LIMIT));
-    }
     if BOT_WORKING.contains(&bot.status) && bot.started_at_us()?.is_none() { r.push(why(Kind::Settings, "started_at missing (never ticks)")); }
     if bot.interval().is_none() { r.push(why(Kind::Settings, "interval")); }
     if !bot.quote_amount().is_some_and(|q| q > 0.0) { r.push(why(Kind::Settings, "quote_amount")); }
@@ -335,12 +330,9 @@ fn admission_kind(exchange: Option<&str>) -> Kind {
     if exchange.is_none_or(|e| crate::venue::registry::trading_rules(e).is_none()) { Kind::Exchange } else { Kind::Feature(Feature::IndexSelling) }
 }
 
-/// Why an IBKR bot with a limit order is refused (D-IBKR-NOLIMIT).
-pub const IBKR_NO_LIMIT: &str = "a limit order on Interactive Brokers (its orders are market orders until its price increments are recorded)";
-
 /// Which signal bots this build runs, by venue: the one rule the engine's guard and the signal bot's pages
 /// (web::bot::signal::refusal) both apply. Every venue whose registry row trades runs them (plan A5: the recorded decision grids
-/// grid-signal records each); any other venue (IBKR, an unknown type) is named.
+/// grid-signal records each); any other venue is named.
 pub fn signal_admission(exchange: Option<&str>) -> Option<&'static str> {
     if exchange.is_some_and(|e| crate::venue::registry::trading_rules(e).is_some()) { return None; }
     Some("a signal bot on an exchange other than Alpaca, Kraken, Binance, Binance.US, KuCoin, Bitvavo, Gemini, Bitget, MEXC, Hyperliquid, Bybit, Bitrue, Coinbase and BingX")

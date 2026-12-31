@@ -24,7 +24,6 @@ pub const ECB_BUDGET: Duration = Duration::from_secs(15);
 const MAX_SINGLE_READS: usize = 32;
 const KRAKEN: &str = "Exchanges::Kraken";
 const ALPACA: &str = "Exchanges::Alpaca";
-const IBKR: &str = "Exchanges::Ibkr";
 
 /// One holding the provider left unpriced: its external id, asset id, whether it is cash, and how much is held.
 #[derive(Clone, Debug)]
@@ -139,7 +138,7 @@ impl<T: Transport + 'static> Quotes<T> {
             if let Some(end) = plan.ends.get(&w.asset).filter(|end| super::balances::fits(&w.total, &end.rate)) { found.insert(w.external_id.clone(), end.rate.clone()); }
         }
         let routed: Vec<&Wanted> = wanted.iter().filter(|w| !found.contains_key(&w.external_id)).collect();
-        if routed.is_empty() || plan.venue.exchange_type == IBKR || plan.codes.is_empty() { return found; }
+        if routed.is_empty() || plan.codes.is_empty() { return found; }
         // Only the venue's reads are timed here: the cash priced above, and every quote read in time, are kept.
         let (mut cache, mut quotes) = (Cache::default(), HashMap::new());
         if tokio::time::timeout(BUDGET, read_quotes(&plan, now, &mut cache, &mut quotes)).await.is_err() {

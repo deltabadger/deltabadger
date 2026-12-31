@@ -12,7 +12,7 @@
 //! - reset-password <email> [--stdin | --generate]: set an account's password from the install's shell (PLAN-A16b,
 //!   D-RESET-PASSWORD-COMMAND), asked twice on the terminal, read from a pipe, or made and printed once to a terminal.
 //!   Not an engine: it takes no engine lock and writes one short transaction while `serve` runs (`reset_password`).
-//! - encryption-report [--published] | encryption-reset [--confirm clear-credentials] [--confirm-ibkr] [--published] |
+//! - encryption-report [--published] | encryption-reset [--confirm clear-credentials] [--published] |
 //!   encryption-derived-keys: 2.x's deltabadger:encryption:* tasks (PLAN-A29, deltabadger::rotation). The report and
 //!   derived-keys only read; the reset takes the engine lock and clears every stored credential in one transaction.
 //!
@@ -205,7 +205,7 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
         _ => println!(
-            "deltabadger {}\nusage: deltabadger check | run | handback | serve | sync ledger|balances [<api_key_id>] | reset-password <email> [--stdin | --generate] | encryption-report [--published] | encryption-reset [--confirm clear-credentials] [--confirm-ibkr] [--published] | encryption-derived-keys | repair-binance-history --dry-run|--apply|--inventory | binance-backfill <api_key_id> <SYMBOL>... | resolve-withdrawal <rule_id> --sent <id> | --not-sent | resolve-placement <bot_id> --placed <order_id> | --not-placed | reconcile-order <transaction_id> --evidence <file> | decide run <dir> | decide plan <src> <tickers.json> <out> <now>",
+            "deltabadger {}\nusage: deltabadger check | run | handback | serve | sync ledger|balances [<api_key_id>] | reset-password <email> [--stdin | --generate] | encryption-report [--published] | encryption-reset [--confirm clear-credentials] [--published] | encryption-derived-keys | repair-binance-history --dry-run|--apply|--inventory | binance-backfill <api_key_id> <SYMBOL>... | resolve-withdrawal <rule_id> --sent <id> | --not-sent | resolve-placement <bot_id> --placed <order_id> | --not-placed | reconcile-order <transaction_id> --evidence <file> | decide run <dir> | decide plan <src> <tickers.json> <out> <now>",
             deltabadger::VERSION
         ),
     }
@@ -316,25 +316,24 @@ fn encryption_report(env: &dyn Fn(&str) -> Option<String>) {
 }
 
 /// `deltabadger encryption-reset` (2.x's encryption:reset, PLAN-A29): under the engine lock, compromised judged before
-/// anything changes, then the confirmation, the IBKR confirmation and the owed work, then one transaction that decrypts
+/// anything changes, then the confirmation and the owed work, then one transaction that decrypts
 /// nothing (rotation::clear).
 fn encryption_reset(env: &dyn Fn(&str) -> Option<String>) {
     use deltabadger::rotation;
-    let flags = encryption_flags("usage: deltabadger encryption-reset [--confirm clear-credentials] [--confirm-ibkr] [--published]",
-                                 &["--confirm", "--confirm-ibkr", "--published"]);
+    let flags = encryption_flags("usage: deltabadger encryption-reset [--confirm clear-credentials] [--published]",
+                                 &["--confirm", "--published"]);
     let (secret, cipher) = encryption_secret(env);
     let paths = paths(env);
     let lock = take_lock(&paths);
     let platform = rotation::platform(env);
     let sql = |e: rusqlite::Error| -> ! { fail(&format!("{e}")) };
-    let (compromised, ibkr, readable) = {
+    let (compromised, readable) = {
         let c = read_only_primary(&paths, env);
         let unreadable = rotation::written_under_another_key(&c, &cipher).unwrap_or_else(|e| sql(e));
-        (flags.contains_key("--published") || rotation::published(&secret) || unreadable, rotation::holds_ibkr(&c).unwrap_or_else(|e| sql(e)), !unreadable)
+        (flags.contains_key("--published") || rotation::published(&secret) || unreadable, !unreadable)
     };
     let refuse = |text: String| -> ! { eprint!("{text}"); std::process::exit(EXIT_REFUSED) };
     if flags.get("--confirm").map(String::as_str) != Some(rotation::CONFIRMATION) { refuse(rotation::unconfirmed_text(compromised, platform)) }
-    if ibkr && !flags.contains_key("--confirm-ibkr") { refuse(rotation::IBKR_TEXT.into()) }
     let now = chrono::Utc::now();
     let copy = store::copy_in_memory(&paths).unwrap_or_else(|e| refuse_store(e, &paths, env));
     let owed = rotation::owed(&lock, &copy, now).unwrap_or_else(|e| fail(&e));
@@ -627,15 +626,13 @@ fn scheduler_service<'a>(env: &dyn Fn(&str) -> Option<String>, paths: &Paths, en
     registered.push(deltabadger::tax::job::job(feed, LiveFactory::new(), deltabadger::tax::job::tmp_dir(env)));
     registered.push(Box::new(deltabadger::sync::binance_repair::HistoryRepair::new(LiveFactory::new()).beside()));
     registered.push(Box::new(deltabadger::identity::Discovery { venues: LiveFactory::new() }));
-    // The self-hosted catalogue (Ibkr plan R2): the bundle at every start, the public snapshot daily.
+    // The self-hosted catalogue: the bundle at every start, the public snapshot daily.
     registered.extend(jobs::reference::catalogue_jobs(env, std::path::PathBuf::from(jobs::reference::BUNDLE), jobs::reference::LiveFetch::default()));
-    registered.push(Box::new(deltabadger::sync::jobs::IbkrActivation { venues: LiveFactory::new() }));
     // D-BINANCE-ORDER-LINK: stored Binance fills link to their bot orders, at every start.
     registered.push(Box::new(deltabadger::sync::binance_order_links::OrderLinks));
     // A28-1: the lines for 2.x's unrecorded-order candidates, hourly; A28-3: with the served venues' order history read live.
     registered.push(Box::new(deltabadger::engine::v2_unrecorded::Report::new(LiveFactory::new())));
     let resume_setup = jobs::setup_sync::unfinished(&own.primary, &cipher)?;
-    let unbound = deltabadger::sync::jobs::unbound_ibkr_keys(&own.primary).map_err(|e| e.to_string())?;
     // PLAN-B2 r3.3, r4.4: the runs a stopped 2.x left queued (handover::V2_WAKES_KEY), woken until each has run.
     let v2_wakes = handover::due_v2_wakes(&own.primary, chrono::Utc::now()).map_err(|e| format!("{V2_WAKES}: {e:?}", V2_WAKES = handover::V2_WAKES_KEY))?;
     // The charts waiting for a recalculation (an upgrade's newer one): swept from the start, not at the first visit.
@@ -648,14 +645,8 @@ fn scheduler_service<'a>(env: &dyn Fn(&str) -> Option<String>, paths: &Paths, en
     scheduler.wakers().wake(deltabadger::sync::binance_repair::JOB, Some(&deltabadger::sync::binance_repair::REPAIR_VERSION.to_string()), None);
     scheduler.wakers().wake(deltabadger::sync::binance_order_links::JOB, None, None);
     scheduler.wakers().wake(deltabadger::copies::JOB, None, None);
-    // #710 7b rule 7 (r6): the IBKR keys whose login's latest read was never acted on (bound before 7b, or cut short) are
-    // checked at start, and registrations IBKR activated meanwhile are finished.
-    scheduler.wakers().wake(deltabadger::sync::jobs::IBKR_ACTIVATION, None, None);
     // Requests a stopped process left queued, and what a crash left mid-publish (tax::job::recover).
     scheduler.wakers().wake(deltabadger::tax::job::JOB, None, None);
-    for key in unbound {
-        scheduler.wakers().wake(deltabadger::sync::jobs::API_KEY_VALIDATOR, Some(&key.to_string()), None);
-    }
     for (job, scope) in &v2_wakes { scheduler.wakers().wake(job, scope.as_deref(), None); }
     for user in owed.as_ref().map_or(&[][..], |o| &o.users[..]) {
         scheduler.wakers().wake(deltabadger::tracker::jobs::PORTFOLIO_BACKFILL, Some(&user.to_string()), None);

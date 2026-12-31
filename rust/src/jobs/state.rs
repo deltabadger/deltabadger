@@ -29,7 +29,7 @@ pub struct JobState {
     /// Set by a job before its first write unit, cleared only with `last_success_at` (Codex round 2): while it is set, some
     /// of the source's rows may carry this engine's stamps from an import that did not finish.
     pub incomplete_since: Option<DateTime<Utc>>,
-    /// A revisioned catalogue source (Ibkr plan R1, D-JOBS-REVISION): the payload revision whose import last completed.
+    /// A revisioned catalogue source (D-JOBS-REVISION): the payload revision whose import last completed.
     /// Written only by the job's own takeover and last unit; the runner's records carry it through unchanged.
     pub revision: Option<i64>,
     /// The revision whose import holds the source now (takeover until its last unit); each unit checks it.

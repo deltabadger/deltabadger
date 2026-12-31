@@ -183,16 +183,13 @@ pub async fn run<V: Venue>(c: &Connection, venue: &V, id: i64, clock: &dyn Clock
         let spend = leg.quote.clone().min(remaining.clone());
         if !spend.is_positive() { skip(c, id, ticker, "budget_exhausted", clock)?; continue; }
         let Some(plan) = size(ticker, &price, &spend, rules, true)? else { skip(c, id, ticker, "below_minimum", clock)?; continue };
-        let hold = venue.placement_hold(ticker, Side::Buy).await.map_err(data)?;
         let begun = placement::begin_operation(c, bot, &plan, &tickers, &claim.composition, &reconciled, &cx.credential_version, venue.placement_identity(),
-            placement::Op::Redeploy, false, hold.as_ref(), clock);
-        drop(hold);
+            placement::Op::Redeploy, false, clock);
         let intent = match begun? {
             placement::Begun::Intent(i) => i,
             placement::Begun::WashSaleLocked => { washed += 1; continue; }
             placement::Begun::BelowMinimum(_) => { skip(c, id, ticker, "below_minimum", clock)?; continue; }
             placement::Begun::CredentialsChanged => return Err(EngineError::CredentialsChanged),
-            placement::Begun::Refused(m) => return Err(EngineError::Data(m)),
             placement::Begun::LedgerStale(stale) => return refuse(c, id, json!([stale.message]), clock),
             placement::Begun::Changed | placement::Begun::Fenced => if placed == 0 { return refuse(c, id, json!(["changed"]), clock) } else { return Ok(()) },
         };

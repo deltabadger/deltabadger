@@ -1030,7 +1030,6 @@ mod withdrawal_wire_tests {
                 key: "key",
                 secret: "c2VjcmV0",
                 passphrase: "",
-                ibkr: None,
             },
             &FixedClock("2026-10-28T12:00:00Z".parse().unwrap()),
         )

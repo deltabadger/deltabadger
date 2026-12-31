@@ -23,8 +23,7 @@ const NAV: [(&str, &str, &str); 5] = [
     ("api", "settings.rest.title", DOC),
 ];
 
-/// settings/_shell around `pane`. `connect`: Connect holds only the admin's market data (D-BROKERS-AS-VENUES; 2.x also
-/// shows it for IBKR), so it is the admin's section only.
+/// settings/_shell around `pane`. `connect`: Connect holds only the admin's market data (D-BROKERS-AS-VENUES), so it is the admin's section only.
 pub fn shell(ctx: &Ctx, section: &str, connect: bool, pane: &str) -> String {
     let items: String = NAV
         .iter()

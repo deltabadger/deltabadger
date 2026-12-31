@@ -498,7 +498,7 @@ pub(super) enum AssetRule {
     /// Exchanges::Alpaca#ledger_asset_ids: the activity decides.
     Alpaca(Listings),
     /// Exchange#ledger_asset_ids for every other venue: on a crypto venue a dated alias of Tax::AssetIdentity names the
-    /// coin (never on a stock venue: IBKR's LUNA is a listed security); else the one asset the venue lists under that
+    /// coin (never on a stock venue); else the one asset the venue lists under that
     /// spelling (Ticker.asset_ids_by_spelling: base spellings, tombstoned listings included, then quote spellings), and
     /// none where two share it.
     Crypto { venue: crate::tracker::prices::Venue, spellings: HashMap<String, Vec<i64>> },

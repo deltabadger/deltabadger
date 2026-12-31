@@ -149,7 +149,7 @@ where U: Send + 'static, F: Fn(&Connection, U) -> R<Touched> + Clone + Send + 's
 /// The error prefix of a unit that found its import taken over by a newer revision.
 pub const SUPERSEDED: &str = "superseded: ";
 
-/// A revisioned import's fence (Ibkr plan R1, D-JOBS-REVISION): a unit of `revision`'s import writes only while the job's
+/// A revisioned import's fence (D-JOBS-REVISION): a unit of `revision`'s import writes only while the job's
 /// `importing_revision` is still `revision`, checked inside the unit's own transaction. A newer takeover in between
 /// aborts the unit, and the plan it came from is discarded.
 #[derive(Clone, Copy, Debug)]
@@ -654,22 +654,8 @@ fn find(parent: &mut [usize], i: usize) -> usize {
 /// upsert_all takes one sequence value per payload row, in order (a conflicting row too), so record `k`'s new row is
 /// `base + k + 1`, and the last unit leaves the sequence at `base + records`.
 pub fn plan_tickers(c: &Connection, exchange_id: i64, rows: &[Value], sweep_category: Option<&str>) -> R<TickerPlan> {
-    plan_tickers_with(c, exchange_id, rows, sweep_category, false)
-}
-
-/// The venue's available tickers whose (base, quote) pair `pairs` lacks.
-fn pair_sweep(c: &Connection, exchange_id: i64, pairs: &HashSet<(i64, i64)>) -> R<Vec<i64>> {
-    let mut s = c.prepare("SELECT id, base_asset_id, quote_asset_id FROM tickers WHERE exchange_id = ?1 AND available = 1 ORDER BY id").map_err(sql)?;
-    let all: Vec<(i64, i64, i64)> = s.query_map([exchange_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql)?.collect::<Result<_, _>>().map_err(sql)?;
-    Ok(all.into_iter().filter(|(_, b, q)| !pairs.contains(&(*b, *q))).map(|(id, ..)| id).collect())
-}
-
-/// `plan_tickers`, plus `sweep_pairs` (Ibkr plan R1, a complete payload): the sweep is pair-level, every available ticker
-/// of the venue whose (base, quote) pair no record carries, whatever its category; an empty payload sweeps them all.
-pub fn plan_tickers_with(c: &Connection, exchange_id: i64, rows: &[Value], sweep_category: Option<&str>, sweep_pairs: bool) -> R<TickerPlan> {
     let empty = |exchange_assets| -> R<TickerPlan> {
-        let sweep = if sweep_pairs { pair_sweep(c, exchange_id, &HashSet::new())? } else { vec![] };
-        Ok(TickerPlan { exchange_assets, units: vec![], sweep, written: vec![] })
+        Ok(TickerPlan { exchange_assets, units: vec![], sweep: vec![], written: vec![] })
     };
     if rows.is_empty() { return empty(vec![]); }
     let exchange_assets: Vec<i64> = asset_ids(c, &external_ids(rows))?.into_iter().map(|(_, id)| id).collect();
@@ -757,7 +743,6 @@ pub fn plan_tickers_with(c: &Connection, exchange_id: i64, rows: &[Value], sweep
     let mut seen = HashSet::new();
     let written: Vec<i64> = records.iter().map(|r| r.base_asset_id).filter(|id| seen.insert(*id)).collect();
     let sweep = match sweep_category {
-        _ if sweep_pairs => pair_sweep(c, exchange_id, &records.iter().map(|r| (r.base_asset_id, r.quote_asset_id)).collect())?,
         Some(category) => {
             let mut s = c.prepare("SELECT t.id, t.base_asset_id FROM tickers t JOIN assets a ON a.id = t.base_asset_id \
                                    WHERE t.exchange_id = ?1 AND a.category = ?2 ORDER BY t.id").map_err(sql)?;
@@ -789,7 +774,7 @@ pub async fn publish_tickers_fenced(db: &Db, exchange_id: i64, plan: TickerPlan,
 /// `publish_tickers` as one synchronous write unit in the caller's transaction (no BEGIN, no pacing, no fence, no guard):
 /// the same phases, units and statements, in the same order. Returns the written base_asset_ids. The plan's new ids come
 /// from the table as it stood at plan time, so several venues' plans are each made right before their own write, on
-/// this same connection (`plan_tickers_with`, then `write_tickers`, venue after venue).
+/// this same connection (`plan_tickers`, then `write_tickers`, venue after venue).
 pub fn write_tickers(c: &Connection, exchange_id: i64, plan: TickerPlan, now: DateTime<Utc>) -> R<Vec<i64>> {
     let t = format_time(now);
     for ids in chunks(&plan.exchange_assets) { exchange_assets(c, exchange_id, ids, &t)?; }

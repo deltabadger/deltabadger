@@ -49,8 +49,7 @@ default-filter = '''binary(image) | binary(entrypoint)
   | binary(mcp_reads) & test(=polled_open_market_zero_price_uses_the_nil_branch)
   | binary(oauth) & test(=v2_and_rust_answer_the_same_oauth_requests_and_write_the_same_rows)
   | binary(rebalance) & (test(=an_unfound_crypto_swap_order_halts_and_its_resolution_never_submits_it_twice) | test(=resolution_with_unbalanced_stopped_allocations_matches_v2_and_completes_the_buy))
-  | binary(sync_parity) & test(=v2_and_rust_write_identical_rows_across_the_sync_grid_interop)
-  | binary(venue_signing) & test(=ibkr_generated_keys_round_trip_through_v2_openssl)'''
+  | binary(sync_parity) & test(=v2_and_rust_write_identical_rows_across_the_sync_grid_interop)'''
 
 # CI (rust.yml sets NEXTEST_PROFILE=ci): the CI tests that start a real Chrome get one retry (the other Chrome tests are
 # #[ignore]d: serve's, and quiet_revisit_browser in the timing nightly). On a loaded runner Chrome

@@ -366,10 +366,10 @@ fn finish_run<T>(bot_id: i64, outcome: Result<T, EngineError>, drain: Result<(),
 async fn tick_inner<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &mut model::Bot, clock: &dyn Clock, attempts: &mut Attempts, recovered: &mut Option<i64>, cx: &TickContext<'_>) -> Result<TickOutcome, EngineError> {
     let bot_id = bot.id;
     model::require_run(c, bot)?;
-    // Bot::ActionJob: a key IBKR has not activated yet never reaches the venue. Nothing is written or logged; the bot waits
-    // as for stale reference data, and ticks once the activation job has marked the key correct (D-IBKR-ACTIVATION: the
+    // Bot::ActionJob: a key its venue has not activated yet never reaches it. Nothing is written or logged; the bot waits
+    // as for stale reference data, and ticks once the key is correct (the
     // checkpoint missed meanwhile runs then, where 2.x reschedules to the next one).
-    if model::key_pending(c, bot)? { return Ok(TickOutcome::Stale { source: "api_key_pending_activation", message: "waiting for IBKR activation".into() }); }
+    if model::key_pending(c, bot)? { return Ok(TickOutcome::Stale { source: "api_key_pending_activation", message: "waiting for the key's activation".into() }); }
     // #710 7a: a key whose identity read names another account reaches no venue for this account; the bot waits.
     if model::key_fenced(c, bot)? { return Ok(TickOutcome::Stale { source: "api_key_contradicted", message: "waiting for a key that reads this account".into() }); }
     // An intent is settled whatever the status: a bot stopped after an ambiguous send still owns that order.
@@ -898,18 +898,7 @@ async fn place<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model::Bo
     // sized before the change is placed (the fence is in the intent's own transaction).
     // set_orders' `sell_at_loss?(order_data)`: the sized order, before the venue rounds it; the claim goes with the intent.
     let loss = plan.side == crate::venue::Side::Sell && super::wash::sell_at_loss(c, bot, &plan.ticker, &plan.amount, &plan.quote_amount, clock.now())?;
-    // What the venue checks in the intent's transaction, read under its lock (an IBKR order's account and position); the
-    // lock is released once the intent commits, before the send.
-    let hold = match venue.placement_hold(&plan.ticker, plan.side).await {
-        Ok(hold) => hold,
-        Err(VenueError::Transient(m) | VenueError::Ambiguous(m)) => return Ok(Placed::Failed(if legs.placed { Fail::TransientAfterAction } else { Fail::Transient(m) })),
-        Err(e) => {
-            let errors = e.rejection().map(<[String]>::to_vec).unwrap_or_default();
-            return Ok(Placed::Failed(Fail::General { message: to_sentence(&errors), errors, failed_row: false }));
-        }
-    };
-    let begun = placement::begin_with_credentials(c, bot, plan, tickers, composition, reconciled, &cx.credential_version, venue.placement_identity(), loss, hold.as_ref(), clock);
-    drop(hold);
+    let begun = placement::begin_with_credentials(c, bot, plan, tickers, composition, reconciled, &cx.credential_version, venue.placement_identity(), loss, clock);
     let intent = match begun? {
         placement::Begun::Intent(intent) => intent,
         placement::Begun::Changed => return Ok(Placed::Stop),
@@ -917,7 +906,6 @@ async fn place<V: Venue + Attributed>(c: &Connection, venue: &V, bot: &model::Bo
         placement::Begun::CredentialsChanged => return Ok(Placed::Failed(Fail::CredentialsChanged)),
         placement::Begun::BelowMinimum(skipped) => { legs.skipped.push(*skipped); return Ok(Placed::Next); }
         placement::Begun::LedgerStale(stale) => { legs.ledger_stale = Some(stale); return Ok(Placed::Stop); }
-        placement::Begun::Refused(why) => return Ok(Placed::Failed(Fail::General { message: why.clone(), errors: vec![why], failed_row: false })),
         placement::Begun::WashSaleLocked => {
             super::log(&format!("[engine] bot {}: set_orders composition event=order_wash_sale_locked base={}", bot.id, plan.ticker.base_code));
             return Ok(Placed::Next);

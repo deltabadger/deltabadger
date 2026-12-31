@@ -413,7 +413,7 @@ fn dca(tx: &Connection, ctx: &Ctx, user: i64, p: &Map<String, Value>) -> Result<
     }
     schedule(tx, user, &mut built.settings, p.get("start_at"), ctx.now)?;
     let create_errors: Vec<FieldError> = wizard::create::validate(tx, &built, Some(&account), "en")?.into_iter().map(|message| FieldError { field: "allocations".into(), message }).collect();
-    // On the picked account before its IBKR binding (D-IBKR-ACCOUNT reads the bot's account's key).
+    // On the picked account.
     let id = if index_entries.is_empty() { wizard::create::insert_as(tx, user, built, ctx.now, crate::enums::BotStatus::Created, 0, Some(account))? } else {
         // `insert_grouped` stores the page's generated name; a name the caller gave is kept.
         let label = present(get(p, "label")).then(|| built.label.clone());

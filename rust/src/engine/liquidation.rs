@@ -126,15 +126,12 @@ pub async fn run<V: Venue>(c: &Connection, venue: &V, id: i64, holdings: &Value,
         let plan = plan.with_wire_price(venue.rules(),&price,true)?;
         if below { skip(c,id,key,"below_minimum",clock)?; continue; }
         let loss = super::wash::sell_at_loss(c,&claim.bot,ticker,&amount,&quote,clock.now())?;
-        let hold = venue.placement_hold(ticker,Side::Sell).await.map_err(data)?;
         let begun = placement::begin_operation(c,&claim.bot,&plan,&[ticker],&placement::liquidation_fence(&claim.composition),&reconciled,&cx.credential_version,venue.placement_identity(),
-            placement::Op::Liquidation { symbol: &ticker.base_code },loss,hold.as_ref(),clock);
-        drop(hold);
+            placement::Op::Liquidation { symbol: &ticker.base_code },loss,clock);
         let intent = match begun? {
             placement::Begun::Intent(i) => i,
             placement::Begun::BelowMinimum(_) => { skip(c,id,key,"below_minimum",clock)?; continue; }
             placement::Begun::CredentialsChanged => return Err(EngineError::CredentialsChanged),
-            placement::Begun::Refused(m) => return Err(EngineError::Data(m)),
             // A grouped bot's leg catalogue expired while it was sized: that leg only.
             placement::Begun::LedgerStale(stale) if stale.source != super::staleness::LEDGER_SOURCE => { skip(c,id,key,"stale",clock)?; continue; }
             placement::Begun::LedgerStale(stale) => return refuse(c,id,json!([stale.message]),clock),

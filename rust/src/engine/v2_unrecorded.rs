@@ -1222,9 +1222,9 @@ async fn book<F: crate::venue::VenueFactory>(c: &Connection, factory: &F, cipher
     // §2.1: read-side checks.
     if bot.status == BotStatus::Deleted { return refused("deleted"); }
     let venue_type = model::exchange_type(c, &bot)?;
-    // D-V2-UNRECORDED-NO-ROUTE: KuCoin, IBKR and the venues with no fills ledger (D-HISTORY-NO-LEDGER-REPORT-ONLY) are
+    // D-V2-UNRECORDED-NO-ROUTE: KuCoin and the venues with no fills ledger (D-HISTORY-NO-LEDGER-REPORT-ONLY) are
     // never served here, whatever SERVED holds.
-    if !SERVED.contains(&venue_type.as_str()) || [crate::venue::kucoin::KUCOIN, crate::venue::ibkr::IBKR].contains(&venue_type.as_str()) || no_ledger(&venue_type) {
+    if !SERVED.contains(&venue_type.as_str()) || venue_type == crate::venue::kucoin::KUCOIN || no_ledger(&venue_type) {
         return refused("unsupported");
     }
     if scope_now(c, &b.o, &bot)?.is_none_or(|s| s.exchange != bot.exchange_id) { return refused("settings_changed"); }
