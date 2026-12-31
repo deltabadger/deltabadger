@@ -69,6 +69,14 @@ On that first start it:
 2. saves a copy of your data in `backups/pre-3.0-<date and time>` next to the database (`/app/storage/backups/` in Docker). The log says **Saved a copy of your data to … before updating it.** Starting again without any change in between adds no second copy;
 3. updates the data, and starts your bots. A bot or withdrawal rule this version can't run yet is stopped instead, and says why on its page; nothing was bought or sold for it. Check your bots after the first start.
 
+#### Interactive Brokers
+
+Deltabadger 3 doesn't support Interactive Brokers. The first start deletes the connection and its balances from your data. Your past orders stay in the bots, the Tracker and the tax reports.
+
+- **Before you update,** check all your open orders at Interactive Brokers. Deltabadger 3 doesn't start while an Interactive Brokers order of your bots is still open or its result isn't known, and says which one.
+- Going back to 2.x doesn't bring the connection back. Only a copy of the 2.x database restored together with its encryption secrets does (see [Data and backups](30-data-and-backups.md#restoring-a-copy-deltabadger-made)).
+- To hand the install back to 2.x, delete your Interactive Brokers bots first.
+
 The copy takes as long as copying your database files does. Until the first start has finished, the address may show the waiting page or nothing; with Docker Compose the container reports healthy once the app answers.
 
 ### If it doesn't start

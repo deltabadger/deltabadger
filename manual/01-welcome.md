@@ -20,13 +20,13 @@ You can pick a single asset, a custom basket, or [follow one of the popular inde
 
 An **MCP server** and a **REST API** give Claude and your own scripts the same data. See [MCP server](22-mcp-server.md) and [REST API](23-rest-api.md).
 
-Crypto trades on the exchanges under [Supported exchanges](21-supported-exchanges.md). Stocks and ETFs trade through Alpaca, and through Interactive Brokers with a Deltabadger.com connection — see [Stock brokers](21-supported-exchanges.md#stock-brokers).
+Crypto trades on the exchanges under [Supported exchanges](21-supported-exchanges.md). Stocks and ETFs trade through Alpaca — see [Stock brokers](21-supported-exchanges.md#stock-brokers).
 
 ## Market data
 
 Trading and withdrawing need only your exchange API keys; prices, candles and everything the triggers use come from the exchange itself. A market data provider is needed on top for index bots, for tax reports, which price every transaction on its day, and for keeping the list of exchanges and assets up to date. Without one you have the list that shipped with the app.
 
-A free CoinGecko API key, pasted under **Settings → Connect → Market Data**, covers all three. A Deltabadger.com connection adds market data with full price history, exchange proxies (your API traffic leaves from fixed IP addresses, so you can lock your keys to them on the exchange), the stock catalog without an Alpaca key, and Interactive Brokers. See [Market data](26-market-data.md).
+A free CoinGecko API key, pasted under **Settings → Connect → Market Data**, covers all three. A Deltabadger.com connection adds market data with full price history, exchange proxies (your API traffic leaves from fixed IP addresses, so you can lock your keys to them on the exchange), and the stock catalog without an Alpaca key. See [Market data](26-market-data.md).
 
 ## Ways to run it
 

@@ -10,9 +10,6 @@
 > [!IMPORTANT]
 > To trade **stocks**, [connect Alpaca](21-supported-exchanges.md#stock-brokers) first and sync its asset catalog.
 
-> [!NOTE]
-> The **Interactive Brokers** API provides no asset catalog at all, and stock data APIs are all paid, so for now the only way to use it is with the [Deltabadger API](https://deltabadger.com/).
-
 ## Is your IP static?
 
 You can run Deltabadger on any computer, but if you run it at home your IP address is most likely not static and will change from time to time. Some exchanges make you whitelist your IP for security reasons, and it is good practice anyway. Deltabadger shows the IP to whitelist during setup; after a couple of weeks it may change. Your options:
