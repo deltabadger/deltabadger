@@ -1,12 +1,14 @@
 //! A buy-only broker (`registry::Row::sells` false): market buys of stocks for a USD amount and nothing else, refused before
 //! anything is queued or asked of the broker. The debug builds' test broker (`registry::TEST_BROKER`) stands for one, over
-//! Alpaca's adapter and a scripted transport that counts every request.
+//! Alpaca's adapter and a scripted transport that counts every request. Then what its pairs, its key's mode and its freshness
+//! rest on.
 mod common;
 use axum::{body::{to_bytes, Body}, http::Request};
 use chrono::{DateTime, Utc};
 use common::seed::{self, BotSpec, Seeded, TxSpec};
 use common::web::{self, TestClock};
-use deltabadger::engine::{api_orders, eligibility, model, polling, signal, tick::{self, Attempts, PriceCache, TickContext, TickOutcome}, venue_rules, FixedClock};
+use deltabadger::engine::{api_orders, eligibility, model, polling, signal, staleness, EngineError, tick::{self, Attempts, PriceCache, TickContext, TickOutcome}, venue_rules, FixedClock};
+use deltabadger::jobs::{broker_listings::{self, Complete, Listed}, import, state, Db};
 use deltabadger::store;
 use deltabadger::v2::BigDec;
 use deltabadger::venue::{alpaca::{AlpacaVenue, Urls}, http::ScriptedTransport, Side};
@@ -28,7 +30,18 @@ fn broker() -> Broker {
     let (msft, _) = seed::add_alpaca_stock(&o.primary, &s, "MSFT");
     o.primary.execute("UPDATE exchanges SET type = 'Exchanges::TestBroker', name = 'Test Broker' WHERE id = ?1", [s.exchange_id]).unwrap();
     seed::fresh_stock_jobs(&o.primary, at(T0));
+    fresh_balances(&o.primary, s.api_key_id, at(T0));
     Broker { d, o, s, aapl, msft }
+}
+/// What a completed balance sync of `key` leaves.
+fn fresh_balances(c: &Connection, key: i64, now: DateTime<Utc>) {
+    let version = model::credential_version_by_id(c, key).unwrap().unwrap();
+    model::credential_write(c, &Some(version.clone()), |tx| {
+        let account = deltabadger::identity::AccountRow::ensure_of_key(tx, key, now)?.unwrap();
+        deltabadger::sync::cache::record_account(tx, &account, &version, true, now)?;
+        tx.execute("UPDATE api_keys SET balances_synced_at = ?1 WHERE id = ?2", params![now.format("%Y-%m-%d %H:%M:%S").to_string(), key])?;
+        state::record_success(tx, "balance_sync", Some(&key.to_string()), now).map_err(EngineError::Data)
+    }).unwrap();
 }
 fn script(over: Value) -> ScriptedTransport {
     let quote = |p: f64| ok(json!({ "quote": { "ap": p, "bp": p } }));
@@ -67,6 +80,7 @@ fn context(prices: &PriceCache, credential_version: Option<model::CredentialVers
 fn weekly() -> BotSpec { BotSpec::weekly(60.0, "2026-09-01 14:00:00") }
 async fn run(b: &Broker, t: &ScriptedTransport, id: i64, now: &str) -> TickOutcome {
     seed::fresh_stock_jobs(b.c(), at(now));
+    fresh_balances(b.c(), b.s.api_key_id, at(now));
     tick::tick(b.c(), &venue(t), id, &FixedClock(at(now)), &mut Attempts::default()).await.unwrap()
 }
 
@@ -265,4 +279,162 @@ async fn a_rejection_after_acceptance_ends_a_buy_only_brokers_row() {
             } else { assert_eq!((row.0, row.1), (0, 1), "{class} {filled}: as today"); }
         }
     }
+}
+
+/// data-api's asset row for `symbol` with these ISINs, imported as the stock job does.
+async fn import_isins(b: &Broker, symbol: &str, isins: &[&str]) {
+    let ids: Vec<Value> = isins.iter().map(|i| json!({ "scheme": "isin", "value": i })).collect();
+    let row = json!({ "external_id": format!("{symbol}.US"), "type": "stock", "symbol": symbol, "name": symbol, "identifiers": ids });
+    let db = Db::new(Connection::open(b.d.path().join("production.sqlite3")).unwrap(), seed::cipher());
+    import::import_stock_assets(&db, import::plan_stock_assets(&[row], "https://data.example"), at(T0), None).await.unwrap();
+}
+fn isin(b: &Broker) -> Option<String> { b.c().query_row("SELECT isin FROM assets WHERE id = ?1", [b.aapl], |r| r.get(0)).unwrap() }
+async fn bought(b: &Broker, id: i64) -> Vec<Value> {
+    let t = script(json!({ "GET /v2/stocks/101/quotes/latest": ok(json!({ "quote": { "ap": 200.0, "bp": 200.0 } })), "GET /v2/stocks/202/quotes/latest": ok(json!({ "quote": { "ap": 200.0, "bp": 200.0 } })) }));
+    run(b, &t, id, T0).await;
+    t.posted_orders().iter().map(|o| o["symbol"].clone()).collect()
+}
+
+/// A company's ISIN replaced by another one can be another company under a reused symbol: a buy-only broker's bot sends
+/// nothing from then on. ISINs also change after a reverse split or a move of domicile, so Alpaca's bot buys on.
+#[tokio::test(flavor = "current_thread")]
+async fn a_changed_isin_stops_a_new_brokers_pair_and_leaves_alpacas() {
+    for (class, stops) in [("Exchanges::TestBroker", true), ("Exchanges::Alpaca", false)] {
+        for (isins, changed) in [(vec!["US0378331005"], false), (vec![], false), (vec!["US5949181045"], true), (vec!["US0378331005", "US5949181045"], true)] {
+            let b = broker();
+            b.c().execute("UPDATE exchanges SET type = ?1", [class]).unwrap();
+            import_isins(&b, "AAPL", &["US0378331005"]).await;
+            assert_eq!(isin(&b).as_deref(), Some("US0378331005"));
+            let id = b.bot(weekly());
+            import_isins(&b, "AAPL", &isins).await;
+            assert_eq!(isin(&b), Some(if isins.is_empty() { "US0378331005".to_string() } else { isins.join(",") }), "a feed without one keeps the known one");
+            let orders = bought(&b, id).await;
+            assert_eq!(orders, if stops && changed { vec![] } else { vec![json!("AAPL")] }, "{class} {isins:?}");
+        }
+    }
+}
+
+/// A sandbox that drops its history: a paper key needs a fresh balance read by the current key and a correct key, no ledger.
+/// The live key needs the ledger, as Alpaca's does whatever its mode.
+#[test]
+fn a_paper_key_of_a_broker_whose_sandbox_resets_is_fresh_by_its_balances() {
+    let fresh = |class: &str, mode: &str, ledger: bool, balances: bool, status: i64| {
+        let b = broker();
+        let c = b.c();
+        c.execute("UPDATE exchanges SET type = ?1", [class]).unwrap();
+        deltabadger::engine::provider::bind_cipher(c, &seed::cipher()).unwrap();
+        c.execute("UPDATE api_keys SET passphrase = ?1, status = ?2", params![seed::cipher().encrypt(mode), status]).unwrap();
+        c.execute("DELETE FROM app_configs WHERE key LIKE 'rust_job.%'", []).unwrap();
+        if ledger { seed::fresh_stock_jobs(c, at(T0)); }
+        if balances { fresh_balances(c, b.s.api_key_id, at(T0)); }
+        let bot = model::load_bot(c, b.bot(weekly())).unwrap();
+        let stale = |now: &str| staleness::ledger_stale(c, &bot, at(now)).unwrap().is_some();
+        assert!(stale("2026-09-04T14:00:00.5Z"), "{class} {mode}: three days later nothing is fresh");
+        !stale("2026-09-01T15:00:00Z")
+    };
+    let (test, alpaca) = ("Exchanges::TestBroker", "Exchanges::Alpaca");
+    assert!(fresh(test, "paper", false, true, 1), "no ledger needed");
+    assert!(!fresh(test, "paper", true, false, 1), "the ledger alone says nothing");
+    assert!(!fresh(test, "paper", false, true, 2), "a refused key");
+    assert!(!fresh(test, "live", false, true, 1) && fresh(test, "live", true, false, 1));
+    assert!(!fresh(alpaca, "paper", false, true, 1) && fresh(alpaca, "paper", true, false, 1));
+}
+
+/// The broker's listing of these shares (code, symbol, ISIN) on NASDAQ, applied as its adapter will.
+async fn list(b: &Broker, rows: &[(&str, &str, Option<&str>)]) -> Result<usize, String> {
+    let rows: Vec<Listed> = rows.iter().map(|(code, symbol, isin)| Listed { code: code.to_string(), symbol: Some(symbol.to_string()), exchange: Some("NASDAQ".into()),
+        kind: Some("stock".into()), isin: isin.map(String::from), ..Default::default() }).collect();
+    let listing = Complete::read(move |_| { let rows = rows.clone(); async move { Ok((rows, None)) } }).await?;
+    let db = Db::new(Connection::open(b.d.path().join("production.sqlite3")).unwrap(), seed::cipher());
+    broker_listings::publish(&db, b.s.exchange_id, listing, at(T0)).await
+}
+/// A broker whose own listing made its pairs: AAPL is 101, MSFT is 300.
+async fn listed() -> Broker {
+    let b = broker();
+    b.c().execute("DELETE FROM tickers", []).unwrap();
+    b.c().execute("UPDATE assets SET country_exchange = 'NASDAQ:' || symbol WHERE category = 'Stock'", []).unwrap();
+    assert_eq!(list(&b, &[("101", "AAPL", None), ("300", "MSFT", None)]).await, Ok(2));
+    b
+}
+fn pair(b: &Broker, asset: i64) -> (String, bool) { b.c().query_row("SELECT ticker, available FROM tickers WHERE base_asset_id = ?1", [asset], |r| Ok((r.get(0)?, r.get(1)?))).unwrap() }
+
+/// The broker drops 101 and lists 202 with the same symbol, exchange and type: the bot that holds the share sends neither
+/// code, however often the listing is read. The owner takes the share out of the bot; the next listing writes the new code;
+/// the bot that gets the share again buys that one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_pair_a_bot_holds_never_gets_another_code() {
+    let b = listed().await;
+    let id = b.bot(weekly());
+    assert_eq!(bought(&b, id).await, [json!("101")], "the control");
+    b.c().execute_batch("DELETE FROM transactions; UPDATE bots SET transient_data = '{}'").unwrap();
+    let new = [("202", "AAPL", None), ("300", "MSFT", None)];
+    for _ in 0..2 {
+        list(&b, &new).await.unwrap();
+        assert_eq!(pair(&b, b.aapl), ("101".into(), false));
+        assert_eq!(bought(&b, id).await, Vec::<Value>::new());
+    }
+    list(&b, &[("101", "AAPL", None), ("300", "MSFT", None)]).await.unwrap();
+    assert_eq!(pair(&b, b.aapl), ("101".into(), false), "the old code back is no reason to buy again by itself");
+    // A stopped bot holds the share too, a deleted one does not.
+    let allocations = |asset: i64| b.c().execute("UPDATE bots SET settings = json_set(settings, '$.allocations', json(?1)) WHERE id = ?2", params![json!({ asset.to_string(): 1.0 }).to_string(), id]).unwrap();
+    let other = b.bot(BotSpec { status: 2, ..weekly() });
+    allocations(b.msft);
+    list(&b, &new).await.unwrap();
+    assert_eq!(pair(&b, b.aapl), ("101".into(), false));
+    b.c().execute("UPDATE bots SET status = 3 WHERE id = ?1", [other]).unwrap();
+    list(&b, &new).await.unwrap();
+    assert_eq!(pair(&b, b.aapl), ("202".into(), true), "no bot holds it: the new code");
+    allocations(b.aapl);
+    assert_eq!(bought(&b, id).await, [json!("202")], "the owner picked it again");
+    // A member an index dropped can come back without its owner: it is held for as long as the bot is there.
+    let index = b.bot(BotSpec { status: 2, ..weekly().with("allocations", json!({})).with("index_groups", json!([{ "index_type": "category" }])) });
+    b.c().execute("UPDATE bots SET settings = json_set(settings, '$.allocations', json('{}')), status = 3 * (id != ?1)", [index]).unwrap();
+    b.c().execute("INSERT INTO bot_index_assets (bot_id, asset_id, ticker_id, in_index, created_at, updated_at) SELECT ?1, base_asset_id, id, 0, ?2, ?2 FROM tickers WHERE base_asset_id = ?3", params![index, T, b.aapl]).unwrap();
+    list(&b, &[("303", "AAPL", None)]).await.unwrap();
+    assert_eq!(pair(&b, b.aapl), ("202".into(), false));
+}
+
+/// 101 comes back as another company: the pair stops, the code stays, and the other company gets no pair while a bot holds it.
+/// A share the listing leaves out keeps its pair, and so does one it says too little about.
+#[tokio::test(flavor = "current_thread")]
+async fn a_code_that_names_another_share_stops_and_a_missing_one_stays() {
+    for (rows, buys) in [
+        (vec![("101", "MSFT", None)], false),
+        (vec![("101", "ZZZ", None)], false),
+        (vec![("101", "AAPL", Some("US5949181045"))], false),
+        (vec![("101", "", None)], true),
+        (vec![], true),
+        (vec![("300", "MSFT", None)], true),
+    ] {
+        let b = listed().await;
+        import_isins(&b, "AAPL", &["US0378331005"]).await;
+        let id = b.bot(weekly());
+        let rows: Vec<_> = rows.into_iter().map(|(c, s, i)| if s.is_empty() { (c, " ", i) } else { (c, s, i) }).collect();
+        list(&b, &rows).await.unwrap();
+        assert_eq!(pair(&b, b.aapl), ("101".into(), buys), "{rows:?}");
+        assert_eq!(pair(&b, b.msft), ("300".into(), true), "{rows:?}");
+        assert_eq!(bought(&b, id).await, if buys { vec![json!("101")] } else { vec![] }, "{rows:?}");
+    }
+}
+
+/// After a changed ISIN the pair stays unavailable while a bot holds it, even when the listing agrees with the new one.
+#[tokio::test(flavor = "current_thread")]
+async fn a_listing_does_not_bring_a_pair_back_after_its_isin_changed() {
+    let b = listed().await;
+    import_isins(&b, "AAPL", &["US0378331005"]).await;
+    let id = b.bot(weekly());
+    import_isins(&b, "AAPL", &["US5949181045"]).await;
+    list(&b, &[("101", "AAPL", Some("US5949181045"))]).await.unwrap();
+    assert_eq!(pair(&b, b.aapl), ("101".into(), false));
+    b.c().execute("UPDATE bots SET status = 3 WHERE id = ?1", [id]).unwrap();
+    list(&b, &[("101", "AAPL", Some("US5949181045"))]).await.unwrap();
+    assert_eq!(pair(&b, b.aapl), ("101".into(), true));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn alpacas_pairs_are_not_written_from_a_brokers_listing() {
+    let b = listed().await;
+    b.c().execute("UPDATE exchanges SET type = 'Exchanges::Alpaca'", []).unwrap();
+    assert!(list(&b, &[("202", "AAPL", None)]).await.is_err());
+    assert_eq!(pair(&b, b.aapl), ("101".into(), true));
 }
