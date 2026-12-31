@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use common::seed::{self, BotSpec};
 use deltabadger::engine::amount::{self, Sizing};
 use deltabadger::engine::model::{self, Ticker};
-use deltabadger::engine::placement::{self, OperatorResolution, Recovery, Sent};
+use deltabadger::engine::placement::{self, Recovery, Sent, Settled};
 use deltabadger::engine::venue_rules::KUCOIN;
 use deltabadger::engine::FixedClock;
 use deltabadger::v2::BigDec;
@@ -562,7 +562,7 @@ async fn a_lost_reply_is_recorded_once_from_the_done_scan_or_the_exact_lookup() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_order_neither_lookup_finds_halts_the_bot_until_the_operator_resolves_it() {
-    for resolution in [OperatorResolution::NotPlaced, OperatorResolution::Placed("6716f0a2c1b6d10007a3b1c5".into())] {
+    for resolution in [None, Some("6716f0a2c1b6d10007a3b1c5")] {
         let (_d, o, bot, intent) = ambiguous_send(json!({ "network": "post_send", "message": "read timeout" })).await;
         let t = ScriptedTransport::from_script(&json!({ format!("GET /api/v1/order/client-order/{}", intent.cl_ord_id): [not_found()],
                                                         "GET /api/v1/orders": [done_page(json!([]))] }));
@@ -574,11 +574,14 @@ async fn an_order_neither_lookup_finds_halts_the_bot_until_the_operator_resolves
         }
         assert_eq!(posts(&t), 0);
         assert!(reload(&o, &bot).rust_placement().is_some(), "kept across ticks and a restart");
-        let placed = matches!(resolution, OperatorResolution::Placed(_));
-        placement::resolve_by_operator(&o.primary, bot.id, resolution, t0() + Duration::days(41)).unwrap();
+        let placed = resolution.is_some();
+        let t = ScriptedTransport::from_script(&json!({ "GET /api/v1/orders/6716f0a2c1b6d10007a3b1c5": env(raw_order("6716f0a2c1b6d10007a3b1c5", &intent.cl_ord_id, true, false, "0", "0")) }));
+        let settled = common::settle(&o.primary, kv(&t), bot.id, resolution, t0() + Duration::days(41)).await;
+        assert!(if placed { matches!(settled, Settled::Placed(_)) } else { settled == Settled::NotPlaced }, "{settled:?}");
+        assert_eq!(t.requests().len(), usize::from(placed), "not placed asks nothing");
         assert!(reload(&o, &bot).rust_placement().is_none());
         assert_eq!(count(&o, "SELECT count(*) FROM transactions WHERE external_id = '6716f0a2c1b6d10007a3b1c5'"), i64::from(placed));
-        assert_eq!(count(&o, "SELECT count(*) FROM bot_activity_logs WHERE event = 'placement_ambiguous'"), 1, "one record of the operator's decision");
+        assert_eq!(count(&o, "SELECT count(*) FROM bot_activity_logs WHERE event LIKE 'order_confirmed_%'"), 1, "one record of the operator's decision");
     }
 }
 

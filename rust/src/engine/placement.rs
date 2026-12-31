@@ -11,7 +11,7 @@ use super::rebalance::Settlement;
 use super::wash::Reason;
 use super::{polling, Clock, EngineError};
 use crate::v2::BigDec;
-use crate::venue::{Side, Venue, VenueError};
+use crate::venue::{OrderState, Side, Venue, VenueError};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -1066,19 +1066,8 @@ pub async fn recover_since<V: Venue>(c: &Connection, venue: &V, bot: &Bot, clock
             let tx = model::immediate(c)?;
             let fenced=model::check_credential_result(&tx, &intent.credential_version)?;
             if !still_pending(&tx, bot.id, &intent.cl_ord_id)? { return Ok(Recovery::NoIntent); }
-            let id = write_accepted_order(&tx, bot, &intent.plan, &state.txid, intent.at, intent.run.as_ref())?;
-            // The intent goes before the fill is applied: the amount cap counts an unresolved intent as spent, and this one is
-            // now its row, which polling's stop trigger must not count twice.
-            set_intent(&tx, bot.id, None)?;
-            settle(&tx, bot.id, &intent, Settlement::Accepted(id), now)?;
-            // As FetchAndUpdateOrderJob would, after placement; its amount-limit stop lands with the fill (the tick ends here).
-            // The base cap's too: a recovered sell fill that uses it up stops the bot (amount_sold) and owes its mail.
-            if let Some(cap) = polling::apply_in(&fenced, bot.id, id, &state, true, now)? {
-                super::amount_limit::owe_mail(&tx, bot.id, cap, now)?;
-                super::tick::stop_for_amount_limit(&tx, bot.id, cap, now)?;
-            }
-            // A REBALANCE order belongs to no DCA run, and a signal bot has no schedule: neither is deferred.
-            defer_recovered(&fenced, &intent, now)?;
+            answer_overtaken(&tx, bot.id, now)?;
+            let id = record_found(&tx, &fenced, bot, &intent, &state, now)?;
             tx.commit()?;
             Ok(Recovery::Recorded(id))
         }
@@ -1086,6 +1075,7 @@ pub async fn recover_since<V: Venue>(c: &Connection, venue: &V, bot: &Bot, clock
             let tx = model::immediate(c)?;
             let fenced=model::check_credential_result(&tx, &intent.credential_version)?;
             if !still_pending(&tx, bot.id, &intent.cl_ord_id)? { return Ok(Recovery::NoIntent); }
+            answer_overtaken(&tx, bot.id, started)?;
             set_intent(&tx, bot.id, None)?;
             // Absence proven: the claim stays, as a 2.x worker crash leaves it.
             settle(&tx, bot.id, &intent, Settlement::NotPlaced(Reason::Absent), started)?;
@@ -1099,8 +1089,23 @@ pub async fn recover_since<V: Venue>(c: &Connection, venue: &V, bot: &Bot, clock
     }
 }
 
-#[derive(Debug)]
-pub enum OperatorResolution { Placed(String), NotPlaced }
+/// A found order (by recovery, or named by the owner) becomes its row, with its fill, in the write that removes its intent.
+fn record_found(tx: &rusqlite::Transaction<'_>, fenced: &model::FencedTransaction<'_>, bot: &Bot, intent: &Intent, state: &OrderState, now: DateTime<Utc>) -> Result<i64, EngineError> {
+    let id = write_accepted_order(tx, bot, &intent.plan, &state.txid, intent.at, intent.run.as_ref())?;
+    // The intent goes before the fill is applied: the amount cap counts an unresolved intent as spent, and this one is
+    // now its row, which polling's stop trigger must not count twice.
+    set_intent(tx, bot.id, None)?;
+    settle(tx, bot.id, intent, Settlement::Accepted(id), now)?;
+    // As FetchAndUpdateOrderJob would, after placement; its amount-limit stop lands with the fill (the tick ends here).
+    // The base cap's too: a recovered sell fill that uses it up stops the bot (amount_sold) and owes its mail.
+    if let Some(cap) = polling::apply_in(fenced, bot.id, id, state, true, now)? {
+        super::amount_limit::owe_mail(tx, bot.id, cap, now)?;
+        super::tick::stop_for_amount_limit(tx, bot.id, cap, now)?;
+    }
+    // A REBALANCE order belongs to no DCA run, and a signal bot has no schedule: neither is deferred.
+    defer_recovered(fenced, intent, now)?;
+    Ok(id)
+}
 
 /// PLAN-okx A2: an unresolved intent is never cleared while its venue may still accept the order. OKX accepts until the
 /// order's `expTime` (at most the intent's deadline), so a clear waits for the deadline + 60 s. Every path that clears an
@@ -1113,50 +1118,199 @@ pub fn venue_may_still_accept(c: &Connection, bot: &Bot, intent: &Intent, now: D
     Ok(())
 }
 
-/// `deltabadger resolve-placement`: a human checked the venue (Kraken's or Alpaca's own site) because its API could not answer.
-pub fn resolve_by_operator(c: &Connection, bot_id: i64, resolution: OperatorResolution, now: DateTime<Utc>) -> Result<(), EngineError> {
-    if let OperatorResolution::Placed(t) = &resolution {
-        if t.trim().is_empty() { return Err(EngineError::Data("an order id is required".into())); }
-    }
-    let tx = model::immediate(c)?;
-    let bot = model::load_bot(&tx, bot_id)?; // under the write lock, so two resolvers cannot both pass
-    let raw = bot.rust_placement().ok_or_else(|| EngineError::Data(format!("bot {bot_id} has no unresolved order")))?;
-    let intent = Intent::from_json(&tx, &bot, &raw,None)?;
-    // PLAN-okx A2: OKX may still accept the order until its deadline (`expTime`), and keeps its ids as "<instId>-<ordId>".
-    let resolution = if model::exchange_type(&tx, &bot)? == crate::venue::okx::OKX {
-        match resolution {
-            OperatorResolution::NotPlaced => { venue_may_still_accept(&tx, &bot, &intent, now)?; OperatorResolution::NotPlaced }
-            OperatorResolution::Placed(t) => {
-                let t = t.trim();
-                let id = if t.bytes().all(|b| b.is_ascii_digit()) { format!("{}-{t}", intent.symbol) } else { t.to_string() };
-                // OKX's ordIds never start with 0: a padded id would name no order and dodge the duplicate check.
-                match crate::venue::okx::split_order_id(&id) {
-                    Some((inst, ord)) if inst == intent.symbol && !ord.starts_with('0') => OperatorResolution::Placed(id),
-                    _ => return Err(EngineError::Data(format!("order {t} is not an OKX order of {}", intent.symbol))),
-                }
+/// What the owner (on the bot's page) or the operator (`deltabadger resolve-placement`) says became of an unresolved order,
+/// bound to the order they were shown: its client order id and the account it was placed on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    pub cl_ord_id: String, pub account_id: Option<i64>,
+    /// The exchange's id of the order; None: it was not placed.
+    pub order_id: Option<String>,
+}
+
+/// What became of an `Answer`. Only the first two change anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    Placed(i64), NotPlaced,
+    /// The exchange could not be asked, or did not answer for the id.
+    Unread,
+    /// The order is not this one: another reference, pair, side or size, or it is recorded already.
+    Mismatch,
+    /// The bot's unresolved order is no longer the one the answer is about.
+    Gone,
+    /// The order may still be on its way, or recovery has not had its turn.
+    TooEarly,
+}
+
+/// When unresolved order `raw` may be answered for: after the venue's absence margin (longer than any send, its deadline and
+/// OKX's `expTime` + 60 s included), and a minute more, in which recovery's own lookup comes first.
+fn answerable_from(c: &Connection, bot: &Bot, raw: &Value) -> Result<DateTime<Utc>, EngineError> {
+    let unreadable = || EngineError::Data("rust_placement.at is unreadable".into());
+    let at = crate::codec::optional_time(raw.get("at")).map_err(|_| unreadable())?.ok_or_else(unreadable)?;
+    let margin = super::venue_rules::for_exchange(&model::exchange_type(c, bot)?).map_or(1200, |rules| rules.absence_margin_secs);
+    at.checked_add_signed(Duration::seconds(margin.max(DEADLINE_SECONDS + ABSENCE_AFTER_SECONDS) + 60)).ok_or_else(super::schedule::time_range_error)
+}
+
+/// `bot`'s unresolved order `raw` when the owner is asked about it: a REGULAR one (a rebalance, a liquidation and a redeploy
+/// have their own resume) old enough to answer for. True: their answer waits for the engine.
+pub fn asked(c: &Connection, bot: &Bot, now: DateTime<Utc>) -> Result<Option<(Answer, bool)>, EngineError> {
+    let Some(raw) = bot.rust_placement() else { return Ok(None) };
+    if intent_kind(&raw) != Some(TxKind::Regular) || now < answerable_from(c, bot, &raw)? { return Ok(None); }
+    let Some(cl_ord_id) = raw["cl_ord_id"].as_str() else { return Ok(None) };
+    Ok(Some((Answer { cl_ord_id: cl_ord_id.into(), account_id: placed_account(c, bot, &raw)?, order_id: None }, raw["answer"].is_object())))
+}
+
+/// Files `a` inside the intent it is about, for the engine to carry out between sends (run::run_answers): it leaves with the
+/// order. False: that order is not asked about (any more). An answer already waiting stays as it is.
+pub fn queue_answer(tx: &rusqlite::Transaction<'_>, bot_id: i64, a: &Answer, now: DateTime<Utc>) -> Result<bool, EngineError> {
+    let bot = model::load_bot(tx, bot_id)?;
+    match asked(tx, &bot, now)? {
+        Some((shown, waiting)) if shown.cl_ord_id == a.cl_ord_id && shown.account_id == a.account_id => {
+            if !waiting {
+                tx.execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rust_placement.answer', json(?1)) WHERE id = ?2",
+                           params![json!({ "account_id": a.account_id, "order_id": a.order_id }).to_string(), bot_id])?;
             }
+            Ok(true)
         }
-    } else { resolution };
-    if let OperatorResolution::Placed(t) = &resolution {
-        // #710: where the account the intent was placed on keeps its venue ids.
-        let scope = match placed_account(&tx, &bot, &raw)? { Some(a) => crate::identity::order_scope_on(&tx, bot.id, a)?, None => crate::identity::order_scope(&tx, bot.id)? };
-        if crate::venue_ids::order_by_id(&tx, &scope, t)?.is_some() { return Err(EngineError::Data(format!("order {t} is already recorded"))); }
+        _ => Ok(false),
     }
-    let (label, txid, settlement) = match resolution {
-        OperatorResolution::Placed(txid) => { let id = write_accepted_order(&tx, &bot, &intent.plan, &txid, intent.at, intent.run.as_ref())?; ("placed", Some(txid), Settlement::Accepted(id)) }
-        OperatorResolution::NotPlaced => ("not_placed", None, Settlement::NotPlaced(Reason::Absent)),
+}
+
+/// The answer waiting with `bot`'s unresolved order.
+pub fn queued_answer(bot: &Bot) -> Option<Answer> {
+    let raw = bot.rust_placement()?;
+    let a = raw.get("answer").filter(|a| a.is_object())?;
+    Some(Answer { cl_ord_id: raw["cl_ord_id"].as_str()?.into(), account_id: a["account_id"].as_i64(), order_id: a["order_id"].as_str().map(str::to_string) })
+}
+
+/// An answer that settled nothing leaves its order, which stays unresolved, and says why (`event`).
+pub fn drop_answer(c: &Connection, bot_id: i64, a: &Answer, event: &str, now: DateTime<Utc>) -> Result<(), EngineError> {
+    model::locked(c, |c| {
+        if still_pending(c, bot_id, &a.cl_ord_id)? {
+            c.execute("UPDATE bots SET transient_data = json_remove(transient_data, '$.rust_placement.answer') WHERE id = ?1", [bot_id])?;
+        }
+        let bot = model::load_bot(c, bot_id)?;
+        model::log_activity(c, bot_id, event, Level::Warning, json!({ "cl_ord_id": a.cl_ord_id, "order_id": a.order_id, "venue": venue_name(c, &bot)? }), now)
+    })
+}
+
+/// The order settled by itself while the owner's answer waited: the answer does nothing, and that is said.
+fn answer_overtaken(tx: &Connection, bot_id: i64, now: DateTime<Utc>) -> Result<(), EngineError> {
+    match queued_answer(&model::load_bot(tx, bot_id)?) {
+        Some(a) => model::log_activity(tx, bot_id, "order_answer_stale", Level::Info, json!({ "cl_ord_id": a.cl_ord_id }), now),
+        None => Ok(()),
+    }
+}
+
+fn venue_name(c: &Connection, bot: &Bot) -> Result<String, EngineError> {
+    Ok(super::venue_rules::for_exchange(&model::exchange_type(c, bot)?).map(|r| r.name.to_string()).unwrap_or_default())
+}
+
+/// The bot and its unresolved order when `a` is about it and may be carried out now.
+fn answered(c: &Connection, bot_id: i64, a: &Answer, now: DateTime<Utc>) -> Result<Result<(Bot, Value), Settled>, EngineError> {
+    let bot = model::load_bot(c, bot_id)?;
+    let Some(raw) = bot.rust_placement().filter(|v| v["cl_ord_id"] == a.cl_ord_id.as_str()) else { return Ok(Err(Settled::Gone)) };
+    if placed_account(c, &bot, &raw)? != a.account_id { return Ok(Err(Settled::Gone)); }
+    if now < answerable_from(c, &bot, &raw)? { return Ok(Err(Settled::TooEarly)); }
+    Ok(Ok((bot, raw)))
+}
+
+/// `typed` as rows of `exchange_type` keep an order id on pair `symbol` (Hyperliquid: on `base`); None when it cannot be
+/// one there. It goes into a request path, so only an id's own characters pass.
+fn typed_order_id(exchange_type: &str, symbol: &str, base: &str, typed: &str) -> Option<String> {
+    use crate::venue::{binance::{BINANCE, BINANCE_US}, bingx::BINGX, bitget::BITGET, bitrue::BITRUE, bitvavo::BITVAVO, hyperliquid::HYPERLIQUID, mexc::MEXC, okx::OKX};
+    let prefix = match exchange_type {
+        BINANCE | BINANCE_US | MEXC | BITGET | BITVAVO | BINGX | BITRUE | OKX => format!("{symbol}-"),
+        HYPERLIQUID => format!("{base}-"),
+        _ => String::new(),
     };
-    set_intent(&tx, bot_id, None)?;
-    settle(&tx, bot_id, &intent, settlement, now)?;
-    // A signal bot has no schedule to defer; its marker is the user's to resolve (the bot page).
-    match intent.plan.kind {
-        TxKind::Regular => { if !intent.signal() && (intent.run.is_none() || intent_owned(&tx, &intent)?) { defer_to_next_checkpoint(&tx, &bot, now)?; } }
-        TxKind::Rebalance | TxKind::Liquidation | TxKind::Redeploy => {}
-    }
-    model::log_activity(&tx, bot_id, "placement_ambiguous", Level::Warning,
-        json!({ "error": "resolved by the operator", "resolution": label, "source": "operator", "cl_ord_id": intent.cl_ord_id, "order_id": txid }), now)?;
+    let id = typed.trim();
+    let id = id.strip_prefix(prefix.as_str()).unwrap_or(id);
+    if !(1..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return None; }
+    // "12x" and "012" would be read as order 12 by the adapters that send a number, and recorded under another name.
+    let digits = id.bytes().all(|b| b.is_ascii_digit());
+    if (digits && id.starts_with('0')) || (!digits && matches!(exchange_type, BINANCE | BINANCE_US | HYPERLIQUID | OKX)) { return None; }
+    // The exchanges that name orders by UUID write it in lower case.
+    let id = if id.contains('-') { uuid::Uuid::parse_str(id).map_or_else(|_| id.to_string(), |u| u.to_string()) } else { id.to_string() };
+    Some(format!("{prefix}{id}"))
+}
+
+/// Two spellings of one client order id: Hyperliquid's `0x` and OKX's form without dashes are the UUID's own digits.
+fn same_reference(a: &str, b: &str) -> bool {
+    let digits = |s: &str| s.trim_start_matches("0x").replace('-', "").to_lowercase();
+    digits(a) == digits(b)
+}
+
+/// Whether `state` is the order `intent` sent: its pair, its side, and the size that went out, in the unit it went out in.
+/// Where the exchange no longer states the ordered size, what was executed must fit in it.
+fn matches_sent(state: &OrderState, intent: &Intent, rules: &super::venue_rules::VenueRules) -> bool {
+    if !state.pair.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&intent.symbol)) || state.sell != (intent.plan.side == Side::Sell) { return false; }
+    let Ok(order) = intent.plan.to_order(intent.cl_ord_id.clone(), intent.deadline, rules) else { return false };
+    let Ok(sent) = BigDec::parse(&order.volume) else { return false };
+    let (stated, executed) = if order.quote_volume {
+        // Bybit names a market buy's quote amount `qty`, as every other size.
+        (if rules.exchange_type == crate::venue::bybit::BYBIT { &state.amount } else { &state.quote_amount }, state.quote_amount_exec.as_ref())
+    } else { (&state.amount, Some(&state.amount_exec)) };
+    match stated.as_ref().filter(|s| s.is_positive()) { Some(stated) => *stated == sent, None => executed.is_some_and(|e| *e <= sent) }
+}
+
+/// Asks the venue for order `id` and accepts it only when it is the one `intent` sent: it carries our client order id (or,
+/// where the answer names none, the venue finds that very order by it), and `matches_sent`.
+async fn read_named<V: Venue>(venue: &crate::venue::Handle<V>, raw: &Value, intent: &Intent, id: String) -> Result<Result<OrderState, Settled>, EngineError> {
+    let order = crate::venue::OrderRef { external_id: id, record: crate::venue::kucoin::record_of(raw) };
+    let found = match venue.order_result(&order, |_, _, _| Ok(true)).await.value { Ok((found, _)) => found, Err(_) => return Ok(Err(Settled::Unread)) };
+    let Some(state) = found.into_iter().find(|s| s.txid == order.external_id) else { return Ok(Err(Settled::Unread)) };
+    let ours = match &state.client_id {
+        Some(theirs) => same_reference(theirs, &intent.cl_ord_id),
+        None => {
+            let since = intent.at.checked_sub_signed(Duration::hours(1)).ok_or_else(super::schedule::time_range_error)?;
+            matches!(venue.recovery_result(raw, &intent.cl_ord_id, &intent.symbol, since).await.value, Ok(Some(s)) if s.txid == state.txid)
+        }
+    };
+    Ok(if ours && matches_sent(&state, intent, venue.rules()) { Ok(state) } else { Err(Settled::Mismatch) })
+}
+
+/// Carries out `a`: the one path of the bot page's answer and of `deltabadger resolve-placement`. Nothing is ever sent but
+/// reads, and only for "it was placed" is `venue` built and asked at all. The order the answer is about is checked before
+/// the read and again under the write lock, so an answer settles its own order once, and no other.
+pub async fn settle_answered<V: Venue>(c: &Connection, bot_id: i64, a: &Answer, venue: impl FnOnce(&Bot) -> Result<V, EngineError>, clock: &dyn Clock) -> Result<Settled, EngineError> {
+    let (bot, raw) = match answered(c, bot_id, a, clock.now())? { Ok(found) => found, Err(why) => return Ok(why) };
+    let found = match &a.order_id {
+        None => None,
+        Some(typed) => {
+            let mut intent = Intent::from_json(c, &bot, &raw, None)?;
+            let Some(id) = typed_order_id(&model::exchange_type(c, &bot)?, &intent.symbol, &intent.plan.ticker.base_code, typed) else { return Ok(Settled::Unread) };
+            let venue = crate::venue::Handle::for_bot(venue(&bot)?, c, &bot)?;
+            intent.credential_version = venue.producer();
+            match read_named(&venue, &raw, &intent, id).await? { Ok(state) => Some((state, intent.credential_version)), Err(why) => return Ok(why) }
+        }
+    };
+    let now = clock.now();
+    let tx = model::immediate(c)?;
+    let (bot, raw) = match answered(&tx, bot_id, a, now)? { Ok(found) => found, Err(why) => return Ok(why) };
+    let (settled, event) = match found {
+        Some((state, version)) => {
+            let fenced = model::check_credential_result(&tx, &version)?;
+            let intent = Intent::from_json(&tx, &bot, &raw, version)?;
+            // #710: where the account the intent was placed on keeps its venue ids.
+            let scope = match a.account_id { Some(account) => crate::identity::order_scope_on(&tx, bot_id, account)?, None => crate::identity::order_scope(&tx, bot_id)? };
+            if crate::venue_ids::order_by_id(&tx, &scope, &state.txid)?.is_some() { return Ok(Settled::Mismatch); }
+            (Settled::Placed(record_found(&tx, &fenced, &bot, &intent, &state.settled(now), now)?), "order_confirmed_placed")
+        }
+        None => {
+            let intent = Intent::from_json(&tx, &bot, &raw, None)?;
+            set_intent(&tx, bot_id, None)?;
+            settle(&tx, bot_id, &intent, Settlement::NotPlaced(Reason::Absent), now)?;
+            match intent.plan.kind {
+                TxKind::Regular if intent.signal() => super::signal::clear_marker(&tx, bot_id, &intent.cl_ord_id)?,
+                TxKind::Regular => { if intent.run.is_none() || intent_owned(&tx, &intent)? { defer_to_next_checkpoint(&tx, &bot, now)?; } }
+                TxKind::Rebalance | TxKind::Liquidation | TxKind::Redeploy => {}
+            }
+            (Settled::NotPlaced, "order_confirmed_not_placed")
+        }
+    };
+    model::log_activity(&tx, bot_id, event, Level::Info, json!({ "cl_ord_id": a.cl_ord_id, "order_id": a.order_id, "venue": venue_name(&tx, &bot)? }), now)?;
     tx.commit()?;
-    Ok(())
+    Ok(settled)
 }
 
 /// The rows and settings an order was sized from. Read again under the intent's write lock.
@@ -1262,5 +1416,23 @@ mod tests {
                 assert_eq!((t.requests().len(), matches!(sent, Sent::NotSent(_))), (sends, sends == 0), "{plan:?}: {sent:?}");
             }
         }
+    }
+
+    /// A typed id becomes the name the bot's rows keep on that venue, and can never leave its place in a request path.
+    #[test]
+    fn a_typed_order_id_is_named_as_the_venues_rows_are() {
+        for (venue, typed, stored) in [
+            ("Exchanges::Kraken", " OABC12-DEFGH-IJKLMN ", Some("OABC12-DEFGH-IJKLMN")), ("Exchanges::Alpaca", "9B1D2C3E-0000-4000-8000-00000000000A", Some("9b1d2c3e-0000-4000-8000-00000000000a")),
+            ("Exchanges::Binance", "28457", Some("BTC-USDT-28457")), ("Exchanges::Binance", "BTC-USDT-28457", Some("BTC-USDT-28457")), ("Exchanges::Mexc", "C02__4419", Some("BTC-USDT-C02__4419")),
+            ("Exchanges::Hyperliquid", "91490942", Some("BTC-91490942")), ("Exchanges::Bitvavo", "1be6d0df-d5dc-4b53-a250-3376f3b393e6", Some("BTC-USDT-1be6d0df-d5dc-4b53-a250-3376f3b393e6")),
+            ("Exchanges::Binance", "28457x", None), ("Exchanges::Okx", "028457", None), ("Exchanges::Coinbase", "../accounts", None), ("Exchanges::Coinbase", "a?b", None), ("Exchanges::Coinbase", "", None),
+        ] { assert_eq!(typed_order_id(venue, "BTC-USDT", "BTC", typed).as_deref(), stored, "{venue} {typed}"); }
+    }
+
+    #[test]
+    fn one_reference_in_every_spelling_the_venues_repeat_it_in() {
+        let ours = "9b1d2c3e-0000-4000-8000-00000000000a";
+        for theirs in [ours, "0x9b1d2c3e00004000800000000000000a", "9b1d2c3e00004000800000000000000a", "9B1D2C3E-0000-4000-8000-00000000000A"] { assert!(same_reference(theirs, ours), "{theirs}"); }
+        for other in ["", "9b1d2c3e-0000-4000-8000-00000000000b", "9b1d2c3e"] { assert!(!same_reference(other, ours), "{other}"); }
     }
 }

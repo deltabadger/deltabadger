@@ -2,7 +2,7 @@ mod common;
 use chrono::{DateTime, Duration, Utc};
 use common::seed::{self, BotSpec};
 use deltabadger::engine::amount::{self, Sizing};
-use deltabadger::engine::placement::{self, OperatorResolution, Recovery, Sent};
+use deltabadger::engine::placement::{self, Recovery, Sent, Settled};
 use deltabadger::engine::{model, FixedClock, SteppingClock};
 use deltabadger::v2::BigDec;
 use deltabadger::store::{self, Paths};
@@ -21,6 +21,10 @@ fn setup() -> (tempfile::TempDir, store::Opened, model::Bot, amount::OrderPlan) 
     (dir, o, bot, plan)
 }
 fn count(o: &store::Opened, sql: &str) -> i64 { o.primary.query_row(sql, [], |r| r.get(0)).unwrap() }
+/// Kraken's own answer for a market order of `vol` in the quote, still open.
+fn kraken(cl_ord_id: &str, side: &str, pair: &str, vol: &str) -> serde_json::Value {
+    json!({ "cl_ord_id": cl_ord_id, "status": "open", "price": "0", "vol": vol, "vol_exec": "0", "cost": "0", "oflags": "viqc", "descr": { "ordertype": "market", "price": "0", "type": side, "pair": pair } })
+}
 fn reload(o: &store::Opened, b: &model::Bot) -> model::Bot { model::load_bot(&o.primary, b.id).unwrap() }
 
 #[tokio::test(flavor = "current_thread")]
@@ -87,13 +91,16 @@ async fn a_rejection_writes_a_failed_row_with_krakens_errors_and_clears_the_inte
 #[tokio::test(flavor = "current_thread")]
 async fn an_operator_decision_resolves_an_intent_kraken_cannot_answer_for() {
     let (_d, o, bot, plan) = setup();
-    placement::begin(&o.primary, &bot, &plan, &FixedClock(t0())).unwrap();
-    placement::resolve_by_operator(&o.primary, bot.id, OperatorResolution::Placed("OTX-HUMAN".into()), t0()).unwrap();
+    let intent = placement::begin(&o.primary, &bot, &plan, &FixedClock(t0())).unwrap();
+    let venue = FakeVenue::new().order("OTX-HUMAN", kraken(&intent.cl_ord_id, "buy", "XBTEUR", "60"));
+    assert_eq!(common::settle(&o.primary, venue.clone(), bot.id, Some("OTX-HUMAN"), t0()).await, Settled::TooEarly, "the order may still be on its way");
+    let later = t0() + Duration::minutes(3);
+    assert!(matches!(common::settle(&o.primary, venue.clone(), bot.id, Some("OTX-HUMAN"), later).await, Settled::Placed(_)));
     assert_eq!(count(&o, "SELECT count(*) FROM transactions"), 1);
     assert!(reload(&o, &bot).rust_placement().is_none());
     let next: DateTime<Utc> = "2026-10-06T10:00:00Z".parse().unwrap();
     assert_eq!(reload(&o, &bot).rust_defer_until_us().unwrap(), Some(next.timestamp_micros()), "the wait for the next checkpoint is persisted");
-    assert!(placement::resolve_by_operator(&o.primary, bot.id, OperatorResolution::NotPlaced, t0()).is_err(), "nothing left to resolve");
+    assert_eq!(common::settle(&o.primary, venue, bot.id, None, later).await, Settled::Gone, "nothing left to resolve");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -115,12 +122,13 @@ async fn a_stale_snapshot_cannot_record_an_order_twice() {
 #[tokio::test(flavor = "current_thread")]
 async fn the_operator_cannot_record_a_blank_or_already_recorded_order_id() {
     let (_d, o, bot, plan) = setup();
-    placement::begin(&o.primary, &bot, &plan, &FixedClock(t0())).unwrap();
-    for blank in ["", "  "] {
-        assert!(placement::resolve_by_operator(&o.primary, bot.id, OperatorResolution::Placed(blank.into()), t0()).is_err());
+    let intent = placement::begin(&o.primary, &bot, &plan, &FixedClock(t0())).unwrap();
+    let (venue, later) = (FakeVenue::new().order("OTX-DUP", kraken(&intent.cl_ord_id, "buy", "XBTEUR", "60")), t0() + Duration::minutes(3));
+    for no_id in ["", "  ", "../0/private/Balance", "a b"] {
+        assert_eq!(common::settle(&o.primary, venue.clone(), bot.id, Some(no_id), later).await, Settled::Unread);
     }
     o.primary.execute("INSERT INTO transactions (bot_id, exchange_id, external_id, status, created_at, updated_at) SELECT id, exchange_id, 'OTX-DUP', 0, '2026-09-30 11:00:00', '2026-09-30 11:00:00' FROM bots WHERE id = ?1", [bot.id]).unwrap();
-    assert!(placement::resolve_by_operator(&o.primary, bot.id, OperatorResolution::Placed("OTX-DUP".into()), t0()).is_err());
+    assert_eq!(common::settle(&o.primary, venue, bot.id, Some("OTX-DUP"), later).await, Settled::Mismatch);
     assert_eq!(count(&o, "SELECT count(*) FROM transactions"), 1);
     assert!(reload(&o, &bot).rust_placement().is_some(), "nothing was written");
 }
@@ -181,21 +189,24 @@ async fn a_basket_legs_intent_names_its_own_ticker_and_is_recorded_on_it() {
     assert_eq!((asset, base.as_str(), exec), (eth, "ETH", 18.0));
 }
 
-#[test]
-fn a_legacy_intent_without_base_asset_id_still_resolves() {
+#[tokio::test(flavor = "current_thread")]
+async fn a_legacy_intent_without_base_asset_id_still_resolves() {
     let (_d, o, bot, plan) = setup();
     placement::begin(&o.primary, &bot, &plan, &FixedClock(t0())).unwrap();
     o.primary.execute("UPDATE bots SET transient_data = json_remove(transient_data, '$.rust_placement.base_asset_id') WHERE id = ?1", [bot.id]).unwrap();
-    placement::resolve_by_operator(&o.primary, bot.id, OperatorResolution::NotPlaced, t0()).unwrap();
+    assert_eq!(common::settle(&o.primary, FakeVenue::new(), bot.id, None, t0() + Duration::minutes(3)).await, Settled::NotPlaced);
     assert!(reload(&o, &bot).rust_placement().is_none());
+    assert!(reload(&o, &bot).rust_defer_until_us().unwrap().is_some(), "nothing is placed before the next checkpoint");
 }
 
-#[test]
-fn an_intent_naming_another_venues_ticker_is_unreadable() {
+#[tokio::test(flavor = "current_thread")]
+async fn an_intent_naming_another_venues_ticker_is_unreadable() {
     let (_d, o, bot, plan) = setup();
     placement::begin(&o.primary, &bot, &plan, &FixedClock(t0())).unwrap();
     o.primary.execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rust_placement.ticker_id', 999999) WHERE id = ?1", [bot.id]).unwrap();
-    match placement::resolve_by_operator(&o.primary, bot.id, OperatorResolution::NotPlaced, t0()) {
+    let raw = reload(&o, &bot).rust_placement().unwrap();
+    let answer = placement::Answer { cl_ord_id: raw["cl_ord_id"].as_str().unwrap().into(), account_id: raw["account_id"].as_i64(), order_id: None };
+    match placement::settle_answered(&o.primary, bot.id, &answer, |_| Ok(FakeVenue::new()), &FixedClock(t0() + Duration::minutes(3))).await {
         Err(deltabadger::engine::EngineError::Data(m)) => assert!(m.contains("rust_placement"), "{m}"),
         other => panic!("{other:?}"),
     }
@@ -592,4 +603,20 @@ async fn an_intent_from_before_accounts_is_the_first_accounts() {
     assert!(matches!(placement::recover(c, &venue, &reload(&o, &bot), &FixedClock(t0() + Duration::hours(2))).await.unwrap(), Recovery::Recorded(_)));
     let order: i64 = c.query_row("SELECT id FROM transactions WHERE bot_id = ?1", [bot.id], |r| r.get(0)).unwrap();
     assert_eq!(Account::of_order(c, order).unwrap(), Some(first));
+}
+
+/// An answer that names no client order id proves nothing by itself: the venue must find the same order by ours.
+#[tokio::test(flavor = "current_thread")]
+async fn an_order_whose_answer_names_no_reference_must_be_the_one_found_by_ours() {
+    for (found, settled) in [("OTX-1", true), ("OTX-OTHER", false)] {
+        let (_d, o, bot, plan) = setup();
+        let mut raw = kraken("", "buy", "XBTEUR", "60");
+        raw.as_object_mut().unwrap().remove("cl_ord_id");
+        let venue = FakeVenue::new().next_add(AddOutcome::AmbiguousPlaced(found.into())).order("OTX-1", raw.clone()).order("OTX-OTHER", raw);
+        let intent = placement::begin(&o.primary, &bot, &plan, &FixedClock(t0())).unwrap();
+        assert!(matches!(placement::send(&o.primary, &venue, &intent, &FixedClock(t0())).await.unwrap(), Sent::Ambiguous(_)));
+        let got = common::settle(&o.primary, venue.clone(), bot.id, Some("OTX-1"), t0() + Duration::minutes(3)).await;
+        assert_eq!((matches!(got, Settled::Placed(_)), got == Settled::Mismatch), (settled, !settled), "{found}: {got:?}");
+        assert_eq!((count(&o, "SELECT count(*) FROM transactions"), venue.sent().len()), (i64::from(settled), 1));
+    }
 }

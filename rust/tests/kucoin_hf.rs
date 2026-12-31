@@ -1393,10 +1393,10 @@ async fn r04_refusals_write_nothing() {
 /// R04: `resolve-placement` settles only an intent: for an HF row that is no longer one, it refuses.
 #[tokio::test(flavor = "current_thread")]
 async fn r04_resolve_placement_refuses_an_hf_row() {
-    use deltabadger::engine::placement::{self, OperatorResolution};
-    let (_dir, o, bot, _t, _v, id, ext) = placed("KEY-A", false).await;
+    use deltabadger::engine::placement::Settled;
+    let (_dir, o, bot, _t, v, id, ext) = placed("KEY-A", false).await;
     let before = snapshot(&o.primary);
-    assert!(placement::resolve_by_operator(&o.primary, bot.id, OperatorResolution::Placed(ext), at("2026-10-30T13:00:00Z")).is_err());
+    assert_eq!(common::settle(&o.primary, &v, bot.id, Some(&ext), at("2026-10-30T13:00:00Z")).await, Settled::Gone);
     assert_eq!(snapshot(&o.primary), before);
     assert_eq!(row_exec(&o.primary, id).0, Some(0));
 }
