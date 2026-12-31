@@ -472,11 +472,11 @@ fn isins(r: &Value) -> Option<String> {
 /// Every other exchange keeps its pairs: an ISIN also changes after a reverse split or a move of domicile.
 fn stop_changed_isin(c: &Connection, row: &[Sql]) -> R<()> {
     let brokers = crate::venue::registry::own_listings();
-    let (Some(external_id), Some(isin @ Sql::Text(_)), false) = (row.first(), row.get(7), brokers.is_empty()) else { return Ok(()) };
+    let (Some(Sql::Text(external_id)), Some(isin @ Sql::Text(_)), false) = (row.first(), row.get(7), brokers.is_empty()) else { return Ok(()) };
     let types = brokers.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", ");
     let n = c.prepare_cached(&format!("UPDATE tickers SET available = 0 WHERE available = 1 AND exchange_id IN (SELECT id FROM exchanges WHERE type IN ({types})) \
         AND base_asset_id = (SELECT id FROM assets WHERE external_id = ?1 AND isin IS NOT NULL AND isin != ?2)")).map_err(sql)?.execute(params![external_id, isin]).map_err(sql)?;
-    if n > 0 { crate::engine::log(&format!("[jobs] the ISIN of {external_id:?} changed: {n} pairs are not bought any more until their owner picks the share again")); }
+    if n > 0 { crate::engine::log(&format!("[jobs] the ISIN of {external_id} changed: {n} pairs are not bought any more until their owner picks the share again")); }
     Ok(())
 }
 
