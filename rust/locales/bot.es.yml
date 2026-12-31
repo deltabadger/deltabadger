@@ -154,6 +154,15 @@ es:
                     continue: 'Continuar con el programa original'
                     info_html: 'Todavía te quedan <b>%{time}</b> hasta la siguiente orden. Puedes saltártela y ejecutar la siguiente orden inmediatamente, o continuar con la cuenta atrás original.'
                     skip: Saltarlo
+        unknown_order:
+            buy: "%{exchange} nunca confirmó la orden de compra de %{base} del %{time}. El bot espera a que digas qué pasó."
+            sell: "%{exchange} nunca confirmó la orden de venta de %{base} del %{time}. El bot espera a que digas qué pasó."
+            order_id: "ID de la orden en %{exchange}"
+            placed: "Se realizó"
+            not_placed: "No se realizó"
+            confirm: "Revisa antes tus órdenes en %{exchange}. Continúa solo si esta orden no aparece allí."
+            checking: "Estamos procesando tu respuesta…"
+            invalid: "Introduce el ID de la orden tal como lo muestra %{exchange}."
         signal:
             trade: "Operar"
             spending: "gastando"

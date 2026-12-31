@@ -818,6 +818,11 @@ es:
             signal_expired: "Señal descartada — esperó demasiado en la cola"
             signal_ignored: "Señal ignorada — el bot se detuvo o la regla se desactivó antes de ejecutarla"
             signal_placement_resolved: "Orden sin confirmar desbloqueada manualmente"
+            order_confirmed_placed: "La orden sin confirmar se encontró en %{exchange} y se ha añadido"
+            order_confirmed_not_placed: "Orden sin confirmar marcada como no realizada"
+            order_answer_unread: "No se ha encontrado esa orden en %{exchange}. Revisa el ID e inténtalo de nuevo"
+            order_answer_mismatch: "La orden con ese ID en %{exchange} no es la que envió este bot. No se ha cambiado nada"
+            order_answer_stale: "Esta orden ya estaba resuelta. Tu respuesta no ha cambiado nada"
         transactions:
             bought: 'Comprado %{amount} %{base} por %{quote_amount} %{quote}'
             sold: 'Vendido %{amount} %{base} por %{quote_amount} %{quote}'

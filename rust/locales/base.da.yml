@@ -825,6 +825,11 @@ da:
             signal_expired: "Signal kasseret — det ventede for længe i køen"
             signal_ignored: "Signal ignoreret — botten var stoppet, eller reglen var slået fra, inden det nåede at køre"
             signal_placement_resolved: "Ubekræftet ordre frigivet manuelt"
+            order_confirmed_placed: "Den ubekræftede ordre blev fundet hos %{exchange} og tilføjet"
+            order_confirmed_not_placed: "Ubekræftet ordre markeret som ikke afgivet"
+            order_answer_unread: "Ordren blev ikke fundet hos %{exchange}. Tjek ordre-ID'et, og prøv igen"
+            order_answer_mismatch: "Ordren med det ID hos %{exchange} er ikke den, botten sendte. Intet blev ændret"
+            order_answer_stale: "Ordren var allerede afklaret. Dit svar ændrede ikke noget"
         # TODO: translate transactions (English placeholders)
         transactions:
             bought: 'Bought %{amount} %{base} for %{quote_amount} %{quote}'

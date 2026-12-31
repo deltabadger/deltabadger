@@ -152,6 +152,15 @@ de:
                     continue: 'Mit ursprünglichem Plan fortfahren'
                     info_html: 'Du hast noch <b>%{time}</b> bis zur nächsten Order. Du kannst diese überspringen und die nächste Order Auftrag sofort ausführen oder den ursprünglichen Countdown fortsetzen.'
                     skip: Überspringen
+        unknown_order:
+            buy: "%{exchange} hat die Kauforder für %{base} vom %{time} nie bestätigt. Der Bot wartet, bis du sagst, was passiert ist."
+            sell: "%{exchange} hat die Verkaufsorder für %{base} vom %{time} nie bestätigt. Der Bot wartet, bis du sagst, was passiert ist."
+            order_id: "Order-ID bei %{exchange}"
+            placed: "Sie wurde platziert"
+            not_placed: "Sie wurde nicht platziert"
+            confirm: "Prüfe zuerst deine Orders bei %{exchange}. Fahre nur fort, wenn diese Order dort nicht steht."
+            checking: "Deine Antwort wird verarbeitet…"
+            invalid: "Gib die Order-ID so ein, wie %{exchange} sie anzeigt."
         signal:
             trade: "Handeln"
             spending: "ausgeben"

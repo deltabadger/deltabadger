@@ -370,6 +370,8 @@ impl<'a> Rows<'a> {
             "liquidation_batch_cut_short" =>event(&log.event, &[("bases", Arg::Text(&detail("bases")))]),
             "orders_below_minimum" => event(&log.event, &[("count", Arg::Count(log.details.get("count").and_then(Value::as_i64).unwrap_or(0))), ("bases", Arg::Text(&detail("bases")))]),
             "wash_sale_locked" => event(&log.event, &[("base", Arg::Text(&detail("base"))), ("until", Arg::Text(&detail("until")))]),
+            // The owner's answer about an order whose reply was lost, and what came of it (engine::run::run_answers).
+            "order_confirmed_placed" | "order_answer_unread" | "order_answer_mismatch" => event(&log.event, &[("exchange", Arg::Text(&detail("venue")))]),
             "order_abandoned" => event(&log.event, &[("order_id", Arg::Text(&detail("order_id")))]),
             // The previous account's orders (engine::polling::UNVERIFIED_KEY); their ids stay in the details, for the logs.
             "orders_cancelled_new_key" => event(&log.event, &[]),

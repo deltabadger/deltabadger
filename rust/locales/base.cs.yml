@@ -833,6 +833,11 @@ cs:
             signal_expired: "Signál zahozen — čekal ve frontě příliš dlouho"
             signal_ignored: "Signál ignorován — bot byl zastaven nebo pravidlo vypnuto dřív, než se stihl zpracovat"
             signal_placement_resolved: "Nepotvrzený příkaz ručně uvolněn"
+            order_confirmed_placed: "Nepotvrzený příkaz byl nalezen na %{exchange} a přidán"
+            order_confirmed_not_placed: "Nepotvrzený příkaz označen jako nezadaný"
+            order_answer_unread: "Tento příkaz se na %{exchange} nenašel. Zkontrolujte ID a zkuste to znovu"
+            order_answer_mismatch: "Příkaz s tímto ID na %{exchange} není ten, který odeslal tento bot. Nic se nezměnilo"
+            order_answer_stale: "Tento příkaz už byl vyřešen. Vaše odpověď nic nezměnila"
         # TODO: translate transactions (English placeholders)
         transactions:
             bought: 'Bought %{amount} %{base} for %{quote_amount} %{quote}'

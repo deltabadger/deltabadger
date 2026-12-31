@@ -825,6 +825,11 @@ sv:
             signal_expired: "Signalen förkastades — den låg för länge i kön"
             signal_ignored: "Signalen ignorerades — boten stoppades eller regeln stängdes av innan den hann köras"
             signal_placement_resolved: "Obekräftad order frigjord manuellt"
+            order_confirmed_placed: "Den obekräftade ordern hittades hos %{exchange} och lades till"
+            order_confirmed_not_placed: "Obekräftad order markerad som inte lagd"
+            order_answer_unread: "Ordern hittades inte hos %{exchange}. Kontrollera order-ID:t och försök igen"
+            order_answer_mismatch: "Ordern med det ID:t hos %{exchange} är inte den som boten skickade. Inget ändrades"
+            order_answer_stale: "Ordern var redan utredd. Ditt svar ändrade ingenting"
         # TODO: translate transactions (English placeholders)
         transactions:
             bought: 'Bought %{amount} %{base} for %{quote_amount} %{quote}'

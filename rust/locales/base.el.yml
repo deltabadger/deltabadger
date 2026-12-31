@@ -825,6 +825,11 @@ el:
             signal_expired: "Το σήμα απορρίφθηκε — περίμενε πολλή ώρα στην ουρά"
             signal_ignored: "Το σήμα αγνοήθηκε — το bot είχε σταματήσει ή ο κανόνας είχε απενεργοποιηθεί πριν εκτελεστεί"
             signal_placement_resolved: "Η μη επιβεβαιωμένη εντολή αποδεσμεύτηκε χειροκίνητα"
+            order_confirmed_placed: "Η μη επιβεβαιωμένη εντολή βρέθηκε στο %{exchange} και προστέθηκε"
+            order_confirmed_not_placed: "Η μη επιβεβαιωμένη εντολή σημειώθηκε ως μη καταχωρισμένη"
+            order_answer_unread: "Η εντολή δεν βρέθηκε στο %{exchange}. Ελέγξτε το ID και δοκιμάστε ξανά"
+            order_answer_mismatch: "Η εντολή με αυτό το ID στο %{exchange} δεν είναι αυτή που έστειλε το bot. Δεν άλλαξε τίποτα"
+            order_answer_stale: "Αυτή η εντολή είχε ήδη διευθετηθεί. Η απάντησή σας δεν άλλαξε τίποτα"
         # TODO: translate transactions (English placeholders)
         transactions:
             bought: 'Bought %{amount} %{base} for %{quote_amount} %{quote}'

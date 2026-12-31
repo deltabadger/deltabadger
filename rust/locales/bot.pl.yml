@@ -154,6 +154,15 @@ pl:
                     continue: 'Kontynuuj zgodnie z planem'
                     info_html: 'Do następnego zlecenia pozostało jeszcze <b>%{time}</b>. Możesz je pominąć i od razu wykonać następne lub kontynuować oryginalne odliczanie.'
                     skip: Omiń
+        unknown_order:
+            buy: "%{exchange} nie potwierdza zlecenia kupna %{base} z %{time}. Bot czeka, aż powiesz, co się z nim stało."
+            sell: "%{exchange} nie potwierdza zlecenia sprzedaży %{base} z %{time}. Bot czeka, aż powiesz, co się z nim stało."
+            order_id: "ID zlecenia na %{exchange}"
+            placed: "Zostało złożone"
+            not_placed: "Nie zostało złożone"
+            confirm: "Najpierw sprawdź swoje zlecenia na %{exchange}. Kontynuuj tylko wtedy, gdy tego zlecenia tam nie ma."
+            checking: "Przetwarzamy Twoją odpowiedź…"
+            invalid: "Wpisz ID zlecenia tak, jak pokazuje je %{exchange}."
         signal:
             trade: "Handluj"
             spending: "wydając"

@@ -154,6 +154,15 @@ da:
                     continue: "Fortsæt oprindelig tidsplan"
                     info_html: "Der er stadig <b>%{time}</b> tilbage til næste ordre. Du kan springe den over og udføre næste ordre med det samme, eller fortsætte den oprindelige nedtælling."
                     skip: "Spring over"
+        unknown_order:
+            buy: "%{exchange} bekræftede aldrig købsordren på %{base} fra %{time}. Botten venter, til du siger, hvad der skete."
+            sell: "%{exchange} bekræftede aldrig salgsordren på %{base} fra %{time}. Botten venter, til du siger, hvad der skete."
+            order_id: "Ordre-ID hos %{exchange}"
+            placed: "Den blev afgivet"
+            not_placed: "Den blev ikke afgivet"
+            confirm: "Tjek først dine ordrer hos %{exchange}. Fortsæt kun, hvis ordren ikke er der."
+            checking: "Dit svar behandles…"
+            invalid: "Indtast ordre-ID'et, som %{exchange} viser det."
         signal:
             trade: "Handl"
             spending: "brug"

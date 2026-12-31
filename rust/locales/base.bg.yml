@@ -825,6 +825,11 @@ bg:
             signal_expired: "Сигналът е отхвърлен — престоя твърде дълго в опашката"
             signal_ignored: "Сигналът е игнориран — ботът или правилото бяха спрени, преди да бъде обработен"
             signal_placement_resolved: "Непотвърдената поръчка е изчистена ръчно"
+            order_confirmed_placed: "Непотвърдената поръчка беше намерена в %{exchange} и добавена"
+            order_confirmed_not_placed: "Непотвърдената поръчка е отбелязана като неподадена"
+            order_answer_unread: "Тази поръчка не беше намерена в %{exchange}. Проверете ID и опитайте отново"
+            order_answer_mismatch: "Поръчката с това ID в %{exchange} не е тази, която е изпратил този бот. Нищо не е променено"
+            order_answer_stale: "Тази поръчка вече е изяснена. Отговорът ви не промени нищо"
         # TODO: translate transactions (English placeholders)
         transactions:
             bought: 'Bought %{amount} %{base} for %{quote_amount} %{quote}'

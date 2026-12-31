@@ -154,6 +154,15 @@ sv:
                     continue: "Fortsätt ursprungligt schema"
                     info_html: "Det är <b>%{time}</b> kvar till nästa order. Du kan hoppa över den och köra nästa order direkt, eller fortsätta den ursprungliga nedräkningen."
                     skip: "Hoppa över"
+        unknown_order:
+            buy: "%{exchange} bekräftade aldrig köpordern för %{base} från %{time}. Boten väntar tills du säger vad som hände."
+            sell: "%{exchange} bekräftade aldrig säljordern för %{base} från %{time}. Boten väntar tills du säger vad som hände."
+            order_id: "Order-ID hos %{exchange}"
+            placed: "Den lades"
+            not_placed: "Den lades inte"
+            confirm: "Kontrollera först dina ordrar hos %{exchange}. Fortsätt bara om ordern inte finns där."
+            checking: "Ditt svar behandlas…"
+            invalid: "Ange order-ID:t så som %{exchange} visar det."
         signal:
             trade: "Handel"
             spending: "för"

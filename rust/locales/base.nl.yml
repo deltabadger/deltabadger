@@ -817,6 +817,11 @@ nl:
             signal_expired: "Signaal vervallen — het stond te lang in de wachtrij"
             signal_ignored: "Signaal genegeerd — de bot was gestopt of de regel uitgeschakeld voordat het werd uitgevoerd"
             signal_placement_resolved: "Onbevestigde order handmatig vrijgegeven"
+            order_confirmed_placed: "De onbevestigde order is gevonden bij %{exchange} en toegevoegd"
+            order_confirmed_not_placed: "Onbevestigde order gemarkeerd als niet geplaatst"
+            order_answer_unread: "Die order is niet gevonden bij %{exchange}. Controleer het order-ID en probeer het opnieuw"
+            order_answer_mismatch: "De order met dat ID bij %{exchange} is niet de order die deze bot heeft verstuurd. Er is niets gewijzigd"
+            order_answer_stale: "Deze order was al afgehandeld. Je antwoord heeft niets gewijzigd"
         transactions:
             bought: 'Gekocht %{amount} %{base} voor %{quote_amount} %{quote}'
             sold: 'Verkocht %{amount} %{base} voor %{quote_amount} %{quote}'

@@ -26,7 +26,7 @@ pub(super) fn owner_ctx(app: &App, owner: User) -> Ctx {
 pub fn render(c: &Connection, app: &App, event: &EngineEvent) -> Result<Vec<(String, String)>, WebError> {
     let bot_id = match event {
         EngineEvent::StatusChanged { bot_id } | EngineEvent::TickEnded { bot_id } | EngineEvent::OrderRecorded { bot_id, .. } | EngineEvent::OrderWritten { bot_id, .. }
-        | EngineEvent::SignalMarkerChanged { bot_id } | EngineEvent::Reversed { bot_id } | EngineEvent::Recomposed { bot_id } | EngineEvent::ConditionInfo { bot_id, .. } => *bot_id,
+        | EngineEvent::SignalMarkerChanged { bot_id } | EngineEvent::OrderAnswered { bot_id } | EngineEvent::Reversed { bot_id } | EngineEvent::Recomposed { bot_id } | EngineEvent::ConditionInfo { bot_id, .. } => *bot_id,
         _ => return Ok(vec![]),
     };
     let owner: Option<i64> = OptionalExtension::optional(c.query_row("SELECT user_id FROM bots WHERE id = ?1", [bot_id], |r| r.get(0)))?;
@@ -77,10 +77,11 @@ pub fn render(c: &Connection, app: &App, event: &EngineEvent) -> Result<Vec<(Str
             }
             out
         }
+        EngineEvent::OrderAnswered { .. } => super::unknown_order::streams(c, &ctx, &bot, &owner.time_zone)?,
         // Bots::Signal#broadcast_unresolved_placement: on the bot's own page, without the rule widgets (their webhook URL
         // needs a request).
         EngineEvent::SignalMarkerChanged { .. } if bot.kind == super::Kind::Signal =>
-            vec![(super::page::page_stream(&bot), super::signal::unresolved_broadcast(&ctx, &bot))],
+            vec![(super::page::page_stream(&bot), super::signal::unresolved_broadcast(c, &ctx, &bot)?)],
         // Bot#broadcast_price_limit_info_update: the info as its fetch left it, in the job's locale (the request's, else the
         // owner's), into the status line of that side's rule (D-INFO-SIDE: settings::info_target); nothing while that rule
         // is off (the partial's guard) or the page has no line for the side.
