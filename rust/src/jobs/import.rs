@@ -456,7 +456,56 @@ fn stock_category(v: &Value) -> Option<&'static str> { matches!(v.as_str(), Some
 pub fn plan_stock_assets(rows: &[Value], public_url: &str) -> Vec<Vec<Sql>> {
     rows.iter().filter_map(|r| stock_category(&r["type"]).map(|category| vec![
         text(string(&r["external_id"])), text(string(&r["symbol"])), text(string(&r["name"])), Sql::Text(category.into()),
-        text(string(&r["type"])), text(string(&r["color"])), text(image_url(r, public_url))])).collect()
+        text(string(&r["type"])), text(string(&r["color"])), text(image_url(r, public_url)), text(isins(r))])).collect()
+}
+
+/// `assets.isin`: the row's ISINs, sorted; comma-joined when data-api names several (after a change it lists the new one
+/// beside the old).
+fn isins(r: &Value) -> Option<String> {
+    let found: std::collections::BTreeSet<String> = r["identifiers"].as_array().into_iter().flatten().filter(|i| i["scheme"] == "isin")
+        .filter_map(|i| i["value"].as_str()).map(|v| v.trim().to_uppercase()).filter(|v| !v.is_empty()).collect();
+    (!found.is_empty()).then(|| found.into_iter().collect::<Vec<_>>().join(","))
+}
+
+/// Before an asset's known ISIN becomes another one: its pairs on the brokers that list their shares themselves become
+/// unavailable, since the row can now be another company under a reused symbol (`broker_listings`: the owner picks it again).
+/// Every other exchange keeps its pairs: an ISIN also changes after a reverse split or a move of domicile.
+fn stop_changed_isin(c: &Connection, row: &[Sql]) -> R<()> {
+    let brokers = crate::venue::registry::own_listings();
+    let (Some(external_id), Some(isin @ Sql::Text(_)), false) = (row.first(), row.get(7), brokers.is_empty()) else { return Ok(()) };
+    let types = brokers.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", ");
+    let n = c.prepare_cached(&format!("UPDATE tickers SET available = 0 WHERE available = 1 AND exchange_id IN (SELECT id FROM exchanges WHERE type IN ({types})) \
+        AND base_asset_id = (SELECT id FROM assets WHERE external_id = ?1 AND isin IS NOT NULL AND isin != ?2)")).map_err(sql)?.execute(params![external_id, isin]).map_err(sql)?;
+    if n > 0 { crate::engine::log(&format!("[jobs] the ISIN of {external_id:?} changed: {n} pairs are not bought any more until their owner picks the share again")); }
+    Ok(())
+}
+
+/// `assets.country_exchange`: the active listing ("NASDAQ:AAPL": exchange and symbol together) of each stock in data-api's
+/// Alpaca listings. A stock with two is kept without one, and so is one a complete feed (`whole`) no longer lists. What
+/// changed, as (asset id, listing).
+pub fn plan_active_listings(c: &Connection, listings: &[Value], whole: bool) -> R<Vec<(i64, Option<String>)>> {
+    let mut active: HashMap<&str, Option<&str>> = HashMap::new();
+    for l in listings.iter().filter(|l| l["trading_enabled"] != Value::Bool(false)) {
+        let (Some(asset), Some(id)) = (l["base_external_id"].as_str(), l["listing_id"].as_str().filter(|id| id.contains(':'))) else { continue };
+        active.entry(asset).and_modify(|held| if *held != Some(id) { *held = None }).or_insert(Some(id));
+    }
+    let named: HashSet<&str> = listings.iter().filter_map(|l| l["base_external_id"].as_str()).collect();
+    let mut s = c.prepare("SELECT id, external_id, country_exchange FROM assets WHERE category = 'Stock' ORDER BY id").map_err(sql)?;
+    let rows: Vec<(i64, String, Option<String>)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql)?.collect::<Result<_, _>>().map_err(sql)?;
+    Ok(rows.into_iter().filter(|(_, ext, _)| whole || named.contains(ext.as_str())).filter_map(|(id, ext, was)| {
+        let now = active.get(ext.as_str()).copied().flatten().map(String::from);
+        (now != was).then_some((id, now))
+    }).collect())
+}
+
+/// Publishes `plan_active_listings` in units, each first checking `fence` when given. No bot reads the column.
+pub async fn import_active_listings(db: &Db, rows: Vec<(i64, Option<String>)>, fence: Option<Fence>) -> R<()> {
+    publish_fenced(db, "listings", chunks(&rows), fence, |c, rows: Vec<(i64, Option<String>)>| {
+        for (id, listing) in rows {
+            c.prepare_cached("UPDATE assets SET country_exchange = ?1 WHERE id = ?2").map_err(sql)?.execute(params![listing, id]).map_err(sql)?;
+        }
+        Ok(Touched::None)
+    }).await
 }
 
 /// Publishes the stock assets in units of CHUNK, each first checking `fence` when given; nothing to write is no write.
@@ -465,10 +514,11 @@ pub async fn import_stock_assets(db: &Db, rows: Vec<Vec<Sql>>, now: DateTime<Utc
     publish_fenced(db, "stock assets", chunks(&rows), fence, move |c, rows: Vec<Vec<Sql>>| {
         let mut ids = vec![];
         for r in rows {
-            ids.push(c.prepare_cached("INSERT INTO assets (external_id, symbol, name, category, instrument_type, color, image_url, created_at, updated_at) \
-                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) ON CONFLICT (external_id) DO UPDATE SET symbol = excluded.symbol, \
+            stop_changed_isin(c, &r)?;
+            ids.push(c.prepare_cached("INSERT INTO assets (external_id, symbol, name, category, instrument_type, color, image_url, isin, created_at, updated_at) \
+                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9) ON CONFLICT (external_id) DO UPDATE SET symbol = excluded.symbol, \
                        name = excluded.name, category = excluded.category, instrument_type = excluded.instrument_type, color = excluded.color, \
-                       image_url = excluded.image_url, created_at = excluded.created_at, updated_at = excluded.updated_at RETURNING id").map_err(sql)?
+                       image_url = excluded.image_url, isin = coalesce(excluded.isin, isin), created_at = excluded.created_at, updated_at = excluded.updated_at RETURNING id").map_err(sql)?
                 .query_row(params_from_iter(r.into_iter().chain([Sql::Text(t.clone())])), |r| r.get(0)).map_err(sql)?);
         }
         Ok(Touched::Assets(ids))

@@ -195,8 +195,14 @@ pub fn stock_types() -> Vec<&'static str> { types(|r| r.stocks).into_iter().chai
 /// A stock broker this build serves (`Row::stocks`).
 pub fn stock_broker(exchange_type: &str) -> bool { row(exchange_type).is_some_and(|r| r.stocks) }
 
+/// The stock brokers that list their shares themselves (`jobs::broker_listings`): all but Alpaca, whose listings are data-api's.
+pub fn own_listings() -> Vec<&'static str> { types(|r| r.stocks && r.exchange_type != crate::sync::ALPACA) }
+
 /// Whether a venue's rows are a stock venue's (`stock_types`).
 pub fn stock_type(exchange_type: &str) -> bool { exchange_type == crate::engine::retired::IBKR || stock_broker(exchange_type) }
+
+/// Whether its key's passphrase is the Paper/Live switch (`Row::paper_live`).
+pub fn paper_live(exchange_type: &str) -> bool { row(exchange_type).is_some_and(|r| r.paper_live) }
 
 /// `stock_types` as a SQL list.
 pub fn stock_types_sql() -> String { stock_types().iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", ") }
@@ -229,6 +235,7 @@ mod tests {
         }
         assert!(!stock_broker("Exchanges::Ibkr"), "no bot runs there; its history is a stock venue's");
         assert!(stock_type("Exchanges::Ibkr") && !stock_type("Exchanges::Bitmart"));
+        assert_eq!(own_listings(), [TEST_BROKER.exchange_type], "no released venue");
         assert_eq!((TEST_BROKER.stocks, TEST_BROKER.sells), (true, false));
         for r in rows().filter(|r| !r.sells) { assert!(!r.withdraws && r.withdrawals.is_none() && r.stocks, "{}: a buy-only broker withdraws nothing", r.exchange_type); }
     }

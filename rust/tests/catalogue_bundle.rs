@@ -376,3 +376,44 @@ async fn after_a_handback_a_v2_refresh_counts_for_a_catalogue_fed_source() {
     let line = staleness::report(&c, now).unwrap().into_iter().find(|l| l.starts_with("Alpaca crypto tickers")).unwrap();
     assert!(!line.contains("STALE") && line.contains("49h bound"), "{line}");
 }
+
+/// Installs that imported this revision before the ISIN and the listing were kept: the unchanged revision is imported once
+/// more, by the job that reads it anyway (no request of its own), again after a failed try, and then never again.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unchanged_revision_is_imported_once_more_for_its_isins_and_listings() {
+    let (d, _) = install();
+    let [mut assets, mut listings] = stocks(1, T1);
+    for (i, row) in assets.1["data"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let ids = row["identifiers"].as_array_mut().unwrap();
+        if i != 1 { ids.push(json!({ "scheme": "isin", "value": format!("US{i:010}") })); }
+        if i == 2 { ids.push(json!({ "scheme": "isin", "value": "CA0000000001" })); }
+    }
+    listings.1["data"][3]["trading_enabled"] = json!(false);
+    bundle(&d, &snapshot(&[assets, listings, crypto(1, T1)]));
+    let remote = Remote::default();
+    assert_eq!(run(&d, reference::BOOTSTRAP, &[], &remote, RUN).await.last_error, None);
+    let kept = |n: i64| primary(&d).query_row("SELECT isin, country_exchange FROM assets WHERE external_id = ?1", [format!("AAA{n}.US")], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    let all = || {
+        let (us, both): (Option<String>, Option<String>) = (Some("US0000000000".into()), Some("CA0000000001,US0000000002".into()));
+        let listed = |n: i64| Some(format!("NASDAQ:AAA{n}"));
+        (kept(0), kept(1), kept(2), kept(3)) == ((us, listed(0)), (None, listed(1)), (both, listed(2)), (Some("US0000000003".into()), None))
+    };
+    assert!(all(), "{:?} {:?} {:?} {:?}", kept(0), kept(1), kept(2), kept(3));
+    // The same install as an earlier build left it.
+    let c = primary(&d);
+    c.execute("UPDATE assets SET isin = NULL, country_exchange = NULL", []).unwrap();
+    assert_eq!(c.execute("UPDATE app_configs SET value = json_remove(value, '$.evidence') WHERE key IN (?1, ?2)",
+                         [state::key(reference::STOCKS, None), state::key(reference::STOCK_ASSETS_FEED, None)]).unwrap(), 2);
+    let crypto_row = |c: &Connection| c.query_row("SELECT value FROM app_configs WHERE key = ?1", [state::key(reference::ALPACA_CRYPTO, None)], |r| r.get::<_, String>(0)).unwrap();
+    assert!(!crypto_row(&c).contains("evidence"), "the other records keep their shape");
+    c.execute_batch("CREATE TRIGGER broken BEFORE UPDATE ON assets WHEN new.external_id = 'AAA700.US' BEGIN SELECT RAISE(ABORT, 'broken'); END").unwrap();
+    assert!(run(&d, reference::BOOTSTRAP, &[], &remote, &later(RUN, 1)).await.last_error.is_some());
+    assert!(!all());
+    c.execute_batch("DROP TRIGGER broken").unwrap();
+    run(&d, reference::BOOTSTRAP, &[], &remote, &later(RUN, 2)).await;
+    assert!(all(), "the next start finishes it");
+    let (tickers, rows) = (dump(&d, "tickers"), dump(&d, "assets"));
+    run(&d, reference::BOOTSTRAP, &[], &remote, &later(RUN, 3)).await;
+    assert_eq!((dump(&d, "tickers"), dump(&d, "assets")), (tickers, rows), "once");
+    assert!(remote.calls.borrow().is_empty(), "nothing is asked of data-api for it");
+}

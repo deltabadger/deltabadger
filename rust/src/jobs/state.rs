@@ -43,6 +43,9 @@ pub struct JobState {
     /// `source_at` came from the catalogue snapshot (the bundle or the public snapshot, D-BROKER-SEED), not data-api:
     /// the source is judged on it with the catalogue bound (D-BROKER-BUNDLE-BOUND).
     pub catalogue: bool,
+    /// `revision` was imported with the assets' ISINs or listings (`reference::EVIDENCE`), which earlier builds dropped:
+    /// without it the same revision imports once more.
+    pub evidence: bool,
 }
 
 impl JobState {
@@ -86,7 +89,8 @@ pub fn find(c: &Connection, job: &str, scope: Option<&str>) -> Result<Option<Job
                        last_error: v["last_error"].as_str().map(String::from), v2_at: time(&v["v2_at"]),
                        incomplete_since: time(&v["incomplete_since"]), revision: v["revision"].as_i64(),
                        importing_revision: v["importing_revision"].as_i64(), source_at: time(&v["source_at"]),
-                       partial: v["partial"] == Value::Bool(true), catalogue: v["catalogue"] == Value::Bool(true) }))
+                       partial: v["partial"] == Value::Bool(true), catalogue: v["catalogue"] == Value::Bool(true),
+                       evidence: v["evidence"] == Value::Bool(true) }))
 }
 
 /// A missing row is a job that never ran here.
@@ -103,6 +107,7 @@ pub fn write(c: &Connection, job: &str, scope: Option<&str>, s: &JobState, now: 
     }
     if s.partial { v["partial"] = Value::Bool(true); }
     if s.catalogue { v["catalogue"] = Value::Bool(true); }
+    if s.evidence { v["evidence"] = Value::Bool(true); }
     app_config::set_plain(c, &key(job, scope), &v.to_string(), now)
 }
 
