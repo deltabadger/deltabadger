@@ -1151,10 +1151,11 @@ fn answerable_from(c: &Connection, bot: &Bot, raw: &Value) -> Result<DateTime<Ut
 }
 
 /// `bot`'s unresolved order `raw` when the owner is asked about it: a REGULAR one (a rebalance, a liquidation and a redeploy
-/// have their own resume) old enough to answer for. True: their answer waits for the engine.
+/// have their own resume) old enough to answer for, which one without a readable time never is. True: their answer waits
+/// for the engine.
 pub fn asked(c: &Connection, bot: &Bot, now: DateTime<Utc>) -> Result<Option<(Answer, bool)>, EngineError> {
     let Some(raw) = bot.rust_placement() else { return Ok(None) };
-    if intent_kind(&raw) != Some(TxKind::Regular) || now < answerable_from(c, bot, &raw)? { return Ok(None); }
+    if intent_kind(&raw) != Some(TxKind::Regular) || !matches!(crate::codec::optional_time(raw.get("at")), Ok(Some(_))) || now < answerable_from(c, bot, &raw)? { return Ok(None); }
     let Some(cl_ord_id) = raw["cl_ord_id"].as_str() else { return Ok(None) };
     Ok(Some((Answer { cl_ord_id: cl_ord_id.into(), account_id: placed_account(c, bot, &raw)?, order_id: None }, raw["answer"].is_object())))
 }
