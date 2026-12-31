@@ -219,14 +219,15 @@ pub fn key_check_proxy(exchange_type: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    const TEST: &str = "Exchanges::TestBroker";
     /// `types` without the test broker.
-    fn types(pick: impl Fn(&Row) -> bool) -> Vec<&'static str> { super::types(|r| pick(r) && r.exchange_type != TEST_BROKER.exchange_type) }
+    fn types(pick: impl Fn(&Row) -> bool) -> Vec<&'static str> { super::types(|r| pick(r) && r.exchange_type != TEST) }
 
     /// The flags on every existing row: Alpaca alone is a stock broker, every venue sells, and the lists that named the stock
     /// brokers before the flag still name the same two.
     #[test]
     fn the_stock_and_selling_flags_keep_every_existing_venue_as_it_was() {
-        let shipped: Vec<_> = stock_types().into_iter().filter(|t| *t != TEST_BROKER.exchange_type).collect();
+        let shipped: Vec<_> = stock_types().into_iter().filter(|t| *t != TEST).collect();
         assert_eq!(shipped, ["Exchanges::Alpaca", "Exchanges::Ibkr"]);
         for r in &ROWS {
             let alpaca = r.exchange_type == "Exchanges::Alpaca";
@@ -235,7 +236,8 @@ mod tests {
         }
         assert!(!stock_broker("Exchanges::Ibkr"), "no bot runs there; its history is a stock venue's");
         assert!(stock_type("Exchanges::Ibkr") && !stock_type("Exchanges::Bitmart"));
-        assert_eq!(own_listings(), [TEST_BROKER.exchange_type], "no released venue");
+        assert!(own_listings().iter().all(|t| *t == TEST), "no released venue");
+        #[cfg(debug_assertions)]
         assert_eq!((TEST_BROKER.stocks, TEST_BROKER.sells), (true, false));
         for r in rows().filter(|r| !r.sells) { assert!(!r.withdraws && r.withdrawals.is_none() && r.stocks, "{}: a buy-only broker withdraws nothing", r.exchange_type); }
     }

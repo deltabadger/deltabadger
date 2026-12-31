@@ -621,13 +621,29 @@ async fn an_alpaca_tracker_key_is_the_trading_key() {
     assert_eq!(json.status, 201, "{}", json.body);
     assert_eq!(keys(&h), vec![(h.seed.api_key_id, 0, "json-key".to_string())]);
 }
+/// A venue without a key check of its own is refused here: a key typed for it never reaches Alpaca's server.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_key_of_a_venue_without_a_check_is_sent_nowhere() {
+    let server = MockServer::start().await;
+    let mut h = Harness::new(server.uri()).await;
+    h.c.execute("UPDATE exchanges SET type = 'Exchanges::TestBroker', name = 'Test Broker' WHERE id = 1", []).unwrap();
+    assert_eq!(h.browser.send(&h.app, "GET", "/tracker/add_api_key/new?exchange_id=1&key_type=read_only", None, Csrf::None, &[]).await.status, 200);
+    for path in ["/tracker/add_api_key", "/api/api_keys"] {
+        let kind = [("exchange_id", "1"), ("key_type", "read_only"), ("api_key[exchange_id]", "1"), ("api_key[key_type]", "read_only")];
+        let key = [("api_key[key]", "typed-key"), ("api_key[secret]", "typed-secret"), ("api_key[passphrase]", "paper")];
+        let answer = h.submit("POST", path, &[&kind[..], &key[..]].concat(), Csrf::Header).await;
+        assert!(answer.status < 500, "{path}: {} {}", answer.status, answer.body);
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
 /// The key card shows the Paper/Live switch where the venue table says the passphrase is one (`registry::Row::paper_live`), and
 /// a passphrase field elsewhere.
 #[tokio::test(flavor = "current_thread")]
 async fn the_paper_live_switch_follows_the_venue_table() {
     let server = MockServer::start().await;
     let mut h = Harness::new(server.uri()).await;
-    for (class, switch) in [("Exchanges::Alpaca", true), ("Exchanges::TestBroker", true), ("Exchanges::Kucoin", false)] {
+    for (class, switch) in [("Exchanges::Alpaca", true), #[cfg(debug_assertions)] ("Exchanges::TestBroker", true), ("Exchanges::Kucoin", false)] {
         h.c.execute("UPDATE exchanges SET type = ?1 WHERE id = 1", [class]).unwrap();
         let card = h.browser.send(&h.app, "GET", "/tracker/add_api_key/new?exchange_id=1&key_type=read_only", None, Csrf::None, &[]).await;
         assert_eq!((card.status, card.body.contains("data-value=\"live\"")), (200, switch), "{class}");

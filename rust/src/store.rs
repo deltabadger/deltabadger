@@ -1021,7 +1021,9 @@ pub fn bootstrap(paths: &Paths, lock: &EngineLock, cipher: &crate::crypto::Ciphe
 const SEED_DATA: &[u8] = include_bytes!("../seed/seed_data.json.gz");
 
 /// The exchanges only this engine knows (PLAN-okx D12/A7): 2.x cannot load a row of an unknown type, so every claim inserts
-/// them (`ensure_rust_only_exchanges`) and a handback removes them (`engine::handover`).
+/// them (`ensure_rust_only_exchanges`) and a handback removes them (`engine::handover`). A real broker is listed here in every
+/// build from its first commit, `released: false` until it ships: a release build that does not know the type could neither
+/// refuse an install that uses it nor take its row out at a handback. Only the test broker is a debug build's alone.
 pub const RUST_ONLY_EXCHANGES: &[RustOnly] = &[
     RustOnly { exchange_type: "Exchanges::Okx", name: "OKX", maker_fee: "0.08", taker_fee: "0.1", released: true },
     #[cfg(debug_assertions)]

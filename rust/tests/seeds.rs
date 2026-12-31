@@ -161,3 +161,15 @@ fn the_shipped_bundle_has_its_shape_and_floors() {
         .query_map([], |r| Ok((deltabadger::jobs::reference::name_id(&r.get::<_, String>(0)?).to_string(), r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
     for name in TICKER_FILES { assert!(seeded.get(name).is_some_and(|n| *n >= 1), "{name}: no ticker seeded ({seeded:?})"); }
 }
+
+/// The release gate in this build, whatever it is: an unreleased exchange is in no fresh install, and only a debug build's
+/// setting opens the gate.
+#[test]
+fn a_fresh_install_has_no_unreleased_exchange() {
+    let (_dir, c) = fresh();
+    store::seed(&c, &common::seed::cipher(), &|_| None, Utc::now()).unwrap();
+    let rows = |ty: &str| c.query_row("SELECT count(*) FROM exchanges WHERE type = ?1", [ty], |r| r.get::<_, i64>(0)).unwrap();
+    for x in store::RUST_ONLY_EXCHANGES { assert_eq!(rows(x.exchange_type), i64::from(x.released), "{}", x.name); }
+    assert_eq!(c.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0)).unwrap(), 15);
+    assert_eq!(store::unreleased_exchanges_open(&|_| Some("1".into())), cfg!(debug_assertions));
+}

@@ -509,6 +509,11 @@ fn open_install(env: &dyn Fn(&str) -> Option<String>, start: bool) -> (EngineLoc
         store::abort_point("after-commit");
     }
     check_readable(&paths, &cipher, env);
+    // The release gate, before a copy, a migration or any other write (every takeover asks it again).
+    {
+        let c = rusqlite::Connection::open_with_flags(&paths.primary, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_or_else(|e| fail(&format!("{e}")));
+        if let Some(refusal) = handover::unreleased_refusal(&c).unwrap_or_else(|e| fail(&format!("{e:?}"))) { fail_plain(&refusal) }
+    }
     // EncryptionKeyCheck at start (r2.5): one readable sample let the start through; anything else written under other keys
     // is said, never refused. An error is a line only (2.x's indeterminate).
     if start {
@@ -537,10 +542,6 @@ fn open_install(env: &dyn Fn(&str) -> Option<String>, start: bool) -> (EngineLoc
         store::abort_point("after-migrate");
     }
     let opened = store::open(&paths).unwrap_or_else(|e| refuse_store(e, &paths, env));
-    // `handback`, `sync` and the Binance repairs run without the takeover's refusals: this one is theirs too.
-    if !start {
-        if let Some(refusal) = handover::unreleased_refusal(&opened.primary).unwrap_or_else(|e| fail(&format!("{e:?}"))) { fail(&refusal) }
-    }
     // An encryption reset 2.x made while Rust was stopped: known account identities are cleared before any is recorded.
     if start { deltabadger::identity::initialize(&opened.primary, &cipher, chrono::Utc::now()).unwrap_or_else(|e| fail(&e)); }
     deltabadger::engine::provider::bind(&opened.primary,&cipher,env).unwrap_or_else(|_| fail("index configuration reader unavailable"));

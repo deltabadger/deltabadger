@@ -1,6 +1,8 @@
 //! The release gate (`store::RUST_ONLY_EXCHANGES`): an unreleased exchange has no row in `exchanges`, on a fresh install and
 //! on every start, so no list, key route, job or API can reach it. Only a debug build's setting opens it. The debug builds'
 //! test broker (`registry::TEST_BROKER`) stands for an unreleased one.
+// The closed gate in every build is seeds.rs's.
+#![cfg(debug_assertions)]
 mod common;
 use common::seed::{self, BotSpec, Seeded};
 use common::web::{self, Browser, TestClock};
@@ -193,4 +195,28 @@ async fn an_unreleased_exchange_is_on_no_list_route_job_or_api() {
         let jobs = deltabadger::sync::jobs::register(c, &deltabadger::venue::alpaca::LiveFactory::new(), std::rc::Rc::new(deltabadger::sync::balances::NoPrices)).unwrap();
         assert_eq!(jobs.len(), if open { 6 } else { 4 }, "the ledger and the balance job of its key");
     }
+}
+
+/// `run` and `serve` refuse before anything is written: no copy of an install that is not Rust's yet, no migration, no claim.
+#[test]
+fn a_start_command_refuses_before_it_writes() {
+    let i = install();
+    i.o.primary.execute("INSERT INTO exchanges (type, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", [BROKER, NAME, T]).unwrap();
+    i.key();
+    // As an earlier build left it: a migration of this build's still to apply.
+    let last: String = i.o.primary.query_row("SELECT max(version) FROM rust_schema_migrations", [], |r| r.get(0)).unwrap();
+    i.o.primary.execute("DELETE FROM rust_schema_migrations WHERE version = ?1", [&last]).unwrap();
+    let Install { dir, o, lock, .. } = i;
+    drop((o, lock));
+    let state = || {
+        let mut files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|f| !f.ends_with("-wal") && !f.ends_with("-shm")).collect();
+        files.sort();
+        (files, common::whole_database(&Connection::open(dir.path().join("production.sqlite3")).unwrap()))
+    };
+    let before = state();
+    let out = Command::new(env!("CARGO_BIN_EXE_deltabadger")).arg("run").env("STORAGE_DIR", dir.path()).env("SECRET_KEY_BASE", "engine-test-secret")
+        .env("IBKR_CATALOGUE_URL", "off").env("DELTABADGER_TEST_ABORT", "after-migrate").env_remove("DATABASE_URL").env_remove(GATE).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(1) && said.contains(NAME), "{:?} {said}", out.status);
+    assert_eq!(state(), before);
 }
