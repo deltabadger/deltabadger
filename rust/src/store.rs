@@ -1021,22 +1021,44 @@ pub fn bootstrap(paths: &Paths, lock: &EngineLock, cipher: &crate::crypto::Ciphe
 const SEED_DATA: &[u8] = include_bytes!("../seed/seed_data.json.gz");
 
 /// The exchanges only this engine knows (PLAN-okx D12/A7): 2.x cannot load a row of an unknown type, so every claim inserts
-/// them (`ensure_rust_only_exchanges`) and a handback removes them (`engine::handover`).
-pub const RUST_ONLY_EXCHANGES: [(&str, &str, &str, &str); 1] = [("Exchanges::Okx", "OKX", "0.08", "0.1")];
+/// them (`ensure_rust_only_exchanges`) and a handback removes them (`engine::handover`). A real broker is listed here in every
+/// build from its first commit, `released: false` until it ships: a release build that does not know the type could neither
+/// refuse an install that uses it nor take its row out at a handback. Only the test broker is a debug build's alone.
+pub const RUST_ONLY_EXCHANGES: &[RustOnly] = &[
+    RustOnly { exchange_type: "Exchanges::Okx", name: "OKX", maker_fee: "0.08", taker_fee: "0.1", released: true },
+    #[cfg(debug_assertions)]
+    RustOnly { exchange_type: crate::venue::registry::TEST_BROKER.exchange_type, name: crate::venue::registry::TEST_BROKER.name, maker_fee: "0", taker_fee: "0", released: false },
+];
 
-/// Each Rust-only exchange's row, once: in the claim's transaction (an upgrade's first start, and a reclaim after a handback).
-pub fn ensure_rust_only_exchanges(c: &Connection, now: chrono::DateTime<chrono::Utc>) -> rusqlite::Result<()> {
+pub struct RustOnly {
+    pub exchange_type: &'static str,
+    pub name: &'static str,
+    pub maker_fee: &'static str,
+    pub taker_fee: &'static str,
+    /// The release gate: an unreleased exchange has no row in `exchanges`, and every list, key route, job and API starts from
+    /// that row. A start removes an unused row left by an open gate and refuses a used one (`engine::handover`).
+    pub released: bool,
+}
+
+/// `DELTABADGER_UNRELEASED_EXCHANGES=1` opens the release gate, in a debug build only: a release build never reads it.
+pub fn unreleased_exchanges_open(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    cfg!(debug_assertions) && env("DELTABADGER_UNRELEASED_EXCHANGES").as_deref() == Some("1")
+}
+
+/// Each Rust-only exchange's row, once: in a fresh install's seed and in the claim's transaction (an upgrade's first start, and
+/// a reclaim after a handback). `open`: the unreleased ones too (`unreleased_exchanges_open`).
+pub fn ensure_rust_only_exchanges(c: &Connection, open: bool, now: chrono::DateTime<chrono::Utc>) -> rusqlite::Result<()> {
     let t = crate::codec::format_time(now);
-    for (ty, name, maker, taker) in RUST_ONLY_EXCHANGES {
+    for x in RUST_ONLY_EXCHANGES.iter().filter(|x| x.released || open) {
         c.execute("INSERT INTO exchanges (type, name, maker_fee, taker_fee, created_at, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?5 \
-                   WHERE NOT EXISTS (SELECT 1 FROM exchanges WHERE type = ?1)", (ty, name, maker, taker, &t))?;
+                   WHERE NOT EXISTS (SELECT 1 FROM exchanges WHERE type = ?1)", (x.exchange_type, x.name, x.maker_fee, x.taker_fee, &t))?;
     }
     Ok(())
 }
 
-/// 2.x's seeds' exchanges but Interactive Brokers (`engine::retired`), in its order: (type, name, maker_fee, taker_fee), then the Rust-only ones (a fresh install
-/// has no 2.x to hand back to).
-const EXCHANGES: [(&str, &str, &str, &str); 15] = [
+/// 2.x's seeds' exchanges but Interactive Brokers (`engine::retired`), in its order: (type, name, maker_fee, taker_fee). The Rust-only
+/// ones follow (`ensure_rust_only_exchanges`; a fresh install has no 2.x to hand back to).
+const EXCHANGES: [(&str, &str, &str, &str); 14] = [
     ("Exchanges::Binance", "Binance", "0.1", "0.1"), ("Exchanges::BinanceUs", "Binance.US", "0.0", "0.01"),
     ("Exchanges::Kraken", "Kraken", "0.25", "0.4"), ("Exchanges::Coinbase", "Coinbase", "0.6", "1.2"),
     ("Exchanges::Bitget", "Bitget", "0.1", "0.1"), ("Exchanges::Kucoin", "KuCoin", "0.1", "0.1"),
@@ -1044,7 +1066,6 @@ const EXCHANGES: [(&str, &str, &str, &str); 15] = [
     ("Exchanges::Gemini", "Gemini", "0.2", "0.4"), ("Exchanges::Bitvavo", "Bitvavo", "0.15", "0.25"),
     ("Exchanges::Hyperliquid", "Hyperliquid", "0.01", "0.035"), ("Exchanges::Bingx", "BingX", "0.1", "0.1"),
     ("Exchanges::Bitrue", "Bitrue", "0.1", "0.1"), ("Exchanges::Alpaca", "Alpaca", "0.0", "0.0"),
-    RUST_ONLY_EXCHANGES[0],
 ];
 
 /// The seed bundle's files, by path in byte order (2.x's sorted glob: binance.json before binance_us.json).
@@ -1077,6 +1098,7 @@ fn seed_from(c: &Connection, cipher: &crate::crypto::Cipher, env: &dyn Fn(&str) 
         c.execute("INSERT INTO exchanges (type, name, maker_fee, taker_fee, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
                   (ty, name, maker, taker, &t)).map_err(sql)?;
     }
+    ensure_rust_only_exchanges(c, unreleased_exchanges_open(env), now).map_err(sql)?;
     let files = bundle_files(gz)?;
     let data = |path: &str| files.get(path).map(|f| &f["data"]).and_then(|d| d.as_array()).map_or(&[][..], |a| a.as_slice());
     // `return if assets_data.blank?`. No public URL: the bundle carries no logo_url (tests/seeds.rs holds it to that).

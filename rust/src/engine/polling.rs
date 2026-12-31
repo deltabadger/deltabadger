@@ -137,7 +137,14 @@ fn apply_body(c: &model::FencedTransaction<'_>, bot_id: i64, tx_id: i64, s: &Ord
     } else {
         match s.status {
             OrderStatus::Open => TxExternalStatus::Open, OrderStatus::Closed => TxExternalStatus::Closed,
-            OrderStatus::Cancelled => TxExternalStatus::Cancelled, OrderStatus::Unknown | OrderStatus::Failed => return Ok(None),
+            OrderStatus::Cancelled => TxExternalStatus::Cancelled,
+            // A buy-only broker's rejection after it accepted the order ends the row as a cancel does: what filled is kept, the
+            // rest of the money is the bot's again. Every other venue's row stays as it is (2.x writes nothing for one).
+            OrderStatus::Failed if crate::venue::registry::buy_only(&model::exchange_type(c, &bot)?) => {
+                super::log(&format!("[engine] bot {bot_id}: order {tx_id} was rejected by the exchange after it was accepted"));
+                TxExternalStatus::Cancelled
+            }
+            OrderStatus::Unknown | OrderStatus::Failed => return Ok(None),
         }
     };
 

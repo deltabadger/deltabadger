@@ -78,7 +78,7 @@ fn phase_of(name: &str) -> Option<super::progress::Phase> {
 /// The run's units: the crypto venues whose tickers it syncs, and the crypto assets CoinGecko is asked about.
 fn units(c: &rusqlite::Connection) -> Result<(usize, usize), String> {
     let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).map(|n| n.max(0) as usize).map_err(|e| e.to_string());
-    Ok((n("SELECT count(*) FROM exchanges WHERE available = 1 AND type NOT IN ('Exchanges::Alpaca', 'Exchanges::Ibkr')")?,
+    Ok((n(&format!("SELECT count(*) FROM exchanges WHERE available = 1 AND type NOT IN ({})", crate::venue::registry::stock_types_sql()))?,
         n("SELECT count(*) FROM assets WHERE category = 'Cryptocurrency' AND external_id IS NOT NULL")?))
 }
 

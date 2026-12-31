@@ -33,6 +33,11 @@ impl ValidationHandle {
     /// (`key_check`), through the venue's proxy when one is configured (ExchangeProxy.for).
     /// With what the key's account-identity read came to, where one was made (`key_check::check_identified`).
     pub(crate) async fn check_on(&self,app:&crate::web::App,venue:&str,kind:i64)->Result<Checked,WebError> {
+        // Alpaca's check is Alpaca's keys' alone: a venue without one of its own is refused here, its key sent nowhere.
+        if venue!=crate::sync::ALPACA && crate::venue::registry::key_check_proxy(venue).is_none() {
+            let refusal=Validity::Pending(Diagnostic{text:format!("this build cannot check a key of {venue}"),status:None,body:String::new(),refusal:true,shown:None});
+            return Ok((crate::engine::model::Produced::new(refusal,Some(self.producer.clone())),None));
+        }
         let Some(name)=crate::venue::registry::key_check_proxy(venue) else {return self.check(&app.alpaca_trading_url(&self.credentials),kind).await};
         let base=app.venue_key_url(venue);
         let cipher=app.cipher.clone();

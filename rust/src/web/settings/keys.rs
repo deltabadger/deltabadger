@@ -1043,7 +1043,7 @@ pub async fn legacy(
     // As the form save (`submit_answered`): the named account's slot and every live account's of this type, before the
     // identity read; the slot the save writes must still be as it was under the write lock.
     let snap_app=app.clone();
-    let (snap_key,snap_secret,alpaca)=(key.clone(),secret.clone(),venue_type.as_deref()==Some(crate::sync::ALPACA));
+    let (snap_key,snap_secret,paper_live)=(key.clone(),secret.clone(),venue_type.as_deref().is_some_and(crate::venue::registry::paper_live));
     let snapshot=snapshot_then_settle(&app,user.id,exchange,move|c|{
         let (named,ambiguous)=match crate::identity::pick(c,user.id,exchange,posted_account)? {
             crate::identity::Pick::One(a)=>(Some(Key::read(c,&snap_app,a,kind)?),None),
@@ -1055,7 +1055,7 @@ pub async fn legacy(
         };
         // #710 slice 9: an Alpaca repost of the named slot's key and secret keeps the slot's stored mode when it names none or
         // one selecting the same host (review r1 #5: the material read and recorded is then the stored one, byte for byte).
-        let kept_mode=named.as_ref().filter(|n|alpaca&&same(&n.key,&snap_key)&&same(&n.secret,&snap_secret)).map(|n|n.passphrase.clone());
+        let kept_mode=named.as_ref().filter(|n|paper_live&&same(&n.key,&snap_key)&&same(&n.secret,&snap_secret)).map(|n|n.passphrase.clone());
         Ok((named.as_ref().map(key_slot),slots(c,&snap_app,user.id,exchange,kind)?,kept_mode,ambiguous))
     }).await?;
     // Alpaca branch review r1 #2: a save naming no account on an exchange with two is refused before any request.
@@ -1113,7 +1113,7 @@ pub async fn legacy(
   // key posted again is that key (a status reset), whatever the read says.
   let named=Key::read(&tx,&inner,account,kind)?;
   // An Alpaca repost is of the same mode too: a switch is new material, routed as any (#710 slice 9, r5).
-  let same_mode=|k:&Key|venue!=crate::sync::ALPACA||crate::identity::alpaca_mode(k.passphrase.as_deref())==crate::identity::alpaca_mode(passphrase.as_deref());
+  let same_mode=|k:&Key|!crate::venue::registry::paper_live(&venue)||crate::identity::alpaca_mode(k.passphrase.as_deref())==crate::identity::alpaca_mode(passphrase.as_deref());
   // PLAN-okx-eea R2.1: an OKX passphrase is material too (an omitted one is the stored one): a change replaces the key,
   // which clears its host (`identity::write_credential`); the woken validator finds it again.
   let same_mode=|k:&Key|same_mode(k)&&(venue!=crate::venue::okx::OKX||passphrase.is_none()||same(&k.passphrase,&passphrase));
@@ -1293,7 +1293,7 @@ pub(crate) async fn revalidate(app:&App,id:i64)->Result<Option<String>,WebError>
 #[derive(Template)]
 #[template(path="settings/alpaca_form.html")]
 struct AlpacaForm<'a> { v:&'a Ctx, csrf:&'a str, action:String, form_data:&'a str, connect_title:String, instructions_title:String, instructions:String, live:bool, error:Option<&'a str>,
-    name_id:String, mark:&'static str, alpaca:bool, passphrase:bool, key_label:String, secret_label:String, back:Option<String> }
+    name_id:String, mark:&'static str, paper_live:bool, passphrase:bool, key_label:String, secret_label:String, back:Option<String> }
 
 /// The venues whose keys this build checks (the wizard's list): every other venue's key route is a named refusal.
 fn ported(class:&str)->bool{crate::web::wizard::keys::ported(class)}
@@ -1317,8 +1317,8 @@ pub(crate) fn key_instructions(c:&Connection,app:&App,ctx:&Ctx,class:&str,name:&
 /// D-ALPACA-ONE-KEY: Alpaca's key has no permissions, so the tracker's key there is the trading key the bots read (one key
 /// per account, whichever page saved it); every other venue keeps the slot asked for.
 pub(crate) fn slot(class:&str,kind:i64)->i64{if class==crate::sync::ALPACA&&kind==2{0}else{kind}}
-/// Exchange#requires_passphrase? outside Alpaca (whose passphrase is its Paper/Live switch): the API Passphrase row.
-fn requires_passphrase(class:&str)->bool{class!=crate::sync::ALPACA&&crate::venue::registry::row(class).is_some_and(|r|r.passphrase)}
+/// Exchange#requires_passphrase? where the passphrase is not the Paper/Live switch: the API Passphrase row.
+fn requires_passphrase(class:&str)->bool{!crate::venue::registry::paper_live(class)&&crate::venue::registry::row(class).is_some_and(|r|r.passphrase)}
 /// The venue's connect card as the sheet draws it (D-WIZARD-SHEET-KEY-FORM): Settings' fields and button (`.rinput`, `.rbutton`)
 /// under the venue's name alone (the button says "Connect"), the walkthrough (`instructions`) below; a refused key's reason
 /// (`error`) under the fields, which it marks invalid. `name`/`class` are the exchange row's name and type. With `back` (a
@@ -1331,7 +1331,7 @@ pub(crate) fn sheet_card(ctx:&Ctx,csrf:&str,action:String,form_data:&str,name:&s
     let label=|field:&str|{let specific=format!("bot.api.{name_id}.{field}");if lookup(ctx.locale,&specific).is_some(){ctx.t(&specific)}else{ctx.t(&format!("bot.api.{field}_label"))}};
     Ok(AlpacaForm{v:ctx,csrf,action,form_data,connect_title:i18n::escape(name),
         instructions_title:i18n::t(ctx.locale,"bot.setup.how_to_get_keys",&[("exchange",i18n::Arg::Text(name))]),instructions,live,error,
-        mark:crate::web::bot::exchange_svg(&name_id),alpaca:class=="Exchanges::Alpaca",passphrase:requires_passphrase(class),key_label:label("public_key"),secret_label:label("private_key"),name_id,back}.render()?)
+        mark:crate::web::bot::exchange_svg(&name_id),paper_live:crate::venue::registry::paper_live(class),passphrase:requires_passphrase(class),key_label:label("public_key"),secret_label:label("private_key"),name_id,back}.render()?)
 }
 pub async fn form(axum::extract::State(app):axum::extract::State<App>, axum::extract::Extension(ctx):axum::extract::Extension<Ctx>) -> Result<Response,WebError> {
     let Some(user)=ctx.user().cloned() else {return Ok(auth::unauthenticated(&ctx))};

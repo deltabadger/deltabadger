@@ -77,8 +77,8 @@ fn main() {
             });
             if cipher.is_none() { println!("{SECRET_NOT_CHECKED}"); }
             store::migrate_copy(&copy).unwrap_or_else(|e| refuse_store(e, &paths, &env));
-            // The takeover's refusal for Interactive Brokers, before everything it would judge after it.
-            if let Some(refusal) = handover::ibkr_refusal(&copy, cipher.as_ref(), chrono::Utc::now()).unwrap_or_else(|e| fail(&Refusal::Failed(e).message())) { fail(&refusal) }
+            // The takeover's own refusal, before everything it would judge after it.
+            if let Some(refusal) = handover::start_refusal(&copy, cipher.as_ref(), chrono::Utc::now()).unwrap_or_else(|e| fail(&Refusal::Failed(e).message())) { fail(&refusal) }
             let c = copy.primary;
             if let Some(cipher) = &cipher {
                 deltabadger::engine::provider::bind(&c,cipher,&env).unwrap_or_else(|_|fail("index configuration reader unavailable"));
@@ -509,6 +509,11 @@ fn open_install(env: &dyn Fn(&str) -> Option<String>, start: bool) -> (EngineLoc
         store::abort_point("after-commit");
     }
     check_readable(&paths, &cipher, env);
+    // The release gate, before a copy, a migration or any other write (every takeover asks it again).
+    {
+        let c = rusqlite::Connection::open_with_flags(&paths.primary, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_or_else(|e| fail(&format!("{e}")));
+        if let Some(refusal) = handover::unreleased_refusal(&c).unwrap_or_else(|e| fail(&format!("{e:?}"))) { fail_plain(&refusal) }
+    }
     // EncryptionKeyCheck at start (r2.5): one readable sample let the start through; anything else written under other keys
     // is said, never refused. An error is a line only (2.x's indeterminate).
     if start {
@@ -759,7 +764,7 @@ fn serve(env: &dyn Fn(&str) -> Option<String>) -> i32 {
     // The takeover's own set-aside, on a transaction rolled back: the bots it will stop, or the hard stop, before the web.
     {
         let now = chrono::Utc::now();
-        match handover::ibkr_refusal(&o, Some(&cipher), now) {
+        match handover::start_refusal(&o, Some(&cipher), now) {
             Ok(None) => {}
             Ok(Some(refusal)) => fail_plain(&refusal),
             Err(e) => fail_as(Why::SetAside, &Refusal::Failed(e).message()),

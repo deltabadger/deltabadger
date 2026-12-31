@@ -54,7 +54,7 @@ pub fn load(c: &Connection, user_id: i64, rows: &[Stored]) -> Result<Spellings, 
     let kinds: HashMap<i64, (Option<String>, Option<String>)> = s.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<Result<_, _>>()?;
     let venue = |id: i64| {
         let t = kinds.get(&id).and_then(|k| k.0.clone()).unwrap_or_default();
-        VenueRef { id, name_id: super::rows::name_id(&t), broker: super::prices::STOCK_TYPES.contains(&t.as_str()) }
+        VenueRef { id, name_id: super::rows::name_id(&t), broker: crate::venue::registry::stock_type(&t) }
     };
     let shown = |v: &VenueRef| kinds.get(&v.id).and_then(|k| k.1.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| v.name_id.clone());
     // The balances, by account (as the rows' account: the membership's, else minus the exchange id).

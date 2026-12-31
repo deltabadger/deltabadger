@@ -400,8 +400,8 @@ async fn refresh_owned_marked<V: Venue + Attributed>(c: &Connection, venue: &V, 
         for ticker in derived.iter().flat_map(|d| &d.priced) { changed |= model::ticker_by_id(tx, bot.exchange_id, ticker.id)?.as_ref() != Some(ticker); }
         if changed { return Ok(Err(Refusal::Transient(CHANGED.into()))); }
         let mut reasons = super::eligibility::bot_reasons_typed(tx, &current)?;
-        let alpaca = model::exchange_type(tx, &current)? == "Exchanges::Alpaca";
-        super::eligibility::member_reasons(tx, &current, alpaca, &members.iter().map(|m| m.0).collect::<Vec<_>>(), &mut reasons)?;
+        let broker = crate::venue::registry::stock_type(&model::exchange_type(tx, &current)?);
+        super::eligibility::member_reasons(tx, &current, broker, &members.iter().map(|m| m.0).collect::<Vec<_>>(), &mut reasons)?;
         if !reasons.is_empty() { return Ok(Err(Refusal::Failure(reasons.join("; ")))); }
         // A taxonomy refresh during price probes cannot seat a newly classified stablecoin.
         for (asset, _, _) in &members {
@@ -584,8 +584,8 @@ async fn refresh_grouped<V: Venue + Attributed>(c: &Connection, venue: &V, bot: 
             }
         }
         let mut reasons = super::eligibility::bot_reasons_typed(tx, &current)?;
-        let alpaca = model::exchange_type(tx, &current)? == "Exchanges::Alpaca";
-        super::eligibility::member_reasons(tx, &current, alpaca, &members.iter().map(|m| m.0).collect::<Vec<_>>(), &mut reasons)?;
+        let broker = crate::venue::registry::stock_type(&model::exchange_type(tx, &current)?);
+        super::eligibility::member_reasons(tx, &current, broker, &members.iter().map(|m| m.0).collect::<Vec<_>>(), &mut reasons)?;
         if !reasons.is_empty() { return Ok(Err(Refusal::Failure(reasons.join("; ")))); }
         // A taxonomy refresh during price probes cannot seat a newly classified stablecoin; a named asset is the user's own.
         let named: Vec<i64> = composition.assets.iter().map(|a| a.0).collect();

@@ -58,9 +58,6 @@ impl Venue {
     }
 }
 
-/// Exchange::STOCK_TYPES.
-pub(crate) const STOCK_TYPES: [&str; 2] = ["Exchanges::Alpaca", "Exchanges::Ibkr"];
-
 /// Tax::AssetIdentity::ALIASES: (symbol, coin, venue, last day it holds).
 type Alias = (&'static str, &'static str, Option<&'static str>, Option<(i32, u32, u32)>);
 const ALIASES: [Alias; 9] = [
@@ -150,7 +147,7 @@ impl Reference {
             let (id, kind): (i64, Option<String>) = (row.get(0)?, row.get(1)?);
             let Some(kind) = kind else { continue };
             let name = super::rows::name_id(&kind);
-            r.venues.entry(name.clone()).or_insert(Venue { id, name_id: name, stock: STOCK_TYPES.contains(&kind.as_str()) });
+            r.venues.entry(name.clone()).or_insert(Venue { id, name_id: name, stock: crate::venue::registry::stock_type(&kind) });
         }
         let mut s = c.prepare("SELECT t.exchange_id, t.base, a.id, a.external_id, a.category FROM tickers t JOIN assets a ON a.id = t.base_asset_id ORDER BY t.id")?;
         let mut q = s.query([])?;
@@ -367,7 +364,7 @@ pub fn dated_alias(symbol: &str, venue: Option<&Venue>) -> bool {
 /// TrackerHelper#tracker_price_key, read off the database for one row of the table: the row's asset, else what the
 /// owner's rows at its venue recorded under the name, else the venue's listings, else the catalogue.
 pub fn row_price_key(c: &Connection, owner: i64, exchange_id: i64, venue_type: &str, symbol: &str, own: Option<i64>, at: NaiveDate) -> Result<Option<String>, rusqlite::Error> {
-    if !STOCK_TYPES.contains(&venue_type) { return Ok(Some(symbol.to_string())); }
+    if !crate::venue::registry::stock_type(venue_type) { return Ok(Some(symbol.to_string())); }
     let venue = Venue { id: exchange_id, name_id: super::rows::name_id(venue_type), stock: true };
     if alias_coin(symbol, Some(&venue), Some(at)).is_some() { return Ok(Some(symbol.to_string())); }
     let read = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<Vec<Asset>, rusqlite::Error> {

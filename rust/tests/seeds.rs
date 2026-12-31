@@ -66,8 +66,8 @@ fn rust_seeds_what_v2_seeds_under_each_environment() {
         for (table, rows) in &rust {
             // PLAN-okx D12: the Rust-only exchanges are seeded after 2.x's own, which never has them.
             let rust_only = |row: &&_| table == "exchanges" && deltabadger::store::RUST_ONLY_EXCHANGES.iter()
-                .any(|(ty, ..)| serde_json::to_value(row).unwrap().as_array().unwrap().contains(&serde_json::json!(format!("text:{ty}"))));
-            assert_eq!(rows.iter().filter(rust_only).count(), if table == "exchanges" { deltabadger::store::RUST_ONLY_EXCHANGES.len() } else { 0 }, "{name}: {table}");
+                .any(|x| serde_json::to_value(row).unwrap().as_array().unwrap().contains(&serde_json::json!(format!("text:{}", x.exchange_type))));
+            assert_eq!(rows.iter().filter(rust_only).count(), if table == "exchanges" { deltabadger::store::RUST_ONLY_EXCHANGES.iter().filter(|x| x.released).count() } else { 0 }, "{name}: {table}");
             let mut rows: Vec<_> = rows.iter().filter(|r| !rust_only(r)).cloned().collect();
             // …and so take the exchanges' autoincrement past 2.x's.
             if table == "sqlite_sequence" {
@@ -75,7 +75,7 @@ fn rust_seeds_what_v2_seeds_under_each_environment() {
                     let mut v = serde_json::to_value(&*row).unwrap();
                     if v[1] == "text:exchanges" {
                         let n: usize = v[2].as_str().unwrap().trim_start_matches("integer:").parse().unwrap();
-                        v[2] = serde_json::json!(format!("integer:{}", n - deltabadger::store::RUST_ONLY_EXCHANGES.len()));
+                        v[2] = serde_json::json!(format!("integer:{}", n - deltabadger::store::RUST_ONLY_EXCHANGES.iter().filter(|x| x.released).count()));
                         *row = serde_json::from_value(v).unwrap();
                     }
                 }
@@ -160,4 +160,16 @@ fn the_shipped_bundle_has_its_shape_and_floors() {
     let seeded: BTreeMap<String, i64> = c.prepare("SELECT e.type, count(t.id) FROM exchanges e LEFT JOIN tickers t ON t.exchange_id = e.id GROUP BY e.type").unwrap()
         .query_map([], |r| Ok((deltabadger::jobs::reference::name_id(&r.get::<_, String>(0)?).to_string(), r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
     for name in TICKER_FILES { assert!(seeded.get(name).is_some_and(|n| *n >= 1), "{name}: no ticker seeded ({seeded:?})"); }
+}
+
+/// The release gate in this build, whatever it is: an unreleased exchange is in no fresh install, and only a debug build's
+/// setting opens the gate.
+#[test]
+fn a_fresh_install_has_no_unreleased_exchange() {
+    let (_dir, c) = fresh();
+    store::seed(&c, &common::seed::cipher(), &|_| None, Utc::now()).unwrap();
+    let rows = |ty: &str| c.query_row("SELECT count(*) FROM exchanges WHERE type = ?1", [ty], |r| r.get::<_, i64>(0)).unwrap();
+    for x in store::RUST_ONLY_EXCHANGES { assert_eq!(rows(x.exchange_type), i64::from(x.released), "{}", x.name); }
+    assert_eq!(c.query_row("SELECT count(*) FROM exchanges", [], |r| r.get::<_, i64>(0)).unwrap(), 15);
+    assert_eq!(store::unreleased_exchanges_open(&|_| Some("1".into())), cfg!(debug_assertions));
 }

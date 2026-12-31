@@ -224,6 +224,10 @@ pub static ALPACA: VenueRules = VenueRules {
     cross: None,
 };
 
+/// `registry::TEST_BROKER`'s: Alpaca's, under its own name.
+#[cfg(debug_assertions)]
+pub static TEST_BROKER: VenueRules = VenueRules { exchange_type: "Exchanges::TestBroker", name: "Test Broker", ..ALPACA };
+
 /// Exchanges::Binance::ERRORS[:transient]: the -1021 strings (also Exchange::PLACEMENT_SAFE_TRANSIENT_ERRORS).
 pub const BINANCE_TIMESTAMP_ERRORS: [&str; 2] = ["Timestamp for this request is outside of the recvWindow", "Timestamp for this request was"];
 /// Exchange#transient_error? for Binance: Client::NETWORK_TRANSIENT_PATTERNS plus the venue's own transient strings.

@@ -116,6 +116,13 @@ fn wash_refusal(c: &Connection, now: chrono::DateTime<chrono::Utc>, who: Caller,
 /// Whether this build places orders on the venue at all (D-ORDER-NOT-TRADED).
 fn trades(kind: &str) -> bool { crate::venue::registry::row(kind).is_some_and(|r| r.trades) }
 
+/// A buy-only broker takes one order through the API: a bot's market buy for a USD amount. Everything else is refused here,
+/// before it is queued, and again when the engine takes it (`late_refusal`, `standalone_late_refusal`).
+fn buy_only_refusal(venue: &str, through_bot: bool, side: crate::venue::Side, in_base: bool) -> Option<Res> {
+    (crate::venue::registry::buy_only(venue) && !(through_bot && side == crate::venue::Side::Buy && !in_base)).then(|| not_ported(BUY_ONLY))
+}
+const BUY_ONLY: &str = "an order on this exchange other than a bot's market buy for a USD amount";
+
 /// What `place` came to: an answer now, or an order the engine places (the row is committed; wake the engine, then `wait`).
 pub enum Placed { Done(Res), Queued(Queued) }
 
@@ -172,6 +179,7 @@ fn standalone_checked(c: &Connection, now: chrono::DateTime<chrono::Utc>, who: C
     let Some(amount_type) = amount_type(kind, args) else { return done(invalid_amount_type()) };
     if kind.limit() && !number(arg(args, "price")).is_some_and(|n| n.is_positive()) { return done(invalid_number("price")) }
     if !trades(&venue) { return done(not_ported(NOT_TRADED)) }
+    if let Some(refusal) = buy_only_refusal(&venue, false, crate::venue::Side::Buy, false) { return done(refusal) }
     let queued = Queued { id: 0, bot_id: None, exchange: name, shown, pair: format!("{base}/{quote}"), base: base.clone(), side: kind.side(), amount: arg(args, "amount").clone(),
                           amount_type, order_type: if kind.limit() { "limit" } else { "market" }, price: if kind.limit() { arg(args, "price").clone() } else { Value::Null } };
     // Exchange::Dryable#create_dry_order's answer; D-ORDER-DRY-NO-READ: no price is read for it.
@@ -207,7 +215,8 @@ fn placed(q: &Queued, dry_run: bool, order_id: &str) -> Res {
 /// lock dated in the request's surface's zone (r1 §5). 2.x's codes and texts.
 pub fn standalone_late_refusal(c: &Connection, now: chrono::DateTime<chrono::Utc>, request: &crate::engine::api_orders::Request) -> Result<Option<Res>, WebError> {
     let Some(s) = &request.standalone else { return Err(WebError::Config("a bot request has no standalone refusal".into())) };
-    let name: String = c.query_row("SELECT coalesce(name, '') FROM exchanges WHERE id=?1", [s.exchange_id], |r| r.get(0)).optional()?.unwrap_or_default();
+    let (name, venue): (String, String) = c.query_row("SELECT coalesce(name, ''), coalesce(type, '') FROM exchanges WHERE id=?1", [s.exchange_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default();
+    if let Some(refusal) = buy_only_refusal(&venue, false, request.side, request.in_base) { return Ok(Some(refusal)) }
     let name = crate::identity::label_or(c, s.account.id, &name)?.plain();
     if !has_correct_key(c, &s.account)? { return Ok(Some(api_key_missing(&name))) }
     let Some(ticker) = model::ticker_by_id(c, s.exchange_id, s.ticker_id).map_err(|e| WebError::Config(format!("{e:?}")))? else {
@@ -264,6 +273,8 @@ pub fn through_bot(c: &Connection, now: chrono::DateTime<chrono::Utc>, who: Call
     if let Some(refusal) = bot_refusal(c, &through, args)? { return done(refusal) }
     if let Some(refusal) = venue_refusal(c, now, who, kind, &through)? { return done(refusal) }
     if !trades(&through.venue) { return done(not_ported(NOT_TRADED)) }
+    let side = if kind.buy() { crate::venue::Side::Buy } else { crate::venue::Side::Sell };
+    if let Some(refusal) = buy_only_refusal(&through.venue, true, side, amount_type == "base") { return done(refusal) }
     let (base, quote) = pair(c, &through)?;
     let mut queued = Queued { id: 0, bot_id: Some(id), exchange: through.exchange.clone(), shown: through.shown.clone(), pair: format!("{base}/{quote}"), base, side: kind.side(), amount: arg(args, "amount").clone(), amount_type,
                               order_type: "market", price: Value::Null };
@@ -272,7 +283,6 @@ pub fn through_bot(c: &Connection, now: chrono::DateTime<chrono::Utc>, who: Call
     // nothing under another key (PLAN-A9 r1 §4, r2 §1).
     let supplied: Map<String, Value> = ["exchange_name", "base_asset", "quote_asset"].into_iter()
         .map(|k| (k.to_string(), Some(arg(args, k)).filter(|v| present(v)).map_or(Value::Null, |v| json!(to_s(v))))).collect();
-    let side = if kind.buy() { crate::venue::Side::Buy } else { crate::venue::Side::Sell };
     let new = crate::engine::api_orders::New::Bot { user_id: who.user, bot: &through.bot, side, amount: &amount, in_base: queued.amount_type == "base", supplied: &supplied };
     queued.id = crate::engine::api_orders::insert(c, &new, now).map_err(|e| WebError::Config(format!("{e:?}")))?;
     Ok(Placed::Queued(queued))
@@ -290,6 +300,7 @@ fn submitted(q: &Queued, dry_run: bool, transaction_id: Option<i64>, order_id: O
 pub fn late_refusal(c: &Connection, bot: &model::Bot, request: &crate::engine::api_orders::Request) -> Result<Option<Res>, WebError> {
     if bot.user_id != request.user_id || bot.status == crate::enums::BotStatus::Deleted { return Ok(Some(bot_not_found())) }
     let (exchange, venue): (String, String) = c.query_row("SELECT coalesce(name, ''), coalesce(type, '') FROM exchanges WHERE id=?1", [bot.exchange_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default();
+    if let Some(refusal) = buy_only_refusal(&venue, true, request.side, request.in_base) { return Ok(Some(refusal)) }
     let ticker = if bot.bot_type == model::SIGNAL_TYPE { model::ticker_for(c, bot).map_err(|e| WebError::Config(format!("{e:?}")))? } else { None };
     let through = Through { bot: bot.clone(), exchange, shown: shown(c, bot)?, venue, ticker };
     if let Some(refusal) = bot_refusal(c, &through, &request.supplied)? { return Ok(Some(refusal)) }

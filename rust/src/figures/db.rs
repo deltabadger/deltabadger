@@ -409,9 +409,9 @@ impl Subject {
         })
     }
 
-    /// Exchange#restated_candles?: whether the venue rewrites this ticker's price history behind us. Alpaca does
-    /// for everything but crypto; no other venue does.
+    /// Exchange#restated_candles?: whether the venue rewrites this ticker's price history behind us. A stock
+    /// broker does for everything but crypto; no other venue does.
     pub fn restated_candles(&self, ticker: &Ticker) -> bool {
-        self.bot.exchange_type.as_deref() == Some("Exchanges::Alpaca") && ticker.base_category.as_deref() != Some("Cryptocurrency")
+        self.bot.exchange_type.as_deref().is_some_and(crate::venue::registry::stock_type) && ticker.base_category.as_deref() != Some("Cryptocurrency")
     }
 }

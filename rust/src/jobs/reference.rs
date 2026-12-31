@@ -211,7 +211,7 @@ async fn incomplete(cx: &Cx<'_>, job: &'static str, now: DateTime<Utc>) -> Resul
 
 /// `Exchange.available.where.not(type: Exchange::STOCK_TYPES)`, in id order.
 fn venues(c: &Connection) -> Result<Vec<(i64, String)>, String> {
-    let mut s = c.prepare("SELECT id, type FROM exchanges WHERE available = 1 AND type NOT IN ('Exchanges::Alpaca', 'Exchanges::Ibkr') ORDER BY id")
+    let mut s = c.prepare(&format!("SELECT id, type FROM exchanges WHERE available = 1 AND type NOT IN ({}) ORDER BY id", crate::venue::registry::stock_types_sql()))
         .map_err(|e| e.to_string())?;
     let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
     Ok(rows)
@@ -610,7 +610,8 @@ fn take_over(c: &Connection, cipher: &crate::crypto::Cipher, r: Rev, now: DateTi
     import::in_transaction(c, cipher, "takeover", |c| {
         let mut s = state::read(c, r.job, None)?;
         // A partial revision imports again: listings whose assets were missing may resolve now.
-        let reimport = s.partial && s.revision == Some(r.revision);
+        // One imported by a build that dropped the ISINs and listings does too, until an import finishes.
+        let reimport = (s.partial || (EVIDENCE.contains(&r.job) && !s.evidence)) && s.revision == Some(r.revision);
         let gate = if s.importing_revision.is_none() && s.revision == Some(r.revision) && !reimport {
             if s.source_at.is_some_and(|at| at >= r.generated_at) { return Ok((Gate::Unchanged, import::Touched::None)); }
             (s.source_at, s.catalogue) = (Some(r.generated_at), r.catalogue);
@@ -632,6 +633,7 @@ fn finish(c: &Connection, cipher: &crate::crypto::Cipher, r: Rev, partial: bool,
         r.fence().check(c)?;
         let mut s = state::read(c, r.job, None)?;
         (s.revision, s.importing_revision, s.incomplete_since, s.partial) = (Some(r.revision), None, None, partial);
+        s.evidence = EVIDENCE.contains(&r.job);
         if s.source_at.is_none_or(|at| r.generated_at >= at) { (s.source_at, s.catalogue) = (Some(r.generated_at), r.catalogue); }
         state::write(c, r.job, None, &s, now).map(|()| ((), import::Touched::None))
     })
@@ -681,6 +683,8 @@ const ALPACA_CRYPTO_LISTINGS: &str = "alpaca_crypto";
 /// (the Alpaca listings on the stock job's, which the stock tickers' freshness reads); the stock assets, the stock job's
 /// first half, need one of their own.
 pub const STOCK_ASSETS_FEED: &str = "catalogue_stock_assets";
+/// The records whose import keeps what the brokers' own listings are matched by: `assets.isin` and `assets.country_exchange`.
+const EVIDENCE: [&str; 2] = [STOCK_ASSETS_FEED, STOCKS];
 
 /// Where a sync reads its payloads: data-api, or one install's copy of the catalogue snapshot (the bundle or the public
 /// snapshot), whose sources import through the revision protocol.
@@ -839,7 +843,7 @@ async fn catalogue<F: Fetch>(job: &Catalogue<F>, cx: Cx<'_>) -> Outcome {
 
 /// Invariant B and STOCK_TICKER_DEFAULTS (:381-389, :500-504): every quote anchors to the local `usd`, and a missing or nil
 /// trading parameter takes Alpaca's stock default (`l[k] ||= v`).
-fn stock_listing(mut l: Value) -> Value {
+pub(super) fn stock_listing(mut l: Value) -> Value {
     if let Value::Object(m) = &mut l {
         m.insert("quote_external_id".into(), json!("usd"));
         for (k, v) in [("minimum_base_size", json!(0.000000001)), ("maximum_base_size", json!(100_000)), ("minimum_quote_size", json!(1)),
@@ -1018,7 +1022,10 @@ async fn stocks<T: Transport>(feeds: &Feeds<'_, T>, cx: &Cx<'_>) -> Outcome {
     let step = cx.db.run(move |c, cipher| {
         import::in_transaction(c, cipher, "usd", |c| import::ensure_usd(c, true, now))?;
         // fractionable: false is dropped (:495), then Invariant B and the defaults (:500-504), before the guard counts.
-        let listings: Vec<Value> = take_list(body).into_iter().filter(|l| l["fractionable"] != Value::Bool(false)).map(stock_listing).collect();
+        let listings = take_list(body);
+        let active = |whole| import::plan_active_listings(c, &listings, whole);
+        let (some, whole) = (active(false)?, active(true)?);
+        let listings: Vec<Value> = listings.into_iter().filter(|l| l["fractionable"] != Value::Bool(false)).map(stock_listing).collect();
         let Some(alpaca) = alpaca_id(c)? else { return Ok(Err(Outcome::NothingNew)) };
         let resolved = import::ticker_records_for(c, &listings, Some("Stock"))?.len() as i64; // import_tickers!' own builder, post-dedup (:514-520)
         let last_good = app_config::get(c, cipher, ALPACA_LISTINGS_LAST_GOOD)?;
@@ -1033,11 +1040,13 @@ async fn stocks<T: Transport>(feeds: &Feeds<'_, T>, cx: &Cx<'_>) -> Outcome {
         let mut bases: Vec<String> = vec![];
         for b in listings.iter().filter_map(|l| l["base_external_id"].as_str()) { if !bases.iter().any(|x| x == b) { bases.push(b.into()); } }
         let partial = rev.is_some() && (import::count_assets(c, &bases)? as usize) < bases.len();
-        if rev.is_some_and(|r| !r.complete) || partial { plan.sweep.clear(); } // an incomplete revision is no delisting
-        Ok(Ok((alpaca, resolved, plan, partial)))
+        let gaps = rev.is_some_and(|r| !r.complete) || partial;
+        if gaps { plan.sweep.clear(); } // an incomplete revision is no delisting
+        Ok(Ok((alpaca, resolved, plan, partial, if gaps { some } else { whole })))
     }).await;
-    let (alpaca, resolved, plan, partial) = match step { Ok(Ok(x)) => x, Ok(Err(out)) => return out, Err(m) => return Outcome::Failed(m) };
+    let (alpaca, resolved, plan, partial, active) = match step { Ok(Ok(x)) => x, Ok(Err(out)) => return out, Err(m) => return Outcome::Failed(m) };
     if let Err(m) = import::publish_tickers_fenced(&cx.db, alpaca, plan, now, rev.map(Rev::fence)).await { return fenced(m); }
+    if let Err(m) = import::import_active_listings(&cx.db, active, rev.map(Rev::fence)).await { return fenced(m); }
     if let Err(m) = cx.db.run(move |c, cipher| app_config::set(c, cipher, ALPACA_LISTINGS_LAST_GOOD, &resolved.to_string(), now)).await { return Outcome::Failed(m); }
     finished(cx, rev, partial).await
 }

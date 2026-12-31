@@ -163,7 +163,25 @@ fn v2_work(c: &Connection, bot: &Bot) -> Result<Vec<Reason>, EngineError> {
     let n: i64 = c.query_row("SELECT count(*) FROM transactions WHERE bot_id = ?1 AND transaction_type = 'REBALANCE' AND external_status = 4 AND id NOT IN (SELECT value FROM json_each(COALESCE(json_extract((SELECT transient_data FROM bots WHERE id=?1),'$.rust_rebalance_resolved_orders'),'[]')))",
                              [bot.id], |r| r.get(0))?;
     if n > 0 { r.push(why(Kind::Work(Work::Abandoned), format!("{n} {ABANDONED_REBALANCE}"))); }
+    buy_only_work(c, bot, &mut r)?;
     Ok(r)
+}
+
+/// The operations a buy-only broker (`registry::Row::sells` false) does not run, whatever the bot's status: rebalancing on or a
+/// swap pending, a liquidation or a redeploy asked for.
+fn buy_only_work(c: &Connection, bot: &Bot, r: &mut Vec<Reason>) -> Result<(), EngineError> {
+    if !buy_only(c, bot)? || matches!(bot.status, BotStatus::Deleted) { return Ok(()); }
+    if bot.settings.get("rebalance_enabled").is_some_and(set) { r.push(only_buys("rebalance_enabled")); }
+    for key in [super::rebalance::PENDING_KEY, super::liquidation::REQUEST_KEY, super::redeploy::REQUEST_KEY] {
+        if bot.transient.get(key).is_some_and(|v| !v.is_null()) { r.push(why(Kind::Work(Work::Pending), format!("{key} on {ONLY_BUYS}"))); }
+    }
+    Ok(())
+}
+const ONLY_BUYS: &str = "an exchange this build only buys on";
+fn only_buys(setting: &str) -> Reason { why(Kind::Feature(Feature::Setting(setting.into())), format!("{setting} on {ONLY_BUYS}")) }
+fn buy_only(c: &Connection, bot: &Bot) -> Result<bool, EngineError> {
+    let exchange: Option<String> = c.query_row("SELECT type FROM exchanges WHERE id = ?1", [bot.exchange_id], |r| r.get(0)).optional()?;
+    Ok(exchange.as_deref().is_some_and(crate::venue::registry::buy_only))
 }
 
 /// Whether this engine rebalances the bot: a basket or index bot (Bot::EvaluateRebalancersJob's REBALANCEABLE_TYPES). Bot::Rebalancer
@@ -227,16 +245,19 @@ fn bot_reasons_with(c: &Connection, bot: &Bot) -> Result<Vec<Reason>, EngineErro
     let index = bot.bot_type == "Bots::DcaIndex";
     if !index && bot.bot_type != "Bots::DcaMultiAsset" { r.push(why(Kind::Feature(Feature::BotType(bot.bot_type.clone())), format!("type {} (only DCA baskets and index bots)", bot.bot_type))); }
     let exchange: Option<String> = c.query_row("SELECT type FROM exchanges WHERE id = ?1", [bot.exchange_id], |r| r.get(0)).optional()?;
-    let alpaca = exchange.as_deref() == Some("Exchanges::Alpaca");
-    let members = if bot.stored_groups() { grouped_reasons(c, bot, alpaca, &mut r)? }
-                  else if bot.has_groups() { index_reasons(c, bot, alpaca, &mut r)? } else { composition_reasons(bot, &mut r) };
+    let broker = exchange.as_deref().is_some_and(crate::venue::registry::stock_type);
+    let members = if bot.stored_groups() { grouped_reasons(c, bot, broker, &mut r)? }
+                  else if bot.has_groups() { index_reasons(c, bot, broker, &mut r)? } else { composition_reasons(bot, &mut r) };
     let selling = bot.settings.get("direction").is_some_and(|v| v == "selling");
     if let Some(text) = admission(exchange.as_deref(), index, selling) { r.push(why(admission_kind(exchange.as_deref()), text)); }
     match bot.settings.get("direction") {
         None | Some(Value::Null) => {}, Some(v) if v == "buying" => {},
-        Some(v) if v == "selling" => sell_reasons(c, bot, alpaca, &mut r)?,
+        Some(v) if v == "selling" => sell_reasons(c, bot, broker, &mut r)?,
         Some(d) => r.push(why(Kind::Settings, format!("direction {d}"))),
     }
+    let only_buying = buy_only(c, bot)?;
+    if only_buying && selling { r.push(only_buys("direction selling")); }
+    if only_buying && bot.limit_ordered() { r.push(only_buys("limit_ordered")); }
     if let Some(obj) = bot.settings.as_object() {
         for (k, v) in obj {
             let flag = k.ends_with("_limited") || k.ends_with("_ordered") || k.ends_with("_intervaled");
@@ -266,7 +287,7 @@ fn bot_reasons_with(c: &Connection, bot: &Bot) -> Result<Vec<Reason>, EngineErro
         if let Err(e) = bot.base_amount_limit_enabled_at_us() { r.push(why(Kind::Settings, e)); }
     }
     history_reasons(c, bot, &mut r)?;
-    member_reasons(c, bot, alpaca, &members, &mut r)?;
+    member_reasons(c, bot, broker, &members, &mut r)?;
     // AUDIT #6: a readable halt and its abandoned rows can be served for owner resolution. The
     // pending state still bars both DCA and rebalancing. Every other eligibility check must pass,
     // with the usual allocation exception for a basket that does not tick.
@@ -277,7 +298,7 @@ fn bot_reasons_with(c: &Connection, bot: &Bot) -> Result<Vec<Reason>, EngineErro
     }
     // The walk must read; every recorded split applied (the last instant the figures represent), so no clock is read here.
     let sold: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM transactions WHERE bot_id = ?1 AND side = 1)", [bot.id], |r| r.get(0))?;
-    if (alpaca || sold) && r.is_empty() {
+    if (broker || sold) && r.is_empty() {
         if let Err(e) = super::basket::walk(c, bot, DateTime::from_timestamp_nanos(i64::MAX)) {
             // A swap whose pending sell or buy closed before its figures are known: admitted awaiting them. The DCA tick stands
             // down while it is pending; the rebalance fire re-reads that row before anything else is decided.
@@ -346,13 +367,16 @@ pub fn signal_admission(exchange: Option<&str>) -> Option<&'static str> {
 fn signal_reasons(c: &Connection, bot: &Bot, r: &mut Vec<Reason>) -> Result<(), EngineError> {
     let exchange: Option<String> = c.query_row("SELECT type FROM exchanges WHERE id = ?1", [bot.exchange_id], |r| r.get(0)).optional()?;
     if let Some(text) = signal_admission(exchange.as_deref()) { r.push(why(Kind::Exchange, text)); }
-    let alpaca = exchange.as_deref() == Some("Exchanges::Alpaca");
+    let broker = exchange.as_deref().is_some_and(crate::venue::registry::stock_type);
     let id = |key: &str| bot.settings.get(key).and_then(Value::as_i64);
     let (Some(base), Some(_)) = (id("base_asset_id"), id("quote_asset_id")) else {
         r.push(why(Kind::Settings, "settings: base_asset_id or quote_asset_id missing or not an id"));
         return Ok(());
     };
-    if let Err(e) = model::signals(c, bot.id) { r.push(why(Kind::Settings, format!("a signal rule this build does not read ({e:?})"))); }
+    match model::signals(c, bot.id) {
+        Err(e) => r.push(why(Kind::Settings, format!("a signal rule this build does not read ({e:?})"))),
+        Ok(rules) => if buy_only(c, bot)? && rules.iter().any(|s| s.enabled && s.side == crate::venue::Side::Sell) { r.push(only_buys("a sell signal")); },
+    }
     if let Err(e) = bot.signal_calls() { r.push(why(Kind::Settings, format!("{e:?}"))); }
     // The same rule set as every kind: what this build does not run on a signal bot is refused by name.
     if let Some(obj) = bot.settings.as_object() {
@@ -375,8 +399,8 @@ fn signal_reasons(c: &Connection, bot: &Bot, r: &mut Vec<Reason>) -> Result<(), 
     let max = crate::web::bot::MAX_DECIMALS;
     if [t.base_decimals, t.quote_decimals, t.price_decimals].iter().any(|d| !(0..=max).contains(d)) { r.push(why(Kind::Asset(Some(base)), format!("a ticker with more than {max} decimals"))); }
     let (category, instrument): (Option<String>, Option<String>) = c.query_row("SELECT category, instrument_type FROM assets WHERE id = ?1", [base], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    let crypto = category.as_deref() == Some("Cryptocurrency") && instrument.is_none();
-    let stock = alpaca && category.as_deref() == Some("Stock");
+    let crypto = category.as_deref() == Some("Cryptocurrency") && instrument.is_none() && !buy_only(c, bot)?;
+    let stock = broker && category.as_deref() == Some("Stock");
     if !crypto && !stock {
         r.push(why(Kind::Asset(Some(base)), format!("asset category {} / instrument {} (only plain cryptocurrencies, and stocks on Alpaca)", category.unwrap_or_default(), instrument.unwrap_or_default())));
     }
@@ -387,13 +411,13 @@ fn signal_reasons(c: &Connection, bot: &Bot, r: &mut Vec<Reason>) -> Result<(), 
 /// (6b, the ranked DCA-out of get_sell_orders_data), sized from the sell sentence and scheduled on the sell cadence. Refused
 /// (beyond `admission`): rows on another venue outside Alpaca (there live_free_balance caps a sale at this venue's own
 /// units), and a sell cadence no schedule here can hold.
-fn sell_reasons(c: &Connection, bot: &Bot, alpaca: bool, r: &mut Vec<Reason>) -> Result<(), EngineError> {
+fn sell_reasons(c: &Connection, bot: &Bot, broker: bool, r: &mut Vec<Reason>) -> Result<(), EngineError> {
     // #710: placed on another venue, or another account of this one.
     let foreign: i64 = match super::polling::orders_of_bot(c, bot.id, "transactions")?.as_str() {
         "0" => c.query_row("SELECT count(*) FROM transactions WHERE bot_id = ?1 AND status = 0 AND exchange_id != ?2", params![bot.id, bot.exchange_id], |r| r.get(0))?,
         mine => c.query_row(&format!("SELECT count(*) FROM transactions WHERE bot_id = ?1 AND status = 0 AND NOT coalesce({mine}, 0)"), [bot.id], |r| r.get(0))?,
     };
-    if foreign > 0 && !alpaca { r.push(why(Kind::History(History::ForeignSells), format!("selling with {foreign} order(s) placed on another venue"))); }
+    if foreign > 0 && !broker { r.push(why(Kind::History(History::ForeignSells), format!("selling with {foreign} order(s) placed on another venue"))); }
     if let Some(v) = bot.settings.get("sell_interval").filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty())) {
         if v.as_str().and_then(super::schedule::Interval::parse).is_none() { r.push(why(Kind::Settings, format!("sell_interval {v}"))); }
     }
@@ -511,8 +535,9 @@ fn special_reasons(c: &Connection, bot: &Bot, r: &mut Vec<Reason>) -> Result<(),
 pub const TOKENIZED_PROVEN: [&str; 1] = ["Exchanges::Hyperliquid"];
 
 /// Every member's pair on this venue, and the composition rows 2.x's tick reads (bot_index_assets).
-pub(crate) fn member_reasons(c: &Connection, bot: &Bot, alpaca: bool, members: &[i64], r: &mut Vec<Reason>) -> Result<(), EngineError> {
+pub(crate) fn member_reasons(c: &Connection, bot: &Bot, broker: bool, members: &[i64], r: &mut Vec<Reason>) -> Result<(), EngineError> {
     let mut quote_checked = false;
+    let buy_only = buy_only(c, bot)?;
     // A grouped basket's named assets are its own settings, judged as a basket's (PLAN index-as-ingredient §5).
     let named = if bot.stored_groups() { bot.asset_ids() } else { vec![] };
     for &asset_id in members {
@@ -539,9 +564,9 @@ pub(crate) fn member_reasons(c: &Connection, bot: &Bot, alpaca: bool, members: &
         // It must not refuse takeover/resync; index selection never seats it for a new buy.
         let index_stablecoin = bot.has_groups() && !named.contains(&asset_id)
             && super::index::stablecoin(category.as_deref(), external_id.as_deref().unwrap_or_default());
-        let crypto = category.as_deref() == Some("Cryptocurrency") || index_stablecoin;
+        let crypto = (category.as_deref() == Some("Cryptocurrency") || index_stablecoin) && !buy_only;
         let tokenized = category.as_deref() == Some("Tokenized Stock") || (!crypto && instrument.as_deref() == Some("tokenized"));
-        let stock = alpaca && category.as_deref() == Some("Stock") && matches!(instrument.as_deref(), Some("stock" | "etf"))
+        let stock = broker && category.as_deref() == Some("Stock") && matches!(instrument.as_deref(), Some("stock" | "etf"))
             && !external_id.as_deref().unwrap_or_default().starts_with("alpaca_");
         // A tokenized stock (Hyperliquid's RWA listings, xStocks): 2.x trades it as any spot pair, with no bot path of its own
         // (the rebalancer's local_units reads it as splittable, tick.rs). It runs where a 2.x vector of a tokenized pair is
@@ -559,7 +584,7 @@ pub(crate) fn member_reasons(c: &Connection, bot: &Bot, alpaca: bool, members: &
         }
         // Both Alpaca catalogs import only USD-quoted crypto (MarketData.sync_alpaca_crypto_listings_from_deltabadger!,
         // Exchange::SyncAlpacaAssetsJob), and Exchanges::Alpaca#get_balances resolves the quote from USD only. One quote per bot.
-        if alpaca && !quote_checked && t.quote_symbol != "USD" { r.push(why(Kind::Asset(None), format!("quote {} (Alpaca: only USD)", t.quote_symbol))); }
+        if broker && !quote_checked && t.quote_symbol != "USD" { r.push(why(Kind::Asset(None), format!("quote {} (Alpaca: only USD)", t.quote_symbol))); }
         quote_checked = true;
     }
     // 2.x keeps a row per member (in_index) and per former member (exited: in_index false or NULL, outside the `in_index`
@@ -805,9 +830,9 @@ fn member_findings(c: &Connection, id: i64, items: &mut std::collections::BTreeS
     for m in members.into_iter().flatten() {
         match &loaded {
             Ok(bot) => {
-                let alpaca = model::exchange_type(c, bot).ok().as_deref() == Some("Exchanges::Alpaca");
+                let broker = model::exchange_type(c, bot).is_ok_and(|t| crate::venue::registry::stock_type(&t));
                 let mut r = vec![];
-                match member_reasons(c, bot, alpaca, &[m], &mut r) {
+                match member_reasons(c, bot, broker, &[m], &mut r) {
                     Ok(()) => items.extend(r.into_iter().map(|reason| format!("bot {id} asset {m}: {reason}"))),
                     Err(e) => { items.insert(format!("bot {id} asset {m}: unreadable ({e:?})")); }
                 }
@@ -878,7 +903,7 @@ pub fn index_data(c: &Connection) -> Result<bool, EngineError> {
 /// A basket stored with index groups (PLAN index-as-ingredient §5): each group as an index bot's settings, its raw weight,
 /// the named assets as a basket's, the balance and the ingredient count over both. Returns the named assets, then every
 /// bot_index_assets row's asset (group members are judged leniently, as an index bot's, by member_reasons).
-fn grouped_reasons(c: &Connection, bot: &Bot, alpaca: bool, r: &mut Vec<Reason>) -> Result<Vec<i64>, EngineError> {
+fn grouped_reasons(c: &Connection, bot: &Bot, broker: bool, r: &mut Vec<Reason>) -> Result<Vec<i64>, EngineError> {
     let elements = bot.settings.get("index_groups").and_then(Value::as_array).cloned().unwrap_or_default();
     if elements.is_empty() { r.push(why(Kind::Settings, "index_groups: none")); }
     let mut ids: Vec<String> = vec![];
@@ -895,7 +920,7 @@ fn grouped_reasons(c: &Connection, bot: &Bot, alpaca: bool, r: &mut Vec<Reason>)
         ids.push(group.external_id);
     }
     if !index_data(c)? { r.push(why(Kind::IndexData, "index requires a configured deltabadger market-data provider")); }
-    if alpaca && model::quote_symbol(c, bot)? != "USD" { r.push(why(Kind::Asset(None), format!("quote {} (Alpaca: only USD)", model::quote_symbol(c, bot)?))); }
+    if broker && model::quote_symbol(c, bot)? != "USD" { r.push(why(Kind::Asset(None), format!("quote {} (Alpaca: only USD)", model::quote_symbol(c, bot)?))); }
     let mut members = composition_reasons(bot, r);
     let mut s = c.prepare("SELECT asset_id FROM bot_index_assets WHERE bot_id = ?1 ORDER BY id")?;
     for id in s.query_map([bot.id], |r| r.get::<_, i64>(0))? { let id = id?; if !members.contains(&id) { members.push(id); } }
@@ -906,10 +931,10 @@ fn grouped_reasons(c: &Connection, bot: &Bot, alpaca: bool, r: &mut Vec<Reason>)
 /// (D-INDEX-TOP-N, D-CG-CATEGORY-STORED), USD on Alpaca, a Top coins or category index, a readable count and
 /// flattening. A missing `indices` row is the tick's own Failure ("Index not found"), never an install refusal. Returns the
 /// assets of every bot_index_assets row, in or out of the index, for member_reasons.
-fn index_reasons(c: &Connection, bot: &Bot, alpaca: bool, r: &mut Vec<Reason>) -> Result<Vec<i64>, EngineError> {
+fn index_reasons(c: &Connection, bot: &Bot, broker: bool, r: &mut Vec<Reason>) -> Result<Vec<i64>, EngineError> {
     if !index_data(c)? { r.push(why(Kind::IndexData, "index requires a configured deltabadger market-data provider")); }
     // member_reasons checks the quote only through a member's ticker, so a bot with no members yet is checked here.
-    if alpaca && model::quote_symbol(c, bot)? != "USD" { r.push(why(Kind::Asset(None), format!("quote {} (Alpaca: only USD)", model::quote_symbol(c, bot)?))); }
+    if broker && model::quote_symbol(c, bot)? != "USD" { r.push(why(Kind::Asset(None), format!("quote {} (Alpaca: only USD)", model::quote_symbol(c, bot)?))); }
     if !matches!(bot.index_type(), Some("top" | "category")) { r.push(why(Kind::Settings, format!("index_type {:?} (only Top coins or a category index)", bot.index_type()))); }
     if !bot.num_coins().is_some_and(|n| (1..=1000).contains(&n)) { r.push(why(Kind::Settings, "num_coins is not a positive integer")); }
     if !bot.allocation_flattening().is_some_and(|f| (0.0..=1.0).contains(&f)) { r.push(why(Kind::Settings, "allocation_flattening is not a number in 0..1")); }
