@@ -87,7 +87,8 @@ async fn a_used_unreleased_exchange_refuses_the_start_and_the_handback() {
     i.start().unwrap();
     let c = &i.o.primary;
     let on = Seeded { exchange_id: i.broker(), ..i.s };
-    let uses: [(&str, Box<dyn Fn()>); 3] = [
+    type Use<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let uses: [Use; 3] = [
         ("api_keys", Box::new(|| { i.key(); })),
         ("bots", Box::new(|| { seed::insert_bot(c, &on, &BotSpec { status: 2, ..BotSpec::weekly(60.0, T) }); })),
         ("account_transactions", Box::new(|| {
