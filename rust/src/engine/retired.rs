@@ -71,7 +71,7 @@ fn open_orders(c: &Connection) -> Result<Vec<(i64, String)>, EngineError> {
 }
 
 /// Why an install 2.x owns is not taken over: an Interactive Brokers order that is open, or that one of `unknown`'s bots
-/// may have sent (`handover::ibkr_refusal`): the connection that could still show it goes with the takeover. Deleting the
+/// may have sent (`handover::start_refusal`): the connection that could still show it goes with the takeover. Deleting the
 /// bot in 2.x always clears it.
 pub(crate) fn refusal(c: &Connection, unknown: &std::collections::BTreeSet<i64>) -> Result<Option<String>, EngineError> {
     let open = open_orders(c)?;

@@ -77,8 +77,8 @@ fn main() {
             });
             if cipher.is_none() { println!("{SECRET_NOT_CHECKED}"); }
             store::migrate_copy(&copy).unwrap_or_else(|e| refuse_store(e, &paths, &env));
-            // The takeover's refusal for Interactive Brokers, before everything it would judge after it.
-            if let Some(refusal) = handover::ibkr_refusal(&copy, cipher.as_ref(), chrono::Utc::now()).unwrap_or_else(|e| fail(&Refusal::Failed(e).message())) { fail(&refusal) }
+            // The takeover's own refusal, before everything it would judge after it.
+            if let Some(refusal) = handover::start_refusal(&copy, cipher.as_ref(), chrono::Utc::now()).unwrap_or_else(|e| fail(&Refusal::Failed(e).message())) { fail(&refusal) }
             let c = copy.primary;
             if let Some(cipher) = &cipher {
                 deltabadger::engine::provider::bind(&c,cipher,&env).unwrap_or_else(|_|fail("index configuration reader unavailable"));
@@ -537,6 +537,10 @@ fn open_install(env: &dyn Fn(&str) -> Option<String>, start: bool) -> (EngineLoc
         store::abort_point("after-migrate");
     }
     let opened = store::open(&paths).unwrap_or_else(|e| refuse_store(e, &paths, env));
+    // `handback`, `sync` and the Binance repairs run without the takeover's refusals: this one is theirs too.
+    if !start {
+        if let Some(refusal) = handover::unreleased_refusal(&opened.primary).unwrap_or_else(|e| fail(&format!("{e:?}"))) { fail(&refusal) }
+    }
     // An encryption reset 2.x made while Rust was stopped: known account identities are cleared before any is recorded.
     if start { deltabadger::identity::initialize(&opened.primary, &cipher, chrono::Utc::now()).unwrap_or_else(|e| fail(&e)); }
     deltabadger::engine::provider::bind(&opened.primary,&cipher,env).unwrap_or_else(|_| fail("index configuration reader unavailable"));
@@ -759,7 +763,7 @@ fn serve(env: &dyn Fn(&str) -> Option<String>) -> i32 {
     // The takeover's own set-aside, on a transaction rolled back: the bots it will stop, or the hard stop, before the web.
     {
         let now = chrono::Utc::now();
-        match handover::ibkr_refusal(&o, Some(&cipher), now) {
+        match handover::start_refusal(&o, Some(&cipher), now) {
             Ok(None) => {}
             Ok(Some(refusal)) => fail_plain(&refusal),
             Err(e) => fail_as(Why::SetAside, &Refusal::Failed(e).message()),

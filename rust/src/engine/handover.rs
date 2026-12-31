@@ -147,7 +147,7 @@ pub fn take_over(lock: &EngineLock, o: &Opened, cipher: &Cipher, version: &str, 
     let mut s = o.primary.prepare("SELECT type FROM bots")?;
     for class in s.query_map([], |r| r.get::<_, String>(0))? { class?; }
     drop(s);
-    if let Some(refusal) = ibkr_refusal(o, Some(cipher), now)? { return Err(EngineError::HardStop(refusal)); }
+    if let Some(refusal) = start_refusal(o, Some(cipher), now)? { return Err(EngineError::HardStop(refusal)); }
     let done_before = queue_done(&o.primary)?;
     let (signal_jobs, unread_signals) = signal_jobs(o, &done_before)?;
     let mut work = queue_work(o, &done_before)?;
@@ -182,7 +182,9 @@ pub fn take_over(lock: &EngineLock, o: &Opened, cipher: &Cipher, version: &str, 
     let handed_back = lease::plain_at(&tx, lease::HANDED_BACK_AT)?;
     let taken_before = lease::plain_at(&tx, lease::TAKEN_OVER_AT)?;
     let claim = lease::claim(lock, &tx, cipher, version, now)?;
-    crate::store::ensure_rust_only_exchanges(&tx, now)?;
+    let open = gate_open();
+    if !open { remove_rust_only_exchanges(&tx, |x| !x.released)?; }
+    crate::store::ensure_rust_only_exchanges(&tx, open, now)?;
     // In the claim's own transaction, before the engine ticks or the web serves a request: every unresolved intent
     // carries what it was sent under (placement::backfill_snapshots).
     placement::backfill_snapshots(&tx)?;
@@ -347,9 +349,23 @@ fn v2_ambiguous(c: &Connection) -> Result<Vec<i64>, EngineError> {
     Ok(ids)
 }
 
+/// What `check`, `serve` and every takeover refuse before anything is written: an unreleased exchange in use, then an open
+/// Interactive Brokers order.
+pub fn start_refusal(o: &Opened, cipher: Option<&Cipher>, now: DateTime<Utc>) -> Result<Option<String>, EngineError> {
+    if let Some(refusal) = unreleased_refusal(&o.primary)? { return Ok(Some(refusal)); }
+    ibkr_refusal(o, cipher, now)
+}
+/// With the release gate closed, an unreleased exchange the user's data names (`store::RUST_ONLY_EXCHANGES`): nothing may reach it.
+pub fn unreleased_refusal(c: &Connection) -> Result<Option<String>, EngineError> {
+    if gate_open() { return Ok(None); }
+    Ok(rust_only_exchange_references(c, |x| !x.released)?.first().map(|(name, table)| format!(
+        "{name} is not available in this version, and this install uses it ({table}). Start the build it was set up with, and remove its keys, bots and history there first.")))
+}
+fn gate_open() -> bool { crate::store::unreleased_exchanges_open(&|k| std::env::var(k).ok()) }
+
 /// The takeover's refusal for Interactive Brokers (`retired::refusal`), read-only, so `check` and `serve` say it before anything is
 /// claimed: None on an install this engine owns. Without a cipher the plain stamps say who does.
-pub fn ibkr_refusal(o: &Opened, cipher: Option<&Cipher>, now: DateTime<Utc>) -> Result<Option<String>, EngineError> {
+fn ibkr_refusal(o: &Opened, cipher: Option<&Cipher>, now: DateTime<Utc>) -> Result<Option<String>, EngineError> {
     let c = &o.primary;
     let handed_back = lease::plain_at(c, lease::HANDED_BACK_AT)?;
     let owned = match cipher {
@@ -935,7 +951,7 @@ pub async fn hand_back_since<F: VenueFactory>(lock: &EngineLock, o: &Opened, fac
     tx.execute("UPDATE bots SET transient_data = json_remove(transient_data, '$.rust_continue_start') \
                 WHERE json_type(transient_data, '$.rust_continue_start') IS NOT NULL", [])?;
     restore_dropped_columns(&tx)?;
-    remove_rust_only_exchanges(&tx)?;
+    remove_rust_only_exchanges(&tx, |_| true)?;
     super::retired::restore(&tx)?;
     // Branch review r1 #7: the parked import uploads are Rust's alone; 2.x is never handed them (their bytes go once this
     // commits).
@@ -965,17 +981,18 @@ fn restore_dropped_columns(tx: &rusqlite::Transaction) -> Result<(), EngineError
 /// The tables that reference a Rust-only exchange's row (`exchange_id`) or one of its tickers (any `*ticker_id`), apart from
 /// its market data (its tickers and exchange_assets), found by their columns so a later table is never missed (some, as
 /// rust_bot_group_members, have no foreign key).
-fn rust_only_exchange_references(c: &Connection) -> Result<Vec<String>, EngineError> {
+/// Of the exchanges `pick` holds, each as (its name, the first such table).
+fn rust_only_exchange_references(c: &Connection, pick: impl Fn(&crate::store::RustOnly) -> bool) -> Result<Vec<(&'static str, String)>, EngineError> {
     let mut found = vec![];
     let mut s = c.prepare("SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table' \
                            AND m.name NOT IN ('exchanges', 'tickers', 'exchange_assets') AND (p.name = 'exchange_id' OR p.name LIKE '%ticker\\_id' ESCAPE '\\') ORDER BY m.name, p.name")?;
     let columns: Vec<(String, String)> = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-    for (ty, name, _, _) in crate::store::RUST_ONLY_EXCHANGES {
-        let Some(id) = c.query_row("SELECT id FROM exchanges WHERE type = ?1", [ty], |r| r.get::<_, i64>(0)).optional()? else { continue };
+    for x in crate::store::RUST_ONLY_EXCHANGES.iter().filter(|x| pick(x)) {
+        let Some(id) = c.query_row("SELECT id FROM exchanges WHERE type = ?1", [x.exchange_type], |r| r.get::<_, i64>(0)).optional()? else { continue };
         for (table, column) in &columns {
             let refers = if column == "exchange_id" { format!("\"{column}\" = ?1") } else { format!("\"{column}\" IN (SELECT id FROM tickers WHERE exchange_id = ?1)") };
             if c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE {refers})"), [id], |r| r.get::<_, bool>(0))? {
-                found.push(format!("{name} is used ({table}); only this engine runs {name}: remove its keys, bots and history before handing back"));
+                found.push((x.name, table.clone()));
                 break;
             }
         }
@@ -984,14 +1001,17 @@ fn rust_only_exchange_references(c: &Connection) -> Result<Vec<String>, EngineEr
 }
 
 fn refuse_rust_only_exchanges(c: &Connection) -> Result<(), EngineError> {
-    let found = rust_only_exchange_references(c)?;
-    if found.is_empty() { Ok(()) } else { Err(EngineError::Ineligible(found)) }
+    let found = rust_only_exchange_references(c, |_| true)?;
+    if found.is_empty() { return Ok(()); }
+    Err(EngineError::Ineligible(found.into_iter()
+        .map(|(name, table)| format!("{name} is used ({table}); only this engine runs {name}: remove its keys, bots and history before handing back")).collect()))
 }
 
 /// PLAN-okx A7: an unused Rust-only exchange leaves with its market data, inside the ownership transaction (after
-/// `refuse_rust_only_exchanges` found nothing of the user's on it); the next claim inserts it again.
-fn remove_rust_only_exchanges(tx: &rusqlite::Transaction) -> Result<(), EngineError> {
-    for (ty, _, _, _) in crate::store::RUST_ONLY_EXCHANGES {
+/// `refuse_rust_only_exchanges` found nothing of the user's on it); the next claim inserts it again. A claim removes the
+/// unreleased ones the same way (after `start_refusal`).
+fn remove_rust_only_exchanges(tx: &rusqlite::Transaction, pick: impl Fn(&crate::store::RustOnly) -> bool) -> Result<(), EngineError> {
+    for ty in crate::store::RUST_ONLY_EXCHANGES.iter().filter(|x| pick(x)).map(|x| x.exchange_type) {
         tx.execute("DELETE FROM tickers WHERE exchange_id IN (SELECT id FROM exchanges WHERE type = ?1)", [ty])?;
         tx.execute("DELETE FROM exchange_assets WHERE exchange_id IN (SELECT id FROM exchanges WHERE type = ?1)", [ty])?;
         tx.execute("DELETE FROM exchanges WHERE type = ?1", [ty])?;

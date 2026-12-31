@@ -157,10 +157,24 @@ pub static ROWS: [Row; 15] = [
           key_check: Some(KeyCheck::Okx), wizard: true, figures: Some(Figures::Okx), condition_candles: true },
 ];
 
-pub fn row(exchange_type: &str) -> Option<&'static Row> { ROWS.iter().find(|r| r.exchange_type == exchange_type) }
+/// A stock broker that only buys, for the tests of what such a row decides: in debug builds alone, unreleased
+/// (`store::RUST_ONLY_EXCHANGES`), without an adapter in `LiveFactory`.
+#[cfg(debug_assertions)]
+pub static TEST_BROKER: Row = Row {
+    withdrawals: None, withdraws: false, fee_on_top: None, exchange_type: "Exchanges::TestBroker", name: "Test Broker", name_id: "test_broker", base: "", rules: Some(&venue_rules::TEST_BROKER), passphrase: true,
+    needs_pairs: false, trades: true, balances: Some(BalanceSync::Alpaca), ledger: Some(LedgerSync::Alpaca), key_check: Some(KeyCheck::Alpaca), wizard: true, figures: None, condition_candles: false };
+
+fn rows() -> impl Iterator<Item = &'static Row> {
+    let rows = ROWS.iter();
+    #[cfg(debug_assertions)]
+    let rows = rows.chain([&TEST_BROKER]);
+    rows
+}
+
+pub fn row(exchange_type: &str) -> Option<&'static Row> { rows().find(|r| r.exchange_type == exchange_type) }
 
 /// The exchange types whose rows `pick` holds, in table order.
-pub fn types(pick: impl Fn(&Row) -> bool) -> Vec<&'static str> { ROWS.iter().filter(|r| pick(r)).map(|r| r.exchange_type).collect() }
+pub fn types(pick: impl Fn(&Row) -> bool) -> Vec<&'static str> { rows().filter(|r| pick(r)).map(|r| r.exchange_type).collect() }
 
 /// The rules of a venue the engine trades on (`venue_rules::for_exchange`).
 pub fn trading_rules(exchange_type: &str) -> Option<&'static VenueRules> { row(exchange_type).filter(|r| r.trades).and_then(|r| r.rules) }
@@ -173,6 +187,9 @@ pub fn key_check_proxy(exchange_type: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `types` without the test broker.
+    fn types(pick: impl Fn(&Row) -> bool) -> Vec<&'static str> { super::types(|r| pick(r) && r.exchange_type != TEST_BROKER.exchange_type) }
 
     #[test]
     fn a_row_agrees_with_its_rules_and_its_name_id() {
@@ -195,8 +212,8 @@ mod tests {
         let okx = "Exchanges::Okx";
         let (alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc) = ("Exchanges::Alpaca", "Exchanges::Kraken", "Exchanges::Binance", "Exchanges::BinanceUs",
                                                                                  "Exchanges::Kucoin", "Exchanges::Bitvavo", "Exchanges::Gemini", "Exchanges::Bitget", "Exchanges::Mexc");
-        assert_eq!(crate::sync::balance_venues(), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "BALANCE_VENUES");
-        assert_eq!(crate::sync::ledger_venues(), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "LEDGER_VENUES");
+        assert_eq!(types(|r| r.balances.is_some()), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "BALANCE_VENUES");
+        assert_eq!(types(|r| r.ledger.is_some()), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "LEDGER_VENUES");
         assert_eq!(types(|r| r.wizard), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "wizard::keys::PORTED");
         assert_eq!(types(|r| r.trades), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "venue_rules::for_exchange, eligibility::admission, LiveFactory");
         assert_eq!(types(|r| r.passphrase), [alpaca, kucoin, bitget, okx], "model::credentials_with_redaction's passphrase");
