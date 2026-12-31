@@ -2,6 +2,7 @@
 //! anything is queued or asked of the broker. The debug builds' test broker (`registry::TEST_BROKER`) stands for one, over
 //! Alpaca's adapter and a scripted transport that counts every request. Then what its pairs, its key's mode and its freshness
 //! rest on.
+#![cfg(debug_assertions)] // the test broker is in debug builds only
 mod common;
 use axum::{body::{to_bytes, Body}, http::Request};
 use chrono::{DateTime, Utc};
@@ -145,6 +146,60 @@ async fn a_sell_webhook_fails_without_a_request() {
     assert_eq!(signal::run_next(b.c(), &venue(&t), bot, &FixedClock(at(T0)), &cx).await.unwrap(), signal::Step::Ran);
     assert_eq!(t.requests().len(), 0);
     assert_eq!(b.c().query_row("SELECT status FROM transactions", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "a failed row says why");
+}
+
+/// The broker's listing stops the pair (`stop`) when the first thing after the price was read asks for the time: the order is
+/// sized by then and not yet placed.
+struct StopsPair<'a> { b: &'a Broker, t: &'a ScriptedTransport, stop: &'static str }
+impl deltabadger::engine::Clock for StopsPair<'_> {
+    fn now(&self) -> DateTime<Utc> {
+        if self.t.requests().iter().any(|r| r.path.contains("/quotes/")) { self.b.c().execute(&format!("UPDATE tickers SET {} WHERE base_asset_id = ?1", self.stop), [self.b.aapl]).unwrap(); }
+        at(T0)
+    }
+}
+const STOPS: [&str; 3] = ["available = 0", "trading_enabled = 0", "ticker = '202'"];
+
+/// A pair the listing stopped is not bought, whatever asks: a webhook or an API order that comes after it asks the broker
+/// nothing, one already sized is refused under the placement lock, and so is a scheduled buy.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_pair_is_not_bought_by_any_order() {
+    let none = serde_json::Map::new();
+    for stop in STOPS {
+        for sized in [false, true] {
+            if !sized && stop == STOPS[2] { continue; } // read before it is sized, the new code is the pair's own
+            let b = broker();
+            let t = script(json!({}));
+            let clock = StopsPair { b: &b, t: &t, stop };
+            if !sized { b.c().execute(&format!("UPDATE tickers SET {stop} WHERE base_asset_id = ?1"), [b.aapl]).unwrap(); }
+            let (id, rule) = b.signal_bot(0);
+            let bot = model::load_bot(b.c(), id).unwrap();
+            let prices = PriceCache::default();
+            let cx = context(&prices, model::credential_version(b.c(), &bot).unwrap());
+            model::append_signal_call(b.c(), id, &model::SignalCall { source: "hook:1".into(), signal_id: rule, triggered_at: at(T0) }).unwrap();
+            let step = signal::run_next(b.c(), &venue(&t), id, &clock, &cx).await.unwrap();
+            assert_eq!((step, t.posted_orders()), (if sized { signal::Step::Again } else { signal::Step::Ran }, vec![]), "webhook: {stop}, sized {sized}");
+            if !sized { assert_eq!(t.requests().len(), 0, "webhook: {stop}"); }
+            if sized && stop != STOPS[2] {
+                assert_eq!(signal::run_next(b.c(), &venue(&t), id, &clock, &cx).await.unwrap(), signal::Step::Ran, "the call ends in a failed row");
+            }
+            b.c().execute("DELETE FROM transactions", []).unwrap();
+            if sized { b.c().execute("UPDATE tickers SET available = 1, trading_enabled = 1, ticker = 'AAPL' WHERE base_asset_id = ?1", [b.aapl]).unwrap(); }
+            let (bot, fifty) = (model::load_bot(b.c(), id).unwrap(), BigDec::parse("50").unwrap());
+            let request_id = api_orders::insert(b.c(), &api_orders::New::Bot { user_id: b.s.user_id, bot: &bot, side: Side::Buy, amount: &fifty, in_base: false, supplied: &none }, at(T0)).unwrap();
+            let request = api_orders::take(b.c(), request_id, at(T0)).unwrap().unwrap();
+            let t = script(json!({}));
+            let prices = PriceCache::default();
+            let cx = context(&prices, model::credential_version(b.c(), &bot).unwrap());
+            signal::run_api_order(b.c(), &venue(&t), &request, &StopsPair { b: &b, t: &t, stop }, &cx).await.unwrap();
+            assert_eq!(t.posted_orders(), Vec::<Value>::new(), "API: {stop}, sized {sized}");
+            if !sized { assert_eq!(t.requests().len(), 0, "API: {stop}"); }
+        }
+        let b = broker();
+        let (id, t) = (b.bot(weekly()), script(json!({})));
+        tick::tick(b.c(), &venue(&t), id, &StopsPair { b: &b, t: &t, stop }, &mut Attempts::default()).await.unwrap();
+        assert!(t.requests().iter().any(|r| r.path.contains("/quotes/")), "it was sized");
+        assert_eq!(t.posted_orders(), Vec::<Value>::new(), "scheduled: {stop}");
+    }
 }
 
 /// REST, with every order tool on: nothing reaches the queue the engine reads.
@@ -314,6 +369,10 @@ async fn a_changed_isin_stops_a_new_brokers_pair_and_leaves_alpacas() {
     }
 }
 
+fn another_installs_cipher() -> deltabadger::crypto::Cipher {
+    deltabadger::crypto::Cipher::new(&deltabadger::crypto::EncryptionKeys::resolve(&|_| None, "another-install").unwrap())
+}
+
 /// A sandbox that drops its history: a paper key needs a fresh balance read by the current key and a correct key, no ledger.
 /// The live key needs the ledger, as Alpaca's does whatever its mode.
 #[test]
@@ -323,7 +382,7 @@ fn a_paper_key_of_a_broker_whose_sandbox_resets_is_fresh_by_its_balances() {
         let c = b.c();
         c.execute("UPDATE exchanges SET type = ?1", [class]).unwrap();
         deltabadger::engine::provider::bind_cipher(c, &seed::cipher()).unwrap();
-        c.execute("UPDATE api_keys SET passphrase = ?1, status = ?2", params![seed::cipher().encrypt(mode), status]).unwrap();
+        c.execute("UPDATE api_keys SET passphrase = ?1, status = ?2", params![match mode { "none" => None, "unreadable" => Some(another_installs_cipher().encrypt("paper")), mode => Some(seed::cipher().encrypt(mode)) }, status]).unwrap();
         c.execute("DELETE FROM app_configs WHERE key LIKE 'rust_job.%'", []).unwrap();
         if ledger { seed::fresh_stock_jobs(c, at(T0)); }
         if balances { fresh_balances(c, b.s.api_key_id, at(T0)); }
@@ -336,6 +395,8 @@ fn a_paper_key_of_a_broker_whose_sandbox_resets_is_fresh_by_its_balances() {
     assert!(fresh(test, "paper", false, true, 1), "no ledger needed");
     assert!(!fresh(test, "paper", true, false, 1), "the ledger alone says nothing");
     assert!(!fresh(test, "paper", false, true, 2), "a refused key");
+    assert!(fresh(test, "none", false, true, 1), "no mode is paper, as it is for the adapter");
+    assert!(!fresh(test, "unreadable", false, true, 1), "a mode that cannot be read is not");
     assert!(!fresh(test, "live", false, true, 1) && fresh(test, "live", true, false, 1));
     assert!(!fresh(alpaca, "paper", false, true, 1) && fresh(alpaca, "paper", true, false, 1));
 }
@@ -401,6 +462,7 @@ async fn a_code_that_names_another_share_stops_and_a_missing_one_stays() {
     for (rows, buys) in [
         (vec![("101", "MSFT", None)], false),
         (vec![("101", "ZZZ", None)], false),
+        (vec![("101", "MSFT", Some("US0378331005"))], false), // the ISIN of the pair's own share, the listing of another
         (vec![("101", "AAPL", Some("US5949181045"))], false),
         (vec![("101", "", None)], true),
         (vec![], true),

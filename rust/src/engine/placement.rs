@@ -306,7 +306,9 @@ fn begin_checked(c: &Connection, bot: &Bot, plan: &OrderPlan, clock: &dyn Clock,
     if current.rust_placement().is_some() {
         return Err(EngineError::Data(format!("bot {} already has an unresolved order", bot.id)));
     }
-    if let Some(refusal) = buy_only_refusal(&model::exchange_type(&tx, &current)?, plan) {
+    let venue = model::exchange_type(&tx, &current)?;
+    let refusal = match buy_only_refusal(&venue, plan) { None => stopped_pair(&tx, &venue, &plan.ticker, current.exchange_id)?, refusal => refusal };
+    if let Some(refusal) = refusal {
         super::log(&format!("[engine] bot {}: {refusal}", bot.id));
         return Ok(Begun::Changed);
     }
@@ -517,6 +519,10 @@ pub fn begin_signal(c: &Connection, sized_from: &Bot, plan: &OrderPlan, claim: C
     }
     if (current.exchange_id, &current.settings) != (sized_from.exchange_id, &sized_from.settings) {
         super::log(&format!("[engine] bot {}: {} order not placed: its exchange or pair changed after it was sized", sized_from.id, plan.ticker.ticker));
+        return Ok(SignalClaim::Changed);
+    }
+    if let Some(refusal) = stopped_pair(&tx, &model::exchange_type(&tx, &current)?, &plan.ticker, current.exchange_id)? {
+        super::log(&format!("[engine] bot {}: {refusal}", sized_from.id));
         return Ok(SignalClaim::Changed);
     }
     let fresh = match version { Some(v) => model::credential_is_current(&tx, v)?, None => false };
@@ -834,6 +840,14 @@ async fn send_to_venue<V: Venue>(venue: &V, intent: &Intent, clock: &dyn Clock) 
         return Sent::NotSent(format!("the order intent from {} is older than {SEND_WINDOW_SECONDS} s; not sent", intent.at.to_rfc3339()));
     }
     dispatch(&handle, &intent.plan, intent.cl_ord_id.clone(), send_until, skips_below_minimum(intent)).await
+}
+
+/// Why nothing is bought on this pair of a buy-only broker now: its own listing (`jobs::broker_listings`) can stop a pair, or
+/// the row can carry another code, since `ticker` was read. Asked under the placement lock. Every other venue: as before.
+pub(crate) fn stopped_pair(c: &Connection, exchange_type: &str, ticker: &model::Ticker, exchange_id: i64) -> Result<Option<String>, EngineError> {
+    if !crate::venue::registry::buy_only(exchange_type) { return Ok(None); }
+    let same = model::ticker_by_id(c, exchange_id, ticker.id)?.is_some_and(|t| t.available && t.trading_enabled && t.ticker == ticker.ticker);
+    Ok((!same).then(|| format!("{} is not available on {}", ticker.base_symbol, ticker.exchange_name)))
 }
 
 /// Why a buy-only broker (`registry::Row::sells` false) is not sent this order: it takes a market buy of a stock for a USD
@@ -1218,7 +1232,7 @@ pub fn halt_unknown(c: &Connection, bot_id: i64, kind: TxKind, rules: &super::ve
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
     use crate::engine::{amount::Origin, venue_rules::TEST_BROKER};

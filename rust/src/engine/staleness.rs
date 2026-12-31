@@ -434,12 +434,13 @@ pub fn ledger_stale(c: &Connection, bot: &Bot, now: DateTime<Utc>) -> Result<Opt
     Ok(Some(Stale { source: LEDGER_SOURCE, message: format!("reference data stale: {} account ledger; ledger_sync:{}: {provenance}{}; a complete ledger refresh is required before this bot can trade", row.name, key.map_or_else(|| "missing".into(), |k| k.to_string()), state.describe_venue()) }))
 }
 
-/// Whether a key's stored mode is paper. One that cannot be read here (a connection without the cipher) is not taken for it.
+/// Whether a key trades on paper, as its adapter reads it (`alpaca::is_live`: no stored mode is paper). A mode that cannot be
+/// decrypted, here or at all, is not taken for paper.
 fn paper(c: &Connection, key: i64) -> Result<bool, EngineError> {
     let bound: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name = 'rust_index_decrypt')", [], |r| r.get(0))?;
     if !bound { return Ok(false); }
-    let mode: Option<String> = c.query_row("SELECT rust_index_decrypt(passphrase) FROM api_keys WHERE id = ?1", [key], |r| r.get(0))?;
-    Ok(mode.is_some_and(|m| !crate::venue::alpaca::is_live(Some(&m))))
+    let (none, mode): (bool, Option<String>) = c.query_row("SELECT passphrase IS NULL, rust_index_decrypt(passphrase) FROM api_keys WHERE id = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok((none || mode.is_some()) && !crate::venue::alpaca::is_live(mode.as_deref()))
 }
 
 /// `ledger_stale` for a paper key of a broker whose sandbox drops its history (`Row::sandbox_resets`): no ledger there is ever

@@ -139,6 +139,9 @@ pub async fn run_next<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &
     if rule.side == Side::Sell && crate::venue::registry::buy_only(venue.rules().exchange_type) {
         return fail_unsized(c, &bot, &ticker, rule.side, Source::Webhook(&call), vec![format!("this build only buys on {}", ticker.exchange_name)], &cx.credential_version, now);
     }
+    if let Some(why) = placement::stopped_pair(c, venue.rules().exchange_type, &ticker, bot.exchange_id)? {
+        return fail_unsized(c, &bot, &ticker, rule.side, Source::Webhook(&call), vec![why], &cx.credential_version, now);
+    }
     let prepared = super::placement::prepare(c, venue).await?;
     if let Err(e) = prepared {
         model::credential_write(c, &cx.credential_version, |tx| {
@@ -447,6 +450,7 @@ pub async fn run_api_order<V: Venue>(c: &Connection, venue: &V, request: &api_or
     let answer = |outcome: Outcome| -> Result<Step, EngineError> { api_orders::finish(c, request.id, &outcome)?; Ok(Step::Ran) };
     let unavailable = |m: String| answer(Outcome::Refused { code: "exchange_unavailable".into(), message: format!("Could not reach {exchange}: {m}") });
     let ticker = model::ticker_for(c, &bot)?.ok_or_else(|| EngineError::Data(format!("bot {}: no ticker", bot.id)))?;
+    if let Some(why) = placement::stopped_pair(c, venue.rules().exchange_type, &ticker, bot.exchange_id)? { return answer(Outcome::Refused { code: "order_failed".into(), message: why }); }
     // BotOrder#market_refusal: the venue's context (KuCoin's account mode) and the market's hours, before anything is sized.
     if let Err(e) = placement::prepare(c, venue).await? { return unavailable(e.message()); }
     if venue.rules().market_hours && !model::all_crypto(c, &bot)? {

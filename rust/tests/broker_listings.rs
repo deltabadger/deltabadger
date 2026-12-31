@@ -38,6 +38,8 @@ fn a_share_matches_on_evidence_both_sides_state() {
         ("two of ours with the ISIN", ["1", "", "NASDAQ", "", APPLE, ""], vec![apple, ["NYSE:AAPL", "stock", APPLE]], Err(Skip::Several)),
         ("the ISIN of one, the symbol of another", ["1", "MSFT", "NASDAQ", "stock", APPLE, ""], vec![apple, ["NASDAQ:MSFT", "stock", "US5949181045"]], Err(Skip::Several)),
         ("one of the two ISINs we have", ["1", "AAPL", "NASDAQ", "stock", APPLE, ""], vec![["NASDAQ:AAPL", "stock", "US0378331005,US5949181045"]], Err(Skip::Missing)),
+        ("no code", ["", "AAPL", "NASDAQ", "stock", APPLE, ""], vec![apple], Err(Skip::Missing)),
+        ("a blank code", [" \t", "AAPL", "NASDAQ", "stock", APPLE, ""], vec![apple], Err(Skip::Missing)),
         ("a share we do not have", ["1", "ZZZ", "NASDAQ", "stock", "", ""], vec![apple], Err(Skip::Unknown)),
     ];
     for (name, listed, assets, want) in cases { assert_eq!(matches(&[row(listed)], &ours(&assets)), [want], "{name}"); }
@@ -49,6 +51,8 @@ fn two_rows_for_one_share_or_one_code_match_nothing() {
     let (one, two) = (row(["1", "AAPL", "NASDAQ", "stock", APPLE, ""]), row(["2", "AAPL", "NASDAQ", "stock", APPLE, ""]));
     let msft = row(["3", "MSFT", "NASDAQ", "stock", "", ""]);
     assert_eq!(matches(&[one.clone(), two, msft.clone()], &assets), [Err(Skip::Several), Err(Skip::Several), Ok(1)]);
+    let nameless = Listed { code: " ".into(), ..one.clone() };
+    assert_eq!(matches(&[one.clone(), nameless.clone(), nameless], &assets), [Ok(0), Err(Skip::Missing), Err(Skip::Missing)], "a row without a code takes nothing from another");
     assert_eq!(matches(&[one, Listed { code: "1".into(), ..msft }], &assets), [Err(Skip::Several), Err(Skip::Several)]);
 }
 

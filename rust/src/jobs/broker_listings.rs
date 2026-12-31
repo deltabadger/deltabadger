@@ -80,9 +80,8 @@ pub fn same(row: &Listed, ours: &Ours) -> Result<(), Skip> {
     }
 }
 
-/// Each row's asset (its index in `ours`), or why it has none. Pure. Two of ours for a row, two rows for one of ours, or two
-/// rows under one code: none of them is matched.
-pub fn matches(rows: &[Listed], ours: &[Ours]) -> Vec<Result<usize, Skip>> {
+/// Our assets by each thing a row can name them by: ISIN, CUSIP, listing.
+fn evidence(ours: &[Ours]) -> HashMap<String, Vec<usize>> {
     let mut index: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, o) in ours.iter().enumerate() {
         for isin in &o.isins {
@@ -91,14 +90,25 @@ pub fn matches(rows: &[Listed], ours: &[Ours]) -> Vec<Result<usize, Skip>> {
         }
         if let Some(listing) = &o.listing { index.entry(format!("listing {listing}")).or_default().push(i); }
     }
+    index
+}
+/// Every asset of ours `r` names by anything it states.
+fn candidates(r: &Listed, index: &HashMap<String, Vec<usize>>) -> BTreeSet<usize> {
+    let listing = said(&r.exchange).zip(said(&r.symbol)).map(|(e, s)| format!("listing {e}:{s}"));
+    let keys = [said(&r.isin).map(|v| format!("isin {v}")), said(&r.cusip).map(|v| format!("cusip {v}")), listing];
+    keys.iter().flatten().filter_map(|k| index.get(k)).flatten().copied().collect()
+}
+
+/// Each row's asset (its index in `ours`), or why it has none. Pure. Two of ours for a row, two rows for one of ours, or two
+/// rows under one code: none of them is matched. A row without a code is nothing an order could name.
+pub fn matches(rows: &[Listed], ours: &[Ours]) -> Vec<Result<usize, Skip>> {
+    let index = evidence(ours);
     let mut codes: HashMap<&str, usize> = HashMap::new();
     for r in rows { *codes.entry(&r.code).or_default() += 1; }
     let mut out: Vec<Result<usize, Skip>> = rows.iter().map(|r| {
+        if r.code.trim().is_empty() { return Err(Skip::Missing); }
         if codes[r.code.as_str()] > 1 { return Err(Skip::Several); }
-        let listing = said(&r.exchange).zip(said(&r.symbol)).map(|(e, s)| format!("listing {e}:{s}"));
-        let keys = [said(&r.isin).map(|v| format!("isin {v}")), said(&r.cusip).map(|v| format!("cusip {v}")), listing];
-        let candidates: BTreeSet<usize> = keys.iter().flatten().filter_map(|k| index.get(k)).flatten().copied().collect();
-        match candidates.into_iter().collect::<Vec<_>>()[..] {
+        match candidates(r, &index).into_iter().collect::<Vec<_>>()[..] {
             [] => Err(Skip::Unknown),
             [i] => same(r, &ours[i]).map(|()| i),
             _ => Err(Skip::Several),
@@ -166,13 +176,14 @@ fn apply(c: &Connection, exchange_id: i64, listing: &[Listed], now: DateTime<Utc
         if !same_code.contains(&r) { same_code.push(r); rows.push(r.clone()); }
     }
 
-    // What stops first: a pair whose code now names another share.
+    // What stops first: a pair whose code now names another share, or two at once.
+    let index_of_ours = evidence(&ours);
     let mut stop: HashMap<i64, &str> = HashMap::new();
     let asset_at: HashMap<i64, usize> = ours.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
     for p in &pairs {
         let Some(&i) = asset_at.get(&p.asset) else { continue };
         for r in by_code.get(p.code.as_str()).into_iter().flatten() {
-            if matches!(same(r, &ours[i]), Err(Skip::Conflict | Skip::NotUs)) { stop.insert(p.id, "its code names another share now"); }
+            if matches!(same(r, &ours[i]), Err(Skip::Conflict | Skip::NotUs)) || candidates(r, &index_of_ours).iter().any(|other| *other != i) { stop.insert(p.id, "its code names another share now"); }
         }
     }
     let (pair_of, code_of, base_of) = (index(&pairs, |p| p.asset), index(&pairs, |p| p.code.as_str()), index(&pairs, |p| p.base.as_str()));
