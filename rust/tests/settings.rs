@@ -621,6 +621,19 @@ async fn an_alpaca_tracker_key_is_the_trading_key() {
     assert_eq!(json.status, 201, "{}", json.body);
     assert_eq!(keys(&h), vec![(h.seed.api_key_id, 0, "json-key".to_string())]);
 }
+/// The key card shows the Paper/Live switch where the venue table says the passphrase is one (`registry::Row::paper_live`), and
+/// a passphrase field elsewhere.
+#[tokio::test(flavor = "current_thread")]
+async fn the_paper_live_switch_follows_the_venue_table() {
+    let server = MockServer::start().await;
+    let mut h = Harness::new(server.uri()).await;
+    for (class, switch) in [("Exchanges::Alpaca", true), ("Exchanges::TestBroker", true), ("Exchanges::Kucoin", false)] {
+        h.c.execute("UPDATE exchanges SET type = ?1 WHERE id = 1", [class]).unwrap();
+        let card = h.browser.send(&h.app, "GET", "/tracker/add_api_key/new?exchange_id=1&key_type=read_only", None, Csrf::None, &[]).await;
+        assert_eq!((card.status, card.body.contains("data-value=\"live\"")), (200, switch), "{class}");
+        assert_eq!(card.body.matches("api_key[passphrase]").count(), 1, "{class}: one or the other");
+    }
+}
 #[tokio::test(flavor = "current_thread")]
 async fn rejected_replacement_preserves_encrypted_credential_and_ledger_links() {
     let server = MockServer::start().await;

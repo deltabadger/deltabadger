@@ -14,7 +14,7 @@
 
   <form class="set-api__form form" {{ form_data|safe }} action="{{ action }}" accept-charset="UTF-8" method="post"><input type="hidden" name="authenticity_token" value="{{ csrf }}" />
     
-{%- if alpaca %}
+{%- if paper_live %}
     <div class="set-api__mode" data-controller="form--segmented-field"
          data-action="segmented:change->form--segmented-field#set">
       

@@ -323,7 +323,8 @@ fn bot_sources(c: &Connection, bot: &Bot) -> Result<Vec<&'static Source>, Engine
     };
     let venue = model::exchange_type(c, bot)?;
     if venue != "Exchanges::Alpaca" {
-        return Ok(if own_caps { vec![] } else if index || (market_cap && crypto_member()?) { vec![&CRYPTO_ASSETS] } else { vec![] });
+        // A broker with its own listing (`jobs::broker_listings`) trades no crypto: the crypto assets' age says nothing of it.
+        return Ok(if own_caps || crate::venue::registry::stock_broker(&venue) { vec![] } else if index || (market_cap && crypto_member()?) { vec![&CRYPTO_ASSETS] } else { vec![] });
     }
     let mut sources = vec![];
     // Retirement is read again here, after the venue: one retired since the read above is judged by its held members.
@@ -413,8 +414,13 @@ pub fn ledger_stale(c: &Connection, bot: &Bot, now: DateTime<Utc>) -> Result<Opt
         tx.commit()?;
         return Ok(stale);
     }
-    if model::exchange_type(c, bot)? != "Exchanges::Alpaca" || model::all_crypto(c, bot)? { return Ok(None); }
+    let venue = model::exchange_type(c, bot)?;
+    let Some(row) = crate::venue::registry::row(&venue).filter(|r| r.stocks) else { return Ok(None) };
+    if model::all_crypto(c, bot)? { return Ok(None); }
     let key: Option<i64> = c.query_row(&format!("SELECT id FROM api_keys k WHERE {} AND key_type=0 ORDER BY id LIMIT 1", model::bot_keys(c, bot)?), [], |r| r.get(0)).optional()?;
+    if let Some(key) = key.filter(|_| row.sandbox_resets) {
+        if paper(c, key)? { return sandbox_stale(c, bot, row.name, key, now); }
+    }
     let state = match key {
         Some(key) => crate::jobs::state::read(c, "ledger_sync", Some(&key.to_string())).map_err(EngineError::Data)?,
         None => crate::jobs::state::JobState::default(),
@@ -425,7 +431,27 @@ pub fn ledger_stale(c: &Connection, bot: &Bot, now: DateTime<Utc>) -> Result<Opt
     };
     if produced_by_current && state.incomplete_since.is_none() && state.last_success_at.is_some_and(|at| at <= now && (now-at).num_seconds() <= bound_secs(24)) { return Ok(None); }
     let provenance = if produced_by_current { "" } else { "credential provenance missing or changed; " };
-    Ok(Some(Stale { source: LEDGER_SOURCE, message: format!("reference data stale: Alpaca account ledger; ledger_sync:{}: {provenance}{}; a complete ledger refresh is required before this bot can trade", key.map_or_else(|| "missing".into(), |k| k.to_string()), state.describe_venue()) }))
+    Ok(Some(Stale { source: LEDGER_SOURCE, message: format!("reference data stale: {} account ledger; ledger_sync:{}: {provenance}{}; a complete ledger refresh is required before this bot can trade", row.name, key.map_or_else(|| "missing".into(), |k| k.to_string()), state.describe_venue()) }))
+}
+
+/// Whether a key's stored mode is paper. One that cannot be read here (a connection without the cipher) is not taken for it.
+fn paper(c: &Connection, key: i64) -> Result<bool, EngineError> {
+    let bound: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_function_list WHERE name = 'rust_index_decrypt')", [], |r| r.get(0))?;
+    if !bound { return Ok(false); }
+    let mode: Option<String> = c.query_row("SELECT rust_index_decrypt(passphrase) FROM api_keys WHERE id = ?1", [key], |r| r.get(0))?;
+    Ok(mode.is_some_and(|m| !crate::venue::alpaca::is_live(Some(&m))))
+}
+
+/// `ledger_stale` for a paper key of a broker whose sandbox drops its history (`Row::sandbox_resets`): no ledger there is ever
+/// complete, so the key has to be correct (its account check) and its account's balances read completely by the current key.
+fn sandbox_stale(c: &Connection, bot: &Bot, name: &str, key: i64, now: DateTime<Utc>) -> Result<Option<Stale>, EngineError> {
+    let correct: bool = c.query_row("SELECT status = 1 FROM api_keys WHERE id = ?1", [key], |r| r.get(0))?;
+    let account = match crate::identity::account_of_bot(c, bot.id)? { Some(id) => crate::identity::AccountRow::by_id(c, id)?, None => None };
+    let read = match account { Some(a) => crate::sync::cache::balances_read_at(c, &a)?, None => None };
+    if correct && read.is_some_and(|at| at <= now && (now - at).num_seconds() <= bound_secs(24)) { return Ok(None); }
+    let at = read.map_or_else(|| "never".to_string(), |t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    Ok(Some(Stale { source: LEDGER_SOURCE, message: format!("reference data stale: {name} paper account; key {key}{}, balances read {at}; a correct key and a fresh balance refresh are required before this bot can trade",
+        if correct { "" } else { " is not checked" }) }))
 }
 
 pub fn verdict(c: &Connection, bot: &Bot, now: DateTime<Utc>) -> Result<Verdict, EngineError> {
