@@ -136,6 +136,9 @@ pub async fn run_next<V: Venue>(c: &Connection, venue: &V, bot_id: i64, clock: &
     }
     if model::key_pending(c, &bot)? || model::key_fenced(c, &bot)? { return refuse(Some("signal_api_key_pending")); }
     let ticker = model::ticker_for(c, &bot)?.ok_or_else(|| EngineError::Data(format!("bot {bot_id}: no ticker")))?;
+    if rule.side == Side::Sell && crate::venue::registry::buy_only(venue.rules().exchange_type) {
+        return fail_unsized(c, &bot, &ticker, rule.side, Source::Webhook(&call), vec![format!("this build only buys on {}", ticker.exchange_name)], &cx.credential_version, now);
+    }
     let prepared = super::placement::prepare(c, venue).await?;
     if let Err(e) = prepared {
         model::credential_write(c, &cx.credential_version, |tx| {
@@ -484,7 +487,9 @@ pub async fn run_api_order<V: Venue>(c: &Connection, venue: &V, request: &api_or
     }
     // #venue_takes?: the caller's own number where the venue takes that denomination.
     let plan = if venue_takes(side, request.in_base, logic) { plan.in_denomination(&request.amount, !request.in_base).map_err(EngineError::Data)? } else { plan };
-    let plan = plan.with_wire_price(venue.rules(), &price, true)?;
+    let mut plan = plan.with_wire_price(venue.rules(), &price, true)?;
+    // `size_order` marks every buy a quote budget: a buy-only broker's last check asks what the caller named.
+    if request.in_base && crate::venue::registry::buy_only(venue.rules().exchange_type) { plan.origin = amount::Origin::Base; }
     place(c, venue, &bot, &plan, src, clock, cx).await
 }
 

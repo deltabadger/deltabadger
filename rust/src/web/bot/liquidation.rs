@@ -63,8 +63,9 @@ pub(super) fn composition_bot(tx:&Connection,ctx:&Ctx,user:i64,id:i64,unsupporte
     Ok(Ok((bot,label)))
 }
 
-/// D-6C-7: the page's own refusal for every surface.
+/// D-6C-7: the page's own refusal for every surface; first, a sale or a redeploy where this build only buys.
 pub(super) fn page_refused(tx:&Connection,ctx:&Ctx,id:i64)->Result<Option<Res>,WebError> {
+    if crate::venue::registry::buy_only(&model::exchange_type(tx,&model::load_bot(tx,id)?)?) {return Ok(Some(Res::failure(Domain::NotPorted,"not_ported",bot_api::refused("a sale or a redeploy on an exchange this build only buys on"))))}
     let (provider,_)=crate::web::bots::market_data(tx,&ctx.app)?;
     Ok(super::refusal(tx,id,provider,super::For::Settings)?.map(|reason|Res::failure(Domain::NotPorted,"not_ported",bot_api::refused(reason))))
 }

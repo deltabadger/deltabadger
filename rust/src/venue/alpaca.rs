@@ -163,7 +163,7 @@ impl<'a,T:Transport> Captured<'a,T> {
     }
 }
 #[derive(Clone)]
-pub struct AlpacaVenue<T: Transport> { transport: T, urls: Urls, identity: Option<Value> }
+pub struct AlpacaVenue<T: Transport> { transport: T, urls: Urls, identity: Option<Value>, rules: &'static VenueRules }
 
 /// What an intent records of the key it is sent under (`placement::begin_with_credentials`), and what recovery compares
 /// before it asks anything: the mode (which trading host) and a fingerprint of the public key id. Never the secret.
@@ -173,7 +173,10 @@ pub fn placement_identity(credentials: &Credentials) -> Value {
 }
 
 impl<T: Transport> AlpacaVenue<T> {
-    pub fn new(transport: T, urls: Urls) -> Self { Self { transport, urls, identity: None } }
+    pub fn new(transport: T, urls: Urls) -> Self { Self { transport, urls, identity: None, rules: &ALPACA } }
+    /// Under another venue's rules (the debug builds' test broker, `venue_rules::TEST_BROKER`).
+    #[cfg(debug_assertions)]
+    pub fn with_rules(mut self, rules: &'static VenueRules) -> Self { self.rules = rules; self }
     pub fn urls(&self) -> &Urls { &self.urls }
     /// The key this venue sends with, as `placement_identity` states it (the factory sets it from the same credentials
     /// that picked the host).
@@ -507,7 +510,7 @@ impl<T: Transport> Venue for AlpacaVenue<T> {
         }
         Ok(out)
     }
-    fn rules(&self)-> &'static VenueRules{&ALPACA}
+    fn rules(&self)-> &'static VenueRules{self.rules}
     fn placement_identity(&self)->Option<Value>{self.identity.clone()}
     async fn positions(&self)->Result<std::collections::HashMap<String, BigDec>,VenueError>{self.positions_diagnostic_source().await.map_err(|error|self.redact_error(error))}
     async fn clock(&self)->Result<ClockAnswer,VenueError>{self.clock_diagnostic_source().await.map_err(|error|self.redact_error(error)) .map(|answer|match answer{ClockAnswer::Failed{status,message}=>ClockAnswer::Failed{status,message:self.transport.redact_diagnostic(&message)},other=>other})}
@@ -670,7 +673,7 @@ impl LiveFactory {
             // 2.x's unsaved fallback key: Alpaca answers 401 and the tick fails, per bot.
             None => ReqwestTransport::new(self.client.clone(), String::new(), String::new()),
         };
-        AlpacaVenue { transport: transport.with_clock(self.clock.clone()).with_sensitive_values(sensitive), urls, identity }
+        AlpacaVenue { transport: transport.with_clock(self.clock.clone()).with_sensitive_values(sensitive), urls, identity, rules: &ALPACA }
     }
 }
 

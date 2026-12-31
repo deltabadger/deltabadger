@@ -306,6 +306,10 @@ fn begin_checked(c: &Connection, bot: &Bot, plan: &OrderPlan, clock: &dyn Clock,
     if current.rust_placement().is_some() {
         return Err(EngineError::Data(format!("bot {} already has an unresolved order", bot.id)));
     }
+    if let Some(refusal) = buy_only_refusal(&model::exchange_type(&tx, &current)?, plan) {
+        super::log(&format!("[engine] bot {}: {refusal}", bot.id));
+        return Ok(Begun::Changed);
+    }
     // The wash-sale re-read: a buy sized before another venue's sale locked its asset is not placed.
     if plan.side == Side::Buy && super::wash::locked(&tx, current.user_id, clock)?.contains(&plan.ticker.base_asset_id) { return Ok(Begun::WashSaleLocked); }
     // The placement barrier (plan r4): no order while a reversal's cancel of an order it captured is not recorded. Checked
@@ -832,6 +836,16 @@ async fn send_to_venue<V: Venue>(venue: &V, intent: &Intent, clock: &dyn Clock) 
     dispatch(&handle, &intent.plan, intent.cl_ord_id.clone(), send_until, skips_below_minimum(intent)).await
 }
 
+/// Why a buy-only broker (`registry::Row::sells` false) is not sent this order: it takes a market buy of a stock for a USD
+/// amount. The caller's own denomination decides (`OrderPlan::origin`): one share is refused, never bought for its price.
+pub(crate) fn buy_only_refusal(exchange_type: &str, plan: &OrderPlan) -> Option<String> {
+    if !crate::venue::registry::buy_only(exchange_type) { return None; }
+    let refused = if plan.side == Side::Sell { "a sell" } else if plan.kind != TxKind::Regular { "a rebalance or redeploy order" }
+        else if plan.limit { "a limit order" } else if plan.ticker.crypto || plan.ticker.quote_symbol != "USD" { "anything but a stock in USD" }
+        else if !plan.quote_type || plan.origin != super::amount::Origin::QuoteBudget { "a number of shares" } else { return None };
+    Some(format!("{}: this build only buys there, for a USD amount at the market; {refused} is not sent", plan.ticker.exchange_name))
+}
+
 /// The one order request of a plan, and what its answer means (PLAN-A9 O4 r0 §2.3 step 7, r2): 2.x's limit refusal, the
 /// crossed price a crossing venue needs, the wire order and the venue's verdict. `send_until` is the order's deadline:
 /// the adapter sends nothing after it (its pre-send read included, r1 §1), and Kraken carries it. On an intent it is
@@ -839,6 +853,7 @@ async fn send_to_venue<V: Venue>(venue: &V, intent: &Intent, clock: &dyn Clock) 
 /// `BelowMinimum` (a skipped leg) instead of a rejection.
 pub(crate) async fn dispatch<V: Venue + Attributed>(venue: &V, plan: &OrderPlan, cl_ord_id: String, send_until: DateTime<Utc>, skips_minimum: bool) -> Sent {
     let rules = venue.rules();
+    if let Some(refusal) = buy_only_refusal(rules.exchange_type, plan) { return Sent::NotSent(refusal); }
     match plan.limit_refusal() {
         Ok(Some(refusal)) => return Sent::Rejected(vec![refusal]),
         Ok(None) => {}
@@ -1201,4 +1216,37 @@ pub fn halt_unknown(c: &Connection, bot_id: i64, kind: TxKind, rules: &super::ve
             TxKind::Liquidation | TxKind::Redeploy => super::composition::halt(c, bot_id, kind, &reason, json!({}), now),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{amount::Origin, venue_rules::TEST_BROKER};
+    use crate::v2::BigDec;
+    use crate::venue::{alpaca::{AlpacaVenue, Urls}, http::ScriptedTransport, Handle};
+
+    /// The last check before a request, whoever built the plan: a buy-only broker is asked nothing it does not take. One
+    /// share stays one share although its plan carries a quote volume (sizing marks every buy a quote budget).
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_buy_only_broker_is_sent_market_buys_for_usd_and_nothing_else() {
+        let n = |s: &str| BigDec::parse(s).unwrap();
+        let ticker = model::Ticker { id: 1, ticker: "AAPL".into(), base_code: "AAPL".into(), quote_code: "USD".into(), base_symbol: "AAPL".into(), quote_symbol: "USD".into(),
+            exchange_name: "Test Broker".into(), base_asset_id: 1, quote_asset_id: 2, base_decimals: 9, quote_decimals: 2, price_decimals: 2, minimum_base_size: n("0.000000001"),
+            minimum_quote_size: n("1"), trading_enabled: true, available: true, crypto: false };
+        let buy = OrderPlan { ticker: ticker.clone(), side: Side::Buy, limit: false, price: n("200"), amount: n("0.25"), quote_amount: n("50"), quote_type: true, volume: n("50"),
+            kind: TxKind::Regular, origin: Origin::QuoteBudget, wire_price: None };
+        let with = |f: &dyn Fn(&mut OrderPlan)| { let mut p = buy.clone(); f(&mut p); p };
+        let refused = [
+            with(&|p| p.side = Side::Sell), with(&|p| p.limit = true), with(&|p| { p.quote_type = false; p.volume = n("0.25") }), with(&|p| p.origin = Origin::Base),
+            with(&|p| p.kind = TxKind::Rebalance), with(&|p| p.kind = TxKind::Redeploy), with(&|p| p.ticker.crypto = true), with(&|p| p.ticker.quote_symbol = "EUR".into()),
+        ];
+        for (rules, plans, sends) in [(&TEST_BROKER, &refused[..], 0), (&TEST_BROKER, std::slice::from_ref(&buy), 1), (&crate::engine::venue_rules::ALPACA, &refused[..1], 1)] {
+            for plan in plans {
+                let t = ScriptedTransport::from_script(&json!({ "POST /v2/orders": [{ "status": 200, "body": { "id": "OTX-1", "status": "accepted" } }] }));
+                let venue = AlpacaVenue::new(t.clone(), Urls::for_passphrase(Some("paper"))).with_rules(rules);
+                let sent = dispatch(&Handle::new(&venue, None), plan, "id".into(), Utc::now() + Duration::seconds(30), false).await;
+                assert_eq!((t.requests().len(), matches!(sent, Sent::NotSent(_))), (sends, sends == 0), "{plan:?}: {sent:?}");
+            }
+        }
+    }
 }

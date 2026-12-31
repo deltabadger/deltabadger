@@ -320,6 +320,7 @@ pub async fn place_standalone<V: crate::venue::Venue>(c: &Connection, venue: &V,
         let exchange: String = c.query_row("SELECT coalesce(name, '') FROM exchanges WHERE id = ?1", [s.exchange_id], |r| r.get(0)).optional()?.unwrap_or_default();
         answer(Outcome::Refused { code: "api_key_missing".into(), message: format!("No valid API key found for {exchange}. Please add an API key in Settings.") })
     };
+    if crate::venue::registry::buy_only(venue.rules().exchange_type) { return late(c, request, clock); }
     // 1. Taken past its send deadline: nothing is sent.
     if clock.now() > request.send_by { return answer(Outcome::Busy); }
     // #710 7a: a key whose identity read names another account is no valid key of this account.

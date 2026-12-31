@@ -1,0 +1,268 @@
+//! A buy-only broker (`registry::Row::sells` false): market buys of stocks for a USD amount and nothing else, refused before
+//! anything is queued or asked of the broker. The debug builds' test broker (`registry::TEST_BROKER`) stands for one, over
+//! Alpaca's adapter and a scripted transport that counts every request.
+mod common;
+use axum::{body::{to_bytes, Body}, http::Request};
+use chrono::{DateTime, Utc};
+use common::seed::{self, BotSpec, Seeded, TxSpec};
+use common::web::{self, TestClock};
+use deltabadger::engine::{api_orders, eligibility, model, polling, signal, tick::{self, Attempts, PriceCache, TickContext, TickOutcome}, venue_rules, FixedClock};
+use deltabadger::store;
+use deltabadger::v2::BigDec;
+use deltabadger::venue::{alpaca::{AlpacaVenue, Urls}, http::ScriptedTransport, Side};
+use deltabadger::web::{bot::action_params::ActionParams, bot_api::{self, Write}, App};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const T0: &str = "2026-09-01T14:00:00.5Z";
+const T: &str = "2026-09-01 12:00:00";
+fn at(s: &str) -> DateTime<Utc> { s.parse().unwrap() }
+fn ok(body: Value) -> Value { json!([{ "status": 200, "body": body }]) }
+
+/// The Alpaca fixture with its exchange row made the test broker's: AAPL and MSFT stocks, BTC/USD, a paper key, fresh feeds.
+struct Broker { d: tempfile::TempDir, o: store::Opened, s: Seeded, aapl: i64, msft: i64 }
+fn broker() -> Broker {
+    let (d, o, s) = common::install_alpaca();
+    let (aapl, _) = seed::add_alpaca_stock(&o.primary, &s, "AAPL");
+    let (msft, _) = seed::add_alpaca_stock(&o.primary, &s, "MSFT");
+    o.primary.execute("UPDATE exchanges SET type = 'Exchanges::TestBroker', name = 'Test Broker' WHERE id = ?1", [s.exchange_id]).unwrap();
+    seed::fresh_stock_jobs(&o.primary, at(T0));
+    Broker { d, o, s, aapl, msft }
+}
+fn script(over: Value) -> ScriptedTransport {
+    let quote = |p: f64| ok(json!({ "quote": { "ap": p, "bp": p } }));
+    let mut m = json!({
+        "GET /v2/clock": ok(json!({ "timestamp": "2026-09-01T10:00:00.5-04:00", "is_open": true, "next_open": "2099-01-02T09:30:00-05:00", "next_close": "2099-01-01T16:00:00-05:00" })),
+        "GET /v2/stocks/AAPL/quotes/latest": quote(200.0), "GET /v2/stocks/MSFT/quotes/latest": quote(400.0),
+        "GET /v2/stocks/AAPL/trades/latest": ok(json!({ "trade": { "p": 200.0 } })),
+        "POST /v2/orders": (1..=4).map(|n| json!({ "status": 200, "body": { "id": format!("OTX-{n}"), "status": "accepted" } })).collect::<Vec<_>>(),
+        "GET /v2/account": ok(json!({ "cash": "100000", "buying_power": "200000", "non_marginable_buying_power": "100000" })),
+        "GET /v2/positions": ok(json!([])),
+    });
+    for (k, v) in over.as_object().unwrap() { m[k] = v.clone(); }
+    ScriptedTransport::from_script(&m)
+}
+fn venue(t: &ScriptedTransport) -> AlpacaVenue<ScriptedTransport> {
+    AlpacaVenue::new(t.clone(), Urls::for_passphrase(Some("paper"))).with_rules(&venue_rules::TEST_BROKER)
+}
+impl Broker {
+    fn c(&self) -> &Connection { &self.o.primary }
+    fn bot(&self, spec: BotSpec) -> i64 { seed::insert_bot(self.c(), &self.s, &spec.weights(&[(self.aapl, 1.0)])) }
+    fn reasons(&self, bot: i64) -> Vec<String> { eligibility::bot_reasons(self.c(), &model::load_bot(self.c(), bot).unwrap()).unwrap() }
+    fn signal_bot(&self, direction: i64) -> (i64, i64) {
+        let c = self.c();
+        c.execute("INSERT INTO bots (type, status, exchange_id, user_id, label, settings, transient_data, started_at, created_at, updated_at) VALUES ('Bots::Signal', 1, ?1, ?2, 'S', ?3, '{}', ?4, ?4, ?4)",
+                  params![self.s.exchange_id, self.s.user_id, json!({ "base_asset_id": self.aapl, "quote_asset_id": self.s.quote }).to_string(), T]).unwrap();
+        let bot = c.last_insert_rowid();
+        c.execute("INSERT INTO bot_signals (bot_id, direction, amount_type, amount, enabled, token, created_at, updated_at) VALUES (?1, ?2, 0, '100', 1, ?4, ?3, ?3)", params![bot, direction, T, format!("tok-{bot}")]).unwrap();
+        (bot, c.last_insert_rowid())
+    }
+    fn count(&self, table: &str) -> i64 { self.c().query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap() }
+    fn app(&self) -> App { web::app(self.d.path(), "engine-test-secret", TestClock::at("2026-09-01T14:00:00Z")) }
+}
+fn context(prices: &PriceCache, credential_version: Option<model::CredentialVersion>) -> TickContext<'_> {
+    TickContext { credential_version, prices, process_start: at(T0), stopping: &|| false, below_minimum: &|_, _| {}, claimed: &|_| {} }
+}
+fn weekly() -> BotSpec { BotSpec::weekly(60.0, "2026-09-01 14:00:00") }
+async fn run(b: &Broker, t: &ScriptedTransport, id: i64, now: &str) -> TickOutcome {
+    seed::fresh_stock_jobs(b.c(), at(now));
+    tick::tick(b.c(), &venue(t), id, &FixedClock(at(now)), &mut Attempts::default()).await.unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_buy_only_broker_takes_a_market_buy_for_a_usd_amount() {
+    let b = broker();
+    let id = b.bot(weekly());
+    assert_eq!(b.reasons(id), Vec::<String>::new());
+    let t = script(json!({}));
+    assert!(matches!(run(&b, &t, id, T0).await, TickOutcome::Done { placed: true }));
+    assert_eq!(t.posted_orders(), vec![json!({ "symbol": "AAPL", "side": "buy", "type": "market", "time_in_force": "day", "notional": "60.00" })]);
+}
+
+/// Whatever sells, sizes in shares, waits on a price or trades crypto refuses the bot; a stopped bot's own operations too.
+#[test]
+fn eligibility_refuses_everything_but_the_plain_buy() {
+    let b = broker();
+    let cases: Vec<(&str, BotSpec)> = vec![
+        ("selling", weekly().with("direction", json!("selling")).with("sell_amount", json!(1)).with("sell_interval", json!("week"))),
+        ("limit_ordered", weekly().with("limit_ordered", json!(true)).with("limit_order_pcnt_distance", json!(0.01))),
+        ("rebalance_enabled", weekly().with("rebalance_enabled", json!(true)).with("rebalance_threshold", json!(0.05))),
+        ("rebalance_pending", weekly().transient("rebalance_pending", json!({ "phase": "buying", "base": "AAPL" }))),
+        ("liquidation_selling_since", weekly().transient("liquidation_selling_since", json!({ "id": "x", "at": 1, "holdings": [["AAPL", b.aapl]] }))),
+        ("rust_redeploy_request", weekly().transient("rust_redeploy_request", json!({ "id": "x", "at": 1 }))),
+    ];
+    for (name, spec) in cases {
+        let id = b.bot(spec);
+        assert!(b.reasons(id).iter().any(|r| r.contains("only buys")), "{name}: {:?}", b.reasons(id));
+        b.c().execute("UPDATE exchanges SET type = 'Exchanges::Alpaca'", []).unwrap();
+        assert!(!b.reasons(id).iter().any(|r| r.contains("only buys")), "{name}: Alpaca is asked nothing new");
+        b.c().execute("UPDATE exchanges SET type = 'Exchanges::TestBroker'", []).unwrap();
+    }
+    let crypto = seed::insert_bot(b.c(), &b.s, &weekly().weights(&[(b.s.btc, 1.0)]));
+    assert!(!b.reasons(crypto).is_empty(), "no crypto");
+    let (sells, _) = b.signal_bot(1);
+    assert!(b.reasons(sells).iter().any(|r| r.contains("only buys")), "{:?}", b.reasons(sells));
+    let (buys, _) = b.signal_bot(0);
+    assert_eq!(b.reasons(buys), Vec::<String>::new());
+}
+
+/// A bot that ticks although a write skipped the guard: still nothing is sent.
+#[tokio::test(flavor = "current_thread")]
+async fn an_ineligible_bot_that_ticks_sends_nothing() {
+    let b = broker();
+    for spec in [weekly().with("limit_ordered", json!(true)).with("limit_order_pcnt_distance", json!(0.01)),
+                 weekly().with("rebalance_enabled", json!(true)).with("rebalance_threshold", json!(0.05))] {
+        let id = b.bot(spec);
+        let t = script(json!({}));
+        run(&b, &t, id, T0).await;
+        assert_eq!(t.posted_orders(), Vec::<Value>::new());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_sell_webhook_fails_without_a_request() {
+    let b = broker();
+    let (bot, rule) = b.signal_bot(1);
+    model::append_signal_call(b.c(), bot, &model::SignalCall { source: "hook:1".into(), signal_id: rule, triggered_at: at(T0) }).unwrap();
+    let t = script(json!({}));
+    let prices = PriceCache::default();
+    let cx = context(&prices, model::credential_version(b.c(), &model::load_bot(b.c(), bot).unwrap()).unwrap());
+    assert_eq!(signal::run_next(b.c(), &venue(&t), bot, &FixedClock(at(T0)), &cx).await.unwrap(), signal::Step::Ran);
+    assert_eq!(t.requests().len(), 0);
+    assert_eq!(b.c().query_row("SELECT status FROM transactions", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "a failed row says why");
+}
+
+/// REST, with every order tool on: nothing reaches the queue the engine reads.
+#[tokio::test(flavor = "current_thread")]
+async fn the_api_refuses_before_anything_is_queued() {
+    let b = broker();
+    let (bot, _) = b.signal_bot(0);
+    let c = b.c();
+    c.execute("INSERT INTO oauth_applications(name,uid,redirect_uri,confidential,scopes,created_at,updated_at) VALUES ('o','o','http://localhost/cb',0,'mcp api',?1,?1)", [T]).unwrap();
+    let application = c.last_insert_rowid();
+    c.execute("INSERT INTO oauth_access_tokens(application_id,resource_owner_id,token,scopes,created_at,expires_in) VALUES (?1,?2,'orders-api','api',?3,86400)", params![application, b.s.user_id, T]).unwrap();
+    c.execute("INSERT INTO connected_clients(user_id,oauth_application_id,mcp_tools,rest_tools,created_at,updated_at) VALUES (?1,?2,NULL,NULL,?3,?3)", params![b.s.user_id, application, T]).unwrap();
+    let on: serde_json::Map<String, Value> = ["market_buy", "market_sell", "limit_buy", "limit_sell"].iter().map(|n| (n.to_string(), json!(true))).collect();
+    c.execute("UPDATE users SET mcp_settings=?1,rest_settings=?1,wash_sale_enabled=0", [json!({ "tool_permissions": on }).to_string()]).unwrap();
+    let app = b.app();
+    let post = |body: Value| { let app = app.clone(); async move {
+        let request = Request::builder().method("POST").uri("/api/v1/orders").header("host", "localhost:3000").header("authorization", "Bearer orders-api")
+            .header("content-type", "application/json").header("idempotency-key", uuid::Uuid::new_v4().to_string()).body(Body::from(body.to_string())).unwrap();
+        let response = deltabadger::web::router(app).oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        (status, serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 1_000_000).await.unwrap()).unwrap())
+    } };
+    let pair = json!({ "exchange_name": "Test Broker", "base_asset": "AAPL", "quote_asset": "USD" });
+    let with = |extra: Value| { let mut o = pair.clone(); o.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); o };
+    for body in [with(json!({ "type": "market_buy", "amount": 50 })), with(json!({ "type": "market_sell", "amount": 1 })), with(json!({ "type": "limit_buy", "amount": 50, "price": 100 })),
+                 json!({ "type": "market_buy", "bot_id": bot, "amount": 1, "amount_type": "base" }), json!({ "type": "market_sell", "bot_id": bot, "amount": 1 })] {
+        let (status, answer) = post(body.clone()).await;
+        assert_eq!((status, answer["error"]["code"].as_str()), (501, Some("not_ported")), "{body}: {answer}");
+        assert_eq!(b.count("rust_api_orders"), 0, "{body}");
+    }
+    // The one order it takes goes to the queue (and is withdrawn: no engine is attached here).
+    let (status, answer) = post(json!({ "type": "market_buy", "bot_id": bot, "amount": 50 })).await;
+    assert_eq!((status, answer["error"]["code"].as_str()), (409, Some("venue_busy")), "{answer}");
+}
+
+/// A request that got into the queue all the same (written before an upgrade, or past the surfaces): one share is one share,
+/// whatever the sizing makes of it, and the broker is asked nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_queued_order_for_a_share_or_without_a_bot_is_answered_without_a_request() {
+    let b = broker();
+    let (id, _) = b.signal_bot(0);
+    let bot = model::load_bot(b.c(), id).unwrap();
+    let (none, one) = (serde_json::Map::new(), BigDec::parse("1").unwrap());
+    let account = deltabadger::identity::Account::of_bot(b.c(), id).unwrap().unwrap();
+    let ticker_id: i64 = b.c().query_row("SELECT id FROM tickers WHERE base_asset_id = ?1", [b.aapl], |r| r.get(0)).unwrap();
+    let standalone = || api_orders::Standalone { account, exchange_id: b.s.exchange_id, ticker_id, limit: false, price: None, mcp: false };
+    let orders = [
+        (api_orders::New::Bot { user_id: b.s.user_id, bot: &bot, side: Side::Buy, amount: &one, in_base: true, supplied: &none }, true),
+        (api_orders::New::Bot { user_id: b.s.user_id, bot: &bot, side: Side::Sell, amount: &one, in_base: true, supplied: &none }, true),
+        (api_orders::New::Standalone { user_id: b.s.user_id, side: Side::Buy, amount: &one, in_base: false, supplied: &none, standalone: standalone() }, false),
+    ];
+    for (new, through_bot) in orders {
+        let request_id = api_orders::insert(b.c(), &new, at(T0)).unwrap();
+        let request = api_orders::take(b.c(), request_id, at(T0)).unwrap().unwrap();
+        let (t, prices) = (script(json!({})), PriceCache::default());
+        let cx = context(&prices, model::credential_version(b.c(), &bot).unwrap());
+        if through_bot { signal::run_api_order(b.c(), &venue(&t), &request, &FixedClock(at(T0)), &cx).await.unwrap(); }
+        else { api_orders::place_standalone(b.c(), &venue(&t), &request, &FixedClock(at(T0)), &cx).await.unwrap(); }
+        assert_eq!(t.requests().len(), 0);
+        assert!(matches!(api_orders::state(b.c(), request_id).unwrap(), Some((s, Some(api_orders::Outcome::Refused { .. }))) if s == "done"), "{:?}", api_orders::state(b.c(), request_id));
+    }
+    assert_eq!(b.count("transactions"), 0);
+}
+
+#[test]
+fn liquidation_and_redeploy_are_refused_before_they_are_queued() {
+    let b = broker();
+    let id = b.bot(BotSpec { status: 2, ..weekly() });
+    seed::insert_stock_tx(b.c(), &b.s, id, b.aapl, "AAPL", &TxSpec { status: 0, external_status: Some(2), external_id: Some("held".into()), order_type: 0, amount: Some("1"),
+        quote_amount: Some("200"), price: Some("200"), quote_amount_exec: Some("200"), amount_exec: Some("1"), created_at: "2026-08-25 14:00:01".into() });
+    b.c().execute("UPDATE users SET wash_sale_enabled=0", []).unwrap();
+    let (app, before) = (b.app(), model::load_bot(b.c(), id).unwrap().transient);
+    for (write, args) in [(Write::Liquidate, json!({ "symbol": "AAPL" })), (Write::Liquidate, json!({ "symbol": "AAPL", "dry_run": true })), (Write::Redeploy, json!({ "accept": true }))] {
+        let res = bot_api::write_result(bot_api::bot_write(b.c(), &app, b.s.user_id, id, write, &ActionParams::from_mcp(args).unwrap()).unwrap());
+        assert_eq!(res.code, Some("not_ported"), "{write:?}: {}", res.message);
+        assert_eq!(model::load_bot(b.c(), id).unwrap().transient, before);
+    }
+}
+
+/// An index bot without rebalancing, stored as an index and as a basket's group: a member that left is kept and gets no new money.
+#[tokio::test(flavor = "current_thread")]
+async fn an_index_bot_buys_its_members_and_keeps_a_dropped_one() {
+    for grouped in [false, true] {
+        let b = broker();
+        seed::insert_index(b.c(), "nasdaq-100", &["AAPL.US", "MSFT.US"], &json!({ "AAPL.US": 5e12, "MSFT.US": 3e12 }));
+        let mut id = seed::index_bot(b.c(), &b.s, "nasdaq-100", 2, 0.0, false);
+        if grouped {
+            b.c().execute("UPDATE bots SET status = 3 WHERE id = ?1", [id]).unwrap();
+            id = seed::insert_bot(b.c(), &b.s, &weekly().with("allocations", json!({}))
+                .with("index_groups", json!([{ "index_type": "category", "index_category_id": "nasdaq-100", "num_coins": 2, "allocation_flattening": 0.0, "weight": 1.0 }])));
+        }
+        assert_eq!(b.reasons(id), Vec::<String>::new(), "grouped {grouped}");
+        let t = script(json!({}));
+        run(&b, &t, id, T0).await;
+        let bought = |t: &ScriptedTransport| t.posted_orders().iter().map(|o| (o["side"].as_str().unwrap().to_string(), o["symbol"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        let buys = |symbols: &[&str]| symbols.iter().map(|s| ("buy".to_string(), s.to_string())).collect::<Vec<_>>();
+        assert_eq!(bought(&t), buys(&["AAPL", "MSFT"]), "grouped {grouped}");
+        // Both filled; MSFT leaves the index before the next week.
+        b.c().execute("UPDATE transactions SET external_status = 2, amount_exec = amount, quote_amount_exec = quote_amount", []).unwrap();
+        b.c().execute("UPDATE indices SET top_coins = '[\"AAPL.US\"]'", []).unwrap();
+        seed::rank_indices(b.c(), at("2026-09-08T13:00:00Z"));
+        let t = script(json!({}));
+        run(&b, &t, id, "2026-09-08T14:00:01Z").await;
+        assert_eq!(bought(&t), buys(&["AAPL"]), "grouped {grouped}: MSFT is neither sold nor bought");
+        assert_eq!(b.reasons(id), Vec::<String>::new(), "grouped {grouped}: still admitted");
+    }
+}
+
+/// An accepted order the broker then rejects. Alpaca keeps today's behaviour: the row stays open. A buy-only broker's row
+/// ends with what filled, and the rest of the money is the bot's to spend again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_rejection_after_acceptance_ends_a_buy_only_brokers_row() {
+    for (class, ends) in [("Exchanges::TestBroker", true), ("Exchanges::Alpaca", false)] {
+        for filled in ["0", "0.1"] {
+            let b = broker();
+            b.c().execute("UPDATE exchanges SET type = ?1", [class]).unwrap();
+            let id = b.bot(BotSpec::weekly(60.0, "2026-09-01 13:00:00"));
+            let tx = seed::insert_stock_tx(b.c(), &b.s, id, b.aapl, "AAPL", &TxSpec { status: 0, external_status: Some(1), external_id: Some("OTX-1".into()), order_type: 0,
+                amount: Some("0.3"), quote_amount: Some("60"), price: Some("200"), quote_amount_exec: Some("0"), amount_exec: Some("0"), created_at: "2026-09-01 13:00:01".into() });
+            let left = |b: &Broker| deltabadger::engine::accounting::pending_quote_amount(b.c(), &model::load_bot(b.c(), id).unwrap(), at(T0).timestamp_micros()).unwrap();
+            let reserved = left(&b);
+            let answer = json!({ "id": "OTX-1", "status": "rejected", "symbol": "AAPL", "asset_class": "us_equity", "side": "buy", "type": "market", "notional": "60", "qty": null,
+                                 "filled_qty": filled, "filled_avg_price": if filled == "0" { Value::Null } else { json!("200") }, "limit_price": null, "created_at": "2026-09-01T13:00:01Z" });
+            let t = script(json!({ "GET /v2/orders/OTX-1": ok(answer.clone()), "GET /v2/orders": ok(json!([answer])) }));
+            let v = AlpacaVenue::new(t.clone(), Urls::for_passphrase(Some("paper")));
+            let v = if ends { v.with_rules(&venue_rules::TEST_BROKER) } else { v };
+            polling::sweep(b.c(), &v, &model::load_bot(b.c(), id).unwrap(), at(T0)).await.unwrap();
+            let row: (i64, i64, String) = b.c().query_row("SELECT status, external_status, CAST(amount_exec AS TEXT) FROM transactions WHERE id = ?1", [tx], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            if ends {
+                assert_eq!((row.0, row.1, row.2.as_str()), (0, 3, if filled == "0" { "0" } else { "0.1" }), "{class} {filled}");
+                assert_ne!(left(&b), reserved, "{class} {filled}: the unspent money is free again");
+            } else { assert_eq!((row.0, row.1), (0, 1), "{class} {filled}: as today"); }
+        }
+    }
+}
