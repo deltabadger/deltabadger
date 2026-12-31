@@ -151,11 +151,13 @@ async fn another_user_is_refused() {
     let other = r.c().last_insert_rowid();
     let before = intent(r.c(), r.id);
     r.b = browser(&r.app, r.c(), other);
+    assert_eq!(r.b.get(&r.app, "/settings/account").await.status, 200, "signed in, as someone else");
     let refused = r.post(&shown, ("not_placed", "1")).await;
     let missing = r.b.send(&r.app, "POST", "/bots/999999/unknown_order", Some(&[("order", "x"), ("account", ""), ("not_placed", "1")]), Csrf::Header, HEADERS).await;
     assert_eq!((refused.status, refused.header("location").map(str::to_string)), (missing.status, missing.header("location").map(str::to_string)), "as a bot that does not exist");
     assert_eq!(intent(r.c(), r.id), before, "nothing was filed");
     r.b = Browser { cookie: None, page: None };
+    r.b.get(&r.app, "/login").await;
     r.post(&shown, ("not_placed", "1")).await;
     r.engine().await;
     assert_eq!((intent(r.c(), r.id), events(r.c()).len()), (before, 0));
