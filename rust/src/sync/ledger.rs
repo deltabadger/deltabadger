@@ -542,7 +542,7 @@ fn crypto_rule(c: &Connection, exchange_id: i64, exchange_type: &str) -> Result<
 
 /// The venue as Tax::AssetIdentity reads a symbol on it.
 pub(super) fn rule_venue(exchange_id: i64, exchange_type: &str) -> crate::tracker::prices::Venue {
-    crate::tracker::prices::Venue { id: exchange_id, name_id: crate::tracker::rows::name_id(exchange_type), stock: crate::tracker::prices::STOCK_TYPES.contains(&exchange_type) }
+    crate::tracker::prices::Venue { id: exchange_id, name_id: crate::tracker::rows::name_id(exchange_type), stock: crate::venue::registry::stock_type(exchange_type) }
 }
 
 /// Ticker.asset_ids_by_spelling over every listing of the venue (tombstoned included): base spellings, then quote spellings,

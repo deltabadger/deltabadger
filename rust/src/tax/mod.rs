@@ -141,7 +141,7 @@ pub fn prepare(c: &Connection, user_id: i64, country: &str, year: i32, stablecoi
     let stock: HashSet<i64> = {
         let mut s = c.prepare("SELECT id, type FROM exchanges")?;
         let kinds = s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-        kinds.into_iter().filter(|(_, t)| t.as_deref().is_some_and(|t| prices::STOCK_TYPES.contains(&t))).map(|(id, _)| id).collect()
+        kinds.into_iter().filter(|(_, t)| t.as_deref().is_some_and(crate::venue::registry::stock_type)).map(|(id, _)| id).collect()
     };
     let scope = CryptoScope::new(c, user_id)?;
     let mut rows = vec![];

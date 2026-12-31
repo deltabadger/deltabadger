@@ -225,7 +225,7 @@ fn targets(c: &Connection) -> Result<Vec<Target>, EngineError> {
         targets.push((&ALPACA_CRYPTO_TICKERS, Some(alpaca), String::new()));
         targets.push((&ALPACA_STOCK_TICKERS, Some(alpaca), String::new()));
     }
-    let mut s = c.prepare("SELECT id, type FROM exchanges WHERE available = 1 AND type NOT IN ('Exchanges::Alpaca', 'Exchanges::Ibkr') ORDER BY id")?;
+    let mut s = c.prepare(&format!("SELECT id, type FROM exchanges WHERE available = 1 AND type NOT IN ({}) ORDER BY id", crate::venue::registry::stock_types_sql()))?;
     for venue in s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (id, ty) = venue?;
         targets.push((&VENUE_TICKERS, Some(id), format!(" ({})", crate::jobs::reference::name_id(&ty))));

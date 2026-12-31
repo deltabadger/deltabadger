@@ -323,7 +323,7 @@ pub(super) fn stock_basket(c: &Connection, ids: &[i64]) -> Result<bool, WebError
 }
 
 /// A stock broker, as Bots::StockBrokerRoutable names them: the exchange step lists these apart (D-WIZARD-VENUE-GROUPS).
-pub fn broker(class: &str) -> bool { class == "Exchanges::Alpaca" }
+pub fn broker(class: &str) -> bool { crate::venue::registry::stock_broker(class) }
 
 /// Bots::StockBrokerRoutable#available_stock_brokers: the stock venues listing every member, quoted in USD (the quote set only
 /// in memory).

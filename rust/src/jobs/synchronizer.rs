@@ -470,7 +470,7 @@ impl Transport for PublicTransport {
 /// The run's venues: `Exchange.available.where.not(type: STOCK_TYPES)` in id order, without the retired ones
 /// (D-CG-RETIRED-NOT-ASKED).
 fn venues(c: &Connection) -> R<Vec<(i64, String)>> {
-    let mut s = c.prepare("SELECT id, type FROM exchanges WHERE available = 1 AND type NOT IN ('Exchanges::Alpaca', 'Exchanges::Ibkr', 'Exchanges::Bitmart') ORDER BY id")
+    let mut s = c.prepare(&format!("SELECT id, type FROM exchanges WHERE available = 1 AND type NOT IN ({}, 'Exchanges::Bitmart') ORDER BY id", crate::venue::registry::stock_types_sql()))
         .map_err(sql)?;
     let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql);
     rows

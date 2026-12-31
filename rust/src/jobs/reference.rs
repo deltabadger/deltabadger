@@ -211,7 +211,7 @@ async fn incomplete(cx: &Cx<'_>, job: &'static str, now: DateTime<Utc>) -> Resul
 
 /// `Exchange.available.where.not(type: Exchange::STOCK_TYPES)`, in id order.
 fn venues(c: &Connection) -> Result<Vec<(i64, String)>, String> {
-    let mut s = c.prepare("SELECT id, type FROM exchanges WHERE available = 1 AND type NOT IN ('Exchanges::Alpaca', 'Exchanges::Ibkr') ORDER BY id")
+    let mut s = c.prepare(&format!("SELECT id, type FROM exchanges WHERE available = 1 AND type NOT IN ({}) ORDER BY id", crate::venue::registry::stock_types_sql()))
         .map_err(|e| e.to_string())?;
     let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
     Ok(rows)

@@ -286,8 +286,8 @@ async fn high_of_last_reading<V: Venue>(c: &Connection, venue: &V, cache: &Cache
                 r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?))).optional()?
         .ok_or_else(|| EngineError::Data(format!("ticker {} is gone", ticker.id)))?;
     let updated_at = updated_at.map(|s| parse_time(&s)).transpose().map_err(EngineError::Arithmetic)?;
-    // Exchanges::Alpaca#restated_candles?: every ticker whose base is not a Cryptocurrency.
-    let restated = exchange_type == "Exchanges::Alpaca" && !ticker.crypto;
+    // Exchanges::Alpaca#restated_candles?, on every stock broker: every ticker whose base is not a Cryptocurrency.
+    let restated = crate::venue::registry::stock_type(&exchange_type) && !ticker.crypto;
     let mut deep = false;
     let found = match updated_at {
         Some(at) if !restated => match extreme(venue, ticker, Span::Seconds(seconds_since(now, at)), false, now).await { Ok(v) => v, Err(e) => return Ok(Err(e)) },

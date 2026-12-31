@@ -200,7 +200,7 @@ fn markets(c: &Connection, app: &App, venue: Option<i64>, quote: Option<i64>, as
             }
         };
         let Some(class) = class else { continue };
-        if class == "Exchanges::Alpaca" && Some(quote) != usd { continue }
+        if super::assets::broker(&class) && Some(quote) != usd { continue }
         if brokers_only && !(super::assets::broker(&class) && Some(quote) == usd) { continue }
         let traded = traded.query_map(rusqlite::params![exchange, quote], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?
             .filter_map(|row| row.map(|(id, category)| (!crate::engine::index::stablecoin(category.as_deref(), &id)).then_some(id)).transpose())
