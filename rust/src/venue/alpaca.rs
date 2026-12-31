@@ -121,7 +121,7 @@ pub fn parse_order(id: &str, o: &Value) -> Result<OrderState, String> {
         Some(p) if p.is_positive() => p.clone(),
         _ => limit_price.unwrap_or_else(BigDec::zero),
     };
-    Ok(OrderState { zero_fill_at: None,
+    Ok(OrderState { client_id: super::reference(&o["client_order_id"]), zero_fill_at: None,
         asset_class: o["asset_class"].as_str().map(str::to_string),
         txid: id.to_string(), status: status(o["status"].as_str()), price: Some(price),
         amount: qty, quote_amount: notional,

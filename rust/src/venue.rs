@@ -124,7 +124,12 @@ pub struct OrderState {
     /// too until `settled` finds it older than ZERO_FILL_SETTLE, then it is Closed with nothing filled: a buy is then KuCoin's
     /// out-of-funds answer and fails as its insufficient-funds rejection does (polling::apply_in); a sell stays Closed.
     pub zero_fill_at: Option<DateTime<Utc>>,
+    /// Our own reference as the venue repeats it in this answer (its spelling). None where the answer names none.
+    pub client_id: Option<String>,
 }
+
+/// A client order id field of an order answer; blank or absent is none.
+pub(crate) fn reference(v: &serde_json::Value) -> Option<String> { v.as_str().filter(|s| !s.trim().is_empty()).map(str::to_string) }
 
 /// How old a zero-fill answer must be before it is final: an order polled before the venue processed it may read
 /// inactive with nothing dealt; a market order settles within milliseconds of placement.

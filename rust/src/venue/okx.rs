@@ -164,7 +164,7 @@ pub fn parse_order(order_id: &str, o: &Value) -> Result<OrderState, VenueError> 
     if amount_exec.is_positive() && average.is_none() { return Err(unreadable()); }
     let quote_amount_exec = match &average { Some(p) => &amount_exec * p, None => BigDec::zero() };
     let price = average.or(if limit { optional(&o["px"])? } else { None });
-    Ok(OrderState { zero_fill_at: None, txid: order_id.into(), status, price, amount, quote_amount, amount_exec,
+    Ok(OrderState { client_id: super::reference(&o["clOrdId"]), zero_fill_at: None, txid: order_id.into(), status, price, amount, quote_amount, amount_exec,
                     quote_amount_exec: Some(quote_amount_exec), limit, sell, pair: Some(inst.into()), asset_class: None })
 }
 

@@ -157,7 +157,7 @@ pub fn parse_order(order_id: &str, o: &Value, pairs: &Pairs) -> Result<OrderStat
     let zero_fill_at = (status == OrderStatus::Unknown && !limit && o["isActive"] == Value::Bool(false) && o["cancelExist"] == Value::Bool(false)
                         && zero(&deal_size) && zero(&deal_funds))
         .then(|| o["createdAt"].as_i64().and_then(DateTime::from_timestamp_millis)).flatten();
-    Ok(OrderState { zero_fill_at, txid: order_id.into(), status, price: (!price.is_zero()).then_some(price), amount: optional(&o["size"])?, quote_amount: optional(&o["funds"])?,
+    Ok(OrderState { client_id: super::reference(&o["clientOid"]), zero_fill_at, txid: order_id.into(), status, price: (!price.is_zero()).then_some(price), amount: optional(&o["size"])?, quote_amount: optional(&o["funds"])?,
                     amount_exec, quote_amount_exec: Some(deal_funds.unwrap_or_else(BigDec::zero)), limit, sell, pair: Some(symbol.into()), asset_class: None })
 }
 
@@ -289,7 +289,7 @@ pub fn parse_hf_order(o: &Value, want: &HfOrder, pairs: &Pairs) -> Result<OrderS
     let zero_fill_at = (status == OrderStatus::Unknown && !want.limit).then(|| o["createdAt"].as_i64().and_then(DateTime::from_timestamp_millis)).flatten();
     let mut price = if size.is_positive() { funds.div(&size).ok_or_else(unreadable)? } else { optional(&o["price"])?.unwrap_or_else(BigDec::zero) };
     if price.is_positive() { if let Some(p) = pairs.by_symbol.get(&want.symbol) { price = price.round(p.price_decimals); } }
-    Ok(OrderState { zero_fill_at, txid: want.id.clone(), status, price: (!price.is_zero()).then_some(price), amount: optional(&o["size"])?, quote_amount: optional(&o["funds"])?,
+    Ok(OrderState { client_id: super::reference(&o["clientOid"]), zero_fill_at, txid: want.id.clone(), status, price: (!price.is_zero()).then_some(price), amount: optional(&o["size"])?, quote_amount: optional(&o["funds"])?,
                     amount_exec: size, quote_amount_exec: Some(funds), limit: want.limit, sell: want.sell, pair: Some(want.symbol.clone()), asset_class: None })
 }
 
@@ -619,7 +619,7 @@ impl<T: Transport> KucoinVenue<T> {
         let symbol = first["symbol"].as_str().ok_or_else(unreadable)?;
         let mut price = if amount.is_positive() { quote.div(&amount) } else { None };
         if let (Some(p), Some(pair)) = (&mut price, self.pairs.by_symbol.get(symbol)) { *p = p.round(pair.price_decimals); }
-        Ok(OrderState { zero_fill_at: None, txid: order_id.into(), status: OrderStatus::Closed, price, amount: None, quote_amount: None, amount_exec: amount,
+        Ok(OrderState { client_id: None, zero_fill_at: None, txid: order_id.into(), status: OrderStatus::Closed, price, amount: None, quote_amount: None, amount_exec: amount,
                         quote_amount_exec: Some(quote), limit: limit_type(&Value::String(to_s(&first["type"])))?,
                         sell: to_s(&first["side"]).eq_ignore_ascii_case("sell"), pair: Some(symbol.into()), asset_class: None })
     }

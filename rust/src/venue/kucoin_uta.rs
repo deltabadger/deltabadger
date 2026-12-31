@@ -70,7 +70,7 @@ pub fn parse_uta_order(o: &Value, want: &HfOrder) -> Result<OrderState, VenueErr
     let size = text_decimal(&o["size"]);
     let quote = o["sizeUnit"] == "QUOTECCY";
     let price = text_decimal(&o["price"]).filter(BigDec::is_positive);
-    Ok(OrderState { zero_fill_at: None, txid: want.id.clone(), status, price, amount: size.clone().filter(|_| !quote), quote_amount: size.filter(|_| quote),
+    Ok(OrderState { client_id: crate::venue::reference(&o["clientOid"]), zero_fill_at: None, txid: want.id.clone(), status, price, amount: size.clone().filter(|_| !quote), quote_amount: size.filter(|_| quote),
                     amount_exec: filled, quote_amount_exec: Some(BigDec::zero()), limit: want.limit, sell: want.sell, pair: Some(want.symbol.clone()), asset_class: None })
 }
 
