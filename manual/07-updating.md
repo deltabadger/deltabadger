@@ -73,7 +73,7 @@ On that first start it:
 
 Deltabadger 3 doesn't support Interactive Brokers. The first start deletes the connection and its balances from your data. Your past orders stay in the bots, the Tracker and the tax reports.
 
-- **Before you update,** check all your open orders at Interactive Brokers. Deltabadger 3 doesn't start while an Interactive Brokers order of your bots is still open or its result isn't known, and says which one.
+- **Before you update,** settle or cancel your bots' open orders at Interactive Brokers. Deltabadger 3 doesn't start while a bot has an Interactive Brokers order that is still open or whose result isn't known, and names the bot. Check the order at Interactive Brokers, then delete the bot in 2.x and start 3 again. Deltabadger doesn't track that order any more.
 - Going back to 2.x doesn't bring the connection back. Only a copy of the 2.x database restored together with its encryption secrets does (see [Data and backups](30-data-and-backups.md#restoring-a-copy-deltabadger-made)).
 - To hand the install back to 2.x, delete your Interactive Brokers bots first.
 
