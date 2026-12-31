@@ -379,7 +379,7 @@ pub(crate) fn promote_orphan(c: &Connection, bot_id: i64, kind: TxKind, now: Dat
 /// The watched ids belong to this sweep; a terminal row is not announced twice. `kind` None: both kinds.
 pub(crate) fn waiting_rows(c: &Connection, bot: Option<i64>, kind: Option<TxKind>) -> Result<Vec<(i64,i64)>, EngineError> {
     let kind=kind.map(TxKind::as_str);
-    let mut s=c.prepare("SELECT bot_id,id FROM transactions WHERE transaction_type IN ('LIQUIDATION','REDEPLOY') AND (?2 IS NULL OR transaction_type=?2) AND status=0 AND external_status IN (0,1) AND (?1 IS NULL OR bot_id=?1) ORDER BY id")?;
+    let mut s=c.prepare(&format!("SELECT bot_id,id FROM transactions WHERE transaction_type IN ('LIQUIDATION','REDEPLOY') AND (?2 IS NULL OR transaction_type=?2) AND status=0 AND external_status IN (0,1) AND (?1 IS NULL OR bot_id=?1) AND {} ORDER BY id", super::retired::TRACKED))?;
     let rows=s.query_map(rusqlite::params![bot,kind],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;
     Ok(rows)
 }
@@ -433,7 +433,7 @@ pub(crate) fn scan(c: &Connection, now: DateTime<Utc>) -> Result<Scan,EngineErro
     let waiting=waiting_rows(c,None,None)?;
     // ponytail: re-read late proceeds for seven days after the terminal update; widen if a venue reports them later.
     // 2.x has no closed_at column: updated_at records the poll that closed/cancelled the row.
-    let mut s=c.prepare("SELECT bot_id,id FROM transactions WHERE transaction_type IN ('LIQUIDATION','REDEPLOY') AND status=0 AND external_status IN (2,3) AND amount_exec>0 AND COALESCE(quote_amount_exec,0)=0 AND updated_at>=?1 ORDER BY id")?;
+    let mut s=c.prepare(&format!("SELECT bot_id,id FROM transactions WHERE transaction_type IN ('LIQUIDATION','REDEPLOY') AND status=0 AND external_status IN (2,3) AND amount_exec>0 AND COALESCE(quote_amount_exec,0)=0 AND updated_at>=?1 AND {} ORDER BY id", super::retired::TRACKED))?;
     let late=s.query_map([crate::codec::format_time(now-chrono::Duration::days(7))],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;
     Ok(Scan {waiting,late})
 }

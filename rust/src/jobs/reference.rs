@@ -26,9 +26,6 @@ pub const INDICES: &str = "sync_indices_from_coingecko_job";
 pub const TICKERS: &str = "sync_all_tickers_and_assets_job";
 pub const ASSETS: &str = "fetch_all_assets_data_from_coingecko_job";
 pub const PRUNE: &str = "prune_bot_activity_logs_job";
-/// The IBKR catalogue sync (Ibkr plan R1, D-IBKR-CATALOGUE): 2.x has no such job; IBKR listings come from our catalogue
-/// through the same importer as every venue's, behind a revision fence.
-pub const IBKR: &str = "sync_ibkr_listings_job";
 
 const NOT_PORTED: &str = "the market-data provider is not deltabadger (MARKET_DATA_URL): this build syncs reference data only from data-api";
 const ALPACA_LISTINGS_LAST_GOOD: &str = "alpaca_listings_last_good_count";        // MarketData's key
@@ -38,9 +35,9 @@ const MIN_HEALTHY_ALPACA_CRYPTO: i64 = 30;                                      
 const BACKFILL_FLAG: &str = "stock_canonical_backfill_completed_at";              // :391
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind { Stocks, AlpacaCrypto, Indices, Tickers, Assets, Prune, Ibkr }
+enum Kind { Stocks, AlpacaCrypto, Indices, Tickers, Assets, Prune }
 /// Registration order: ties in due time run in this order (the 10:00 → 10:15 → 10:30 chain, recurring.yml:25-35).
-const KINDS: [Kind; 7] = [Kind::Stocks, Kind::AlpacaCrypto, Kind::Indices, Kind::Tickers, Kind::Assets, Kind::Prune, Kind::Ibkr];
+const KINDS: [Kind; 6] = [Kind::Stocks, Kind::AlpacaCrypto, Kind::Indices, Kind::Tickers, Kind::Assets, Kind::Prune];
 
 /// config/recurring.yml's production entries, with each job's jitter and retry_on.
 fn spec(kind: Kind) -> Spec {
@@ -58,8 +55,6 @@ fn spec(kind: Kind) -> Spec {
         Kind::Assets => Spec { name: ASSETS, schedule: daily(0, 20), jitter: Jitter { min_secs: 1, max_secs: 300 }, retry: Retry::None, deadline: DEADLINE, scope: None },
         // :89-91.
         Kind::Prune => Spec { name: PRUNE, schedule: daily(4, 0), jitter: Jitter::NONE, retry: Retry::None, deadline: DEADLINE, scope: None },
-        // No 2.x entry: daily after the 10:00-10:30 chain, retried as the other catalogue syncs are.
-        Kind::Ibkr => Spec { name: IBKR, schedule: daily(10, 45), jitter: Jitter::NONE, retry: Retry::Polynomial { attempts: 5 }, deadline: DEADLINE, scope: None },
     }
 }
 
@@ -128,7 +123,6 @@ async fn run<T: Transport>(kind: Kind, api: Option<&DataApi<T>>, cg: &Clients, c
         Kind::Indices => indices(api, &cx).await,
         Kind::Tickers => tickers(api, &cx).await,
         Kind::Assets => assets(api, &cx).await,
-        Kind::Ibkr => ibkr(&feeds, &cx).await,
         Kind::Prune => unreachable!("handled above"),
     }
 }
@@ -567,78 +561,10 @@ async fn alpaca_crypto<T: Transport>(feeds: &Feeds<'_, T>, cx: &Cx<'_>) -> Outco
     finished(cx, rev, partial).await
 }
 
-/// One IBKR feed body (data-api C2): its metadata and rows, checked before anything is written. A row must be an
-/// `ibkr_conid` listing whose ticker is its conid (`listing_id` "ibkr:<conid>") with an explicit `trading_enabled`, and
-/// `count` must match the rows: anything else refuses the payload.
-struct Feed { revision: i64, generated_at: DateTime<Utc>, complete: bool, rows: Vec<Value> }
-
-fn ibkr_feed(body: Value) -> Result<Feed, String> {
-    let bad = |what: &str| format!("IBKR feed: {what}; nothing imported");
-    let meta = body.get("metadata").cloned().unwrap_or(Value::Null);
-    let revision = meta["revision"].as_i64().filter(|r| *r > 0).ok_or_else(|| bad("metadata.revision is not a positive integer"))?;
-    let generated_at: DateTime<Utc> = meta["generated_at"].as_str().and_then(|t| t.parse().ok()).ok_or_else(|| bad("metadata.generated_at is not a time"))?;
-    let complete = meta["complete"].as_bool().ok_or_else(|| bad("metadata.complete is not a boolean"))?;
-    let rows = match take_data(body)? { Value::Array(a) => a, _ => return Err(bad("data is not a list")) };
-    if meta["count"].as_u64() != Some(rows.len() as u64) { return Err(bad("metadata.count does not match the rows")); }
-    let text = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
-    let decimals = |v: &Value| v.as_u64().is_some();
-    let size = |v: &Value| match v {
-        Value::String(s) => crate::v2::BigDec::parse(s.trim()).is_ok(),
-        Value::Number(_) => true,
-        _ => false,
-    };
-    for r in &rows {
-        // Every field the conid check and ticker_records_for read: a row they would drop or fail on refuses the payload
-        // here, before the takeover, so a malformed complete feed never sweeps.
-        let fields = ["base", "quote", "base_external_id", "quote_external_id"].iter().all(|k| text(&r[*k]))
-            && ["base_decimals", "quote_decimals", "price_decimals"].iter().all(|k| decimals(&r[*k]))
-            && size(&r["minimum_base_size"])
-            && ["minimum_quote_size", "maximum_base_size", "maximum_quote_size"].iter().all(|k| r[*k].is_null() || size(&r[*k]));
-        if !fields { return Err(bad(&format!("listing {} lacks a required field or carries an unreadable one", r["listing_id"]))); }
-        let conid = r["ticker"].as_str().filter(|t| !t.is_empty() && !t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit()) && t.parse::<i64>().is_ok());
-        let ok = r["venue_scheme"] == "ibkr_conid" && r["trading_enabled"].is_boolean()
-            && conid.is_some_and(|c| r["listing_id"].as_str() == Some(format!("ibkr:{c}").as_str()));
-        if !ok { return Err(bad(&format!("listing {} is not an ibkr_conid row with its conid as ticker", r["listing_id"]))); }
-    }
-    Ok(Feed { revision, generated_at, complete, rows })
-}
-
-/// D-IBKR-CONIDS: the rows to import and the identities they append. A row whose conid `ibkr_conids` (or an earlier row)
-/// holds for another asset is skipped and counted; a row whose base or quote asset this install lacks yet is dropped and
-/// counted apart (`unresolved`: the import is partial).
-/// The kept rows, the (conid, asset) appends, how many rows were skipped as moved, and how many as unresolved.
-type ConidRows = (Vec<Value>, Vec<(i64, i64)>, usize, usize);
-
-fn conid_rows(c: &Connection, rows: Vec<Value>) -> Result<ConidRows, String> {
-    let e = |e: rusqlite::Error| e.to_string();
-    let (mut keep, mut appends, mut moved, mut unresolved) = (vec![], vec![], 0, 0);
-    let asset = |ext: &Value| -> Result<Option<i64>, String> {
-        c.prepare_cached("SELECT id FROM assets WHERE external_id = ?1").map_err(e)?
-            .query_row([ext.as_str().unwrap_or_default()], |r| r.get(0)).optional().map_err(e)
-    };
-    let mut seen: std::collections::HashMap<i64, i64> = Default::default();
-    for row in rows {
-        let conid: i64 = row["ticker"].as_str().and_then(|t| t.parse().ok()).ok_or("IBKR feed: unreadable conid")?;
-        let (Some(asset), Some(_)) = (asset(&row["base_external_id"])?, asset(&row["quote_external_id"])?) else { unresolved += 1; continue };
-        let held = match seen.get(&conid) {
-            Some(a) => Some(*a),
-            None => c.prepare_cached("SELECT asset_id FROM ibkr_conids WHERE conid = ?1").map_err(e)?.query_row([conid], |r| r.get(0)).optional().map_err(e)?,
-        };
-        match held {
-            Some(a) if a != asset => { moved += 1; continue; }
-            Some(_) => {}
-            None => { appends.push((conid, asset)); }
-        }
-        seen.insert(conid, asset);
-        keep.push(row);
-    }
-    Ok((keep, appends, moved, unresolved))
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Gate { Takeover, Evidence, Unchanged }
 
-/// One revisioned payload (data-api C2) as Ibkr plan R1's protocol reads it, and the job record that holds its source.
+/// One revisioned payload (data-api C2) as the import protocol reads it, and the job record that holds its source.
 #[derive(Clone, Copy, Debug)]
 struct Rev { job: &'static str, revision: i64, generated_at: DateTime<Utc>, complete: bool, catalogue: bool }
 
@@ -646,8 +572,7 @@ impl Rev {
     fn fence(self) -> import::Fence { import::Fence { job: self.job, revision: self.revision } }
 }
 
-/// `generated_at: null` is no evidence yet (a source with no upstream success, e.g. the IBKR feed before any conid
-/// resolved): nothing to import, not an error. Rows without evidence are refused.
+/// `generated_at: null` is no evidence yet (a source with no upstream success): nothing to import, not an error. Rows without evidence are refused.
 fn no_evidence(body: &Value) -> Result<(), String> {
     match &body["data"] {
         Value::Null => Ok(()),
@@ -672,7 +597,7 @@ fn revision(job: &'static str, body: &Value, catalogue: bool, now: DateTime<Utc>
     Ok(Some(Rev { job, revision, generated_at, complete, catalogue }))
 }
 
-/// Ibkr plan R1's import protocol for one payload P (D-JOBS-REVISION, D-JOBS-SOURCE-AT), steps 1-2 in one transaction:
+/// The import protocol for one payload P (D-JOBS-REVISION, D-JOBS-SOURCE-AT), steps 1-2 in one transaction:
 /// 1. evidence-only: P.revision == revision with no import in flight moves source_at forward, nothing else (unless the
 ///    revision is partial: then it is taken over again);
 /// 2. takeover: P.revision > revision and >= any importing_revision sets importing_revision, else nothing is written.
@@ -724,7 +649,7 @@ async fn gate(cx: &Cx<'_>, r: Rev) -> Result<Rev, Outcome> {
     }
 }
 
-/// D-BROKER-SEED: a catalogue source imports through R1's protocol under `job`'s record. Ok(None): data-api's payload,
+/// D-BROKER-SEED: a catalogue source imports through the revision protocol under `job`'s record. Ok(None): data-api's payload,
 /// imported as 2.x imports it; Ok(Some(rev)): import behind rev's fence, then `finished`; Err: nothing to import.
 async fn admit<T: Transport>(feeds: &Feeds<'_, T>, cx: &Cx<'_>, job: &'static str, body: &Value) -> Result<Option<Rev>, Outcome> {
     if !feeds.catalogue() { return Ok(None); }
@@ -748,64 +673,17 @@ async fn finished(cx: &Cx<'_>, rev: Option<Rev>, partial: bool) -> Outcome {
     cx.db.run(move |c, cipher| finish(c, cipher, r, partial, now)).await.map_or_else(fenced, |()| Outcome::Done)
 }
 
-/// The IBKR catalogue sync: R1's protocol (`take_over`, `finish`) on the IBKR feed, the plan computed after the takeover
-/// with a pair-level sweep when P is complete, plus the conid appends.
-async fn ibkr<T: Transport>(feeds: &Feeds<'_, T>, cx: &Cx<'_>) -> Outcome {
-    let body = match feeds.get(IBKR_LISTINGS).await { Ok(b) => b, Err(e) => return api_failure(e) };
-    // No evidence yet, from data-api or the snapshot: nothing new (rows without evidence are refused).
-    if body["metadata"]["generated_at"].is_null() {
-        return no_evidence(&body).map_or_else(|m| Outcome::Failed(format!("IBKR feed: {m}")), |()| Outcome::NothingNew);
-    }
-    let now = cx.clock.now();
-    let feed = match cx.db.run(move |_, _| ibkr_feed(body)).await { Ok(f) => f, Err(m) => return Outcome::Failed(m) };
-    let r = Rev { job: IBKR, revision: feed.revision, generated_at: feed.generated_at, complete: feed.complete, catalogue: feeds.catalogue() };
-    if r.generated_at > now + Duration::minutes(5) {
-        return Outcome::Failed(format!("IBKR feed: generated_at {} is in the future; nothing imported", r.generated_at.to_rfc3339_opts(SecondsFormat::Secs, true)));
-    }
-    let venue = cx.db.run(|c, _| c.query_row("SELECT id FROM exchanges WHERE type = 'Exchanges::Ibkr' ORDER BY id LIMIT 1", [], |r| r.get::<_, i64>(0))
-        .optional().map_err(|e| e.to_string())).await;
-    let ibkr = match venue { Ok(Some(id)) => id, Ok(None) => return Outcome::NothingNew, Err(m) => return Outcome::Failed(m) };
-    let r = match gate(cx, r).await { Ok(r) => r, Err(out) => return out };
-    let step = cx.db.run(move |c, cipher| {
-        import::in_transaction(c, cipher, "usd", |c| import::ensure_usd(c, false, now))?;
-        let (rows, conids, moved, unresolved) = conid_rows(c, feed.rows)?;
-        // No sweep from a partial import: a listing it could not import is not a delisting.
-        let plan = import::plan_tickers_with(c, ibkr, &rows, None, r.complete && unresolved == 0)?;
-        Ok((plan, conids, moved, unresolved))
-    }).await;
-    let (plan, conids, moved, unresolved) = match step { Ok(x) => x, Err(m) => return Outcome::Failed(m) };
-    let revision = r.revision;
-    if unresolved > 0 { crate::engine::log(&format!("[jobs] {IBKR}: revision {revision}: {unresolved} listing(s) skipped, their assets are not on this install yet; partial, no sweep")); }
-    if moved > 0 { crate::engine::log(&format!("[jobs] {IBKR}: revision {revision}: {moved} listing(s) skipped, their conid belongs to another asset (ibkr_conids)")); }
-    let t = format_time(now);
-    let published = async {
-        import::publish_fenced(&cx.db, "ibkr conids", import::chunks(&conids), Some(r.fence()), move |c, rows: Vec<(i64, i64)>| {
-            for (conid, asset) in rows {
-                c.prepare_cached("INSERT INTO ibkr_conids (conid, asset_id, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (conid) DO NOTHING")
-                    .and_then(|mut s| s.execute(rusqlite::params![conid, asset, t])).map_err(|e| e.to_string())?;
-            }
-            Ok(import::Touched::None)
-        }).await?;
-        import::publish_tickers_fenced(&cx.db, ibkr, plan, now, Some(r.fence())).await.map(|_| ())
-    };
-    match published.await {
-        Ok(()) => finished(cx, Some(r), unresolved > 0).await,
-        Err(m) => fenced(m),
-    }
-}
-
 /// The catalogue snapshot's sources (data-api's StockCatalogCache::SOURCES), as `metadata.sources` and `data` key them.
 const STOCK_ASSETS: &str = "stock_assets";
 const ALPACA_LISTINGS: &str = "alpaca_listings";
 const ALPACA_CRYPTO_LISTINGS: &str = "alpaca_crypto";
-const IBKR_LISTINGS: &str = "ibkr_listings";
 /// The stock assets source's revision record (D-BROKER-SEED): the other sources keep theirs on their sync job's record
 /// (the Alpaca listings on the stock job's, which the stock tickers' freshness reads); the stock assets, the stock job's
 /// first half, need one of their own.
 pub const STOCK_ASSETS_FEED: &str = "catalogue_stock_assets";
 
 /// Where a sync reads its payloads: data-api, or one install's copy of the catalogue snapshot (the bundle or the public
-/// snapshot), whose sources import through R1's protocol.
+/// snapshot), whose sources import through the revision protocol.
 enum Feeds<'a, T: Transport> { Api(&'a DataApi<T>), Catalogue(&'a Snapshot) }
 
 impl<T: Transport> Feeds<'_, T> {
@@ -814,8 +692,7 @@ impl<T: Transport> Feeds<'_, T> {
             Self::Api(api) => match source {
                 STOCK_ASSETS => api.stocks().await,
                 ALPACA_LISTINGS => api.alpaca_listings().await,
-                ALPACA_CRYPTO_LISTINGS => api.alpaca_crypto_listings().await,
-                _ => api.ibkr_listings().await,
+                _ => api.alpaca_crypto_listings().await,
             },
             Self::Catalogue(s) => Ok(s.body(source)),
         }
@@ -853,7 +730,7 @@ impl Snapshot {
     }
 }
 
-/// The self-hosted catalogue (Ibkr plan R2, D-BROKER-SEED): the bundled snapshot, once per start, and the public one,
+/// The self-hosted catalogue (D-BROKER-SEED): the bundled snapshot, once per start, and the public one,
 /// daily. Both only where data-api is not configured (there the syncs above keep the catalogue).
 pub const BOOTSTRAP: &str = "catalogue_bootstrap";
 pub const REFRESH: &str = "catalogue_refresh";
@@ -908,8 +785,8 @@ pub fn catalogue_jobs<F: Fetch + Clone + 'static>(env: &dyn Fn(&str) -> Option<S
 
 impl<F: Fetch + 'static> Job for Catalogue<F> {
     fn spec(&self) -> Spec {
-        // One run imports what the stock, Alpaca crypto and IBKR syncs import.
-        let deadline = DEADLINE * 3;
+        // One run imports what the stock and Alpaca crypto syncs import.
+        let deadline = DEADLINE * 2;
         if !self.refresh { return Spec { name: BOOTSTRAP, schedule: None, jitter: Jitter::NONE, retry: Retry::None, deadline, scope: None }; }
         // Daily after the snapshot's morning sources, spread over 30 minutes across installs; retried as the syncs are.
         Spec { name: REFRESH, schedule: Some(Schedule::Daily { hour: 11, minute: 0 }), jitter: Jitter { min_secs: 1, max_secs: 1800 },
@@ -951,7 +828,7 @@ async fn catalogue<F: Fetch>(job: &Catalogue<F>, cx: Cx<'_>) -> Outcome {
         Err(m) => return Outcome::Failed(m),
     };
     let feeds = Feeds::<data_api::ApiTransport>::Catalogue(&snapshot);
-    let outcomes = [stocks(&feeds, &cx).await, alpaca_crypto(&feeds, &cx).await, ibkr(&feeds, &cx).await];
+    let outcomes = [stocks(&feeds, &cx).await, alpaca_crypto(&feeds, &cx).await];
     let failed: Vec<String> = outcomes.iter().filter_map(|o| match o {
         Outcome::Failed(m) | Outcome::Transient(m) | Outcome::RateLimited(m) => Some(m.clone()),
         Outcome::Done | Outcome::NothingNew => None,

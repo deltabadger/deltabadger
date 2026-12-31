@@ -18,7 +18,6 @@ struct At(ScriptedTransport, chrono::DateTime<chrono::Utc>);
 impl Transport for At {
     fn now(&self) -> chrono::DateTime<chrono::Utc> { self.1 }
     async fn send(&self, r: &HttpRequest) -> Result<HttpResponse, TransportError> { self.0.send(r).await }
-    async fn send_typed(&self, r: &HttpRequest) -> Result<(HttpResponse, Option<String>), TransportError> { self.0.send_typed(r).await }
 }
 
 const VENUES: &[(&str, usize)] = &[("kraken", 98), ("binance", 80), ("binance_us", 10), ("alpaca", 106), ("kucoin", 79), ("bitget", 74), ("bybit", 76),

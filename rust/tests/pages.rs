@@ -652,7 +652,6 @@ async fn run(dir: &Path) -> Value {
     let scenario_name = dir.file_name().unwrap().to_string_lossy().to_string();
     if IDENTITY_POSTS.iter().any(|(name, _, _)| *name == scenario_name) { mount_identity_reads(&key_server).await; }
     mount_account_reads(&key_server).await;
-    mount_ibkr(&key_server).await;
     mount_rule_reads(&key_server).await;
     mount_coingecko(&key_server).await;
     mount_launchpad(&key_server).await;
@@ -663,7 +662,6 @@ async fn run(dir: &Path) -> Value {
     let app = web::app_in(dir, scenario["secret_key_base"].as_str().unwrap(), None, &launchpad_env(&scenario, &key_server.uri()), clock.clone()).with_settings_mailer(mail.clone()).unwrap().with_mail_set_up(true).unwrap().with_settings_key_boundary(venue_hosts(&key_server.uri()),deltabadger::web::settings::keys::logger()).unwrap()
         .with_venue_key_urls(&format!("{}/api.kraken.com", key_server.uri()), &format!("{}/api.binance.com", key_server.uri()), &format!("{}/api.kucoin.com", key_server.uri())).unwrap()
         .with_venue_key_url(deltabadger::venue::gemini::GEMINI, &format!("{}/api.gemini.com", key_server.uri())).unwrap()
-        .with_venue_key_url(deltabadger::venue::ibkr::IBKR, &format!("{}/api.ibkr.com", key_server.uri())).unwrap()
         .with_venue_key_url(deltabadger::web::settings::market_data::COINGECKO, &key_server.uri()).unwrap();
     let wake = std::sync::Arc::new(tokio::sync::Notify::new());
     app.attach_engine(wake.clone());
@@ -1467,6 +1465,19 @@ fn the_ingredients_manual_edits_are_undone_exactly() {
     assert!(without_ingredients_manual(&v2).is_err(), "an edit that is gone is an error");
 }
 
+/// D-IBKR-REMOVED: the manual's four Interactive Brokers notes, put back exactly.
+fn with_ibkr_manual(text: &str) -> Result<String, String> {
+    let mut text = text.to_string();
+    for (ours, theirs) in [("Served for Alpaca; other", "Served for Alpaca and Interactive Brokers; other"),
+                           ("202; body-less. |", "202; body-less. `501 not_ported` while you hold an Interactive Brokers key: its history is not synced yet |"),
+                           ("`type` picks the tool; **Requires `Idempotency-Key`** (see section 5). |", "`type` picks the tool; **Requires `Idempotency-Key`** (see section 5). Interactive Brokers answers `501 not_ported`, and the key stays free |"),
+                           ("`exchange_name` is then required. |", "`exchange_name` is then required. Interactive Brokers answers `501 not_ported` |")] {
+        if text.matches(ours).count() != 1 { return Err(format!("D-IBKR-REMOVED: the manual says {ours:?} {} times", text.matches(ours).count())); }
+        text = text.replace(ours, theirs);
+    }
+    Ok(text)
+}
+
 /// D-KNOWN-PRICE-READ-ONLY: the manual's edits for the price a row already has, each (ours, 2.x's).
 const KNOWN_PRICE_MANUAL: [(&str, &str); 2] = [
     ("`venue_valued`, `price_pending`, `price_known`, `price_unresolved`, ", "`venue_valued`, `price_pending`, "),
@@ -2073,9 +2084,6 @@ fn without_signal_calls(rows: &mut Value) -> Vec<Value> {
 
 /// The recorded wizard's key checks, answered by the key a step sends: Kraken's GetApiKeyInfo (`API-Key`) and Binance's
 /// apiRestrictions (`X-MBX-APIKEY`).
-/// IBKR's side of an activation on the connect page, as the recording harness stubs it: the recorded mint and brokerage session of
-/// ibkr_key_verdicts.json's one_account case (under its fixed DH random), then the accounts the access token names, or a
-/// brokerage session that fails.
 /// The recorded `coingecko_stubs`: the paid API's plan ping refuses every key, the demo API answers CG_COINS, or 401
 /// for CG_BAD.
 async fn mount_coingecko(server: &wiremock::MockServer) {
@@ -2168,23 +2176,6 @@ fn desktop_divergence(name: &str, scenario: &Value, v2: &Value, rust: &Value) ->
     }
     let whole = |v: &Value, responses: Vec<Value>| json!({ "responses": responses, "users": v["users"], "bots": v["bots"] });
     Some(difference(name, &whole(v2, theirs), &whole(rust, ours)).map_or(Ok(()), Err))
-}
-
-async fn mount_ibkr(server: &wiremock::MockServer) {
-    use wiremock::{matchers, Mock, ResponseTemplate};
-    let verdicts: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ibkr_key_verdicts.json")).unwrap()).unwrap();
-    deltabadger::venue::ibkr::fix_dh_random(Some(verdicts["ibkr"]["dh_random"].as_str().unwrap().into()));
-    let one = verdicts["ibkr"]["cases"].as_array().unwrap().iter().find(|c| c["case"] == "one_account").unwrap()["responses"].clone();
-    let answer = |a: &Value| ResponseTemplate::new(a["status"].as_u64().unwrap() as u16).set_body_raw(a["body"].as_str().unwrap().as_bytes().to_vec(), "application/json");
-    let token = |t: &str| matchers::header_regex("authorization", &format!("oauth_token=\"{t}\""));
-    Mock::given(matchers::method("POST")).and(matchers::path(format!("/api.ibkr.com{}", deltabadger::venue::ibkr::LST_PATH))).respond_with(answer(&one[0])).mount(server).await;
-    Mock::given(matchers::method("POST")).and(matchers::path(format!("/api.ibkr.com{}", deltabadger::venue::ibkr::SSODH_INIT_PATH))).and(token("tok-failure"))
-        .respond_with(ResponseTemplate::new(500).set_body_raw(Vec::new(), "text/plain")).with_priority(1).mount(server).await;
-    Mock::given(matchers::method("POST")).and(matchers::path(format!("/api.ibkr.com{}", deltabadger::venue::ibkr::SSODH_INIT_PATH))).respond_with(answer(&one[1])).mount(server).await;
-    for (t, body) in [("tok-pending", json!({"accounts": []})), ("tok-correct", json!({"accounts": ["U1234567"], "selectedAccount": "U1234567"}))] {
-        Mock::given(matchers::method("GET")).and(matchers::path(format!("/api.ibkr.com{}", deltabadger::venue::ibkr::ACCOUNTS_PATH))).and(token(t))
-            .respond_with(ResponseTemplate::new(200).set_body_json(body)).mount(server).await;
-    }
 }
 
 async fn mount_key_checks(server: &wiremock::MockServer) {
@@ -2720,44 +2711,6 @@ fn without_random_tokens(answer: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// D-IBKR-NOECHO: 2.x's IBKR credentials form without the values `form_with scope: :api_key` fills in from `@api_key`.
-fn without_echoed_credentials(body: &mut Value) {
-    let Some(lines) = body.as_array_mut() else { return };
-    for line in lines.iter_mut() {
-        let Some(text) = line.as_str() else { continue };
-        if !(text.contains(" name=\"api_key[") && text.contains("class=\"form__input")) { continue; }
-        let Some(start) = text.find(" value=\"") else { continue };
-        let Some(end) = text[start + 8..].find('"').map(|end| start + 8 + end + 1) else { continue };
-        *line = json!(format!("{}{}", &text[..start], &text[end..]));
-    }
-}
-
-/// D-IBKR-RECONNECT: the page 2.x renders for a key without its RSA keys ("generating"), as this crate renders it: the
-/// reason and the one way on, Disconnect.
-fn as_reconnect(body: &mut Value) -> Result<(), String> {
-    let lines = body.as_array_mut().ok_or("no body")?;
-    let at = lines.iter().position(|l| l.as_str().is_some_and(|l| l.trim() == "<p aria-busy=\"true\">")).ok_or("2.x no longer renders generating")?;
-    if lines.get(at + 2).and_then(Value::as_str).map(str::trim) != Some("</p>") { return Err("2.x's generating paragraph changed".into()); }
-    let indent = " ".repeat(lines[at].as_str().unwrap_or_default().len() - lines[at].as_str().unwrap_or_default().trim_start().len());
-    lines.splice(at..=at + 2, IBKR_RECONNECT.iter().map(|l| json!(format!("{indent}{l}"))));
-    Ok(())
-}
-const IBKR_RECONNECT: [&str; 13] = [
-    "<p class=\"text-danger\">",
-    "  \"These keys were set up by an earlier version and can't be used now. Disconnect, then connect again to make new ones.\"",
-    "</p>",
-    "\" \"",
-    "<form action=\"/settings/ibkr_connect\" class=\"button_to\" method=\"post\">",
-    "  <input name=\"_method\" type=\"hidden\" value=\"delete\">",
-    "  </input>",
-    "  <button class=\"button button--danger\" type=\"submit\">",
-    "    \"Disconnect\"",
-    "  </button>",
-    "  <input name=\"authenticity_token\" type=\"hidden\" value=\"[csrf]\">",
-    "  </input>",
-    "</form>",
-];
-
 /// D-LIQUIDATION-ONE-LINE slice 2: a Sell link for a position no longer held answers 200 with a flash run from inside the
 /// modal frame, where 2.x answers a bare 404. Everything before that answer, and the rows after it, compare in full.
 fn liquidation_gone_divergence(name: &str, v2: &Value, rust: &Value) -> Option<Result<(), String>> {
@@ -3084,7 +3037,23 @@ const RETIRED_INDEX_WIZARD: [&str; 17] = [
 /// of a signal bot's exchange change while it has open orders, and of a merge whose source rests orders on another venue, is
 /// no longer this build's answer. Both are walked by tests/two_accounts_names_merge.rs and tests/web_actions.rs (mod merge).
 const RETIRED_OPEN_ORDERS: [&str; 2] = ["signal_action_exchange_open_orders", "merge_new_open_orders_elsewhere"];
-fn retired(name: &str) -> bool { RETIRED_INDEX_WIZARD.contains(&name) || RETIRED_OPEN_ORDERS.contains(&name) }
+/// D-IBKR-REMOVED: this build has no Interactive Brokers, so 2.x's connect pages for it (`settings_ibkr_`) and the wizard's
+/// choice between it and Alpaca, with its key step, are not compared. A stock basket's other steps are (`one_broker`).
+const RETIRED_IBKR_WIZARD: [&str; 3] = ["wizard_asset_first_two_brokers", "not_ported_wizard_ibkr_key", "not_ported_wizard_ibkr_key_stream"];
+fn retired(name: &str) -> bool {
+    RETIRED_INDEX_WIZARD.contains(&name) || RETIRED_OPEN_ORDERS.contains(&name) || RETIRED_IBKR_WIZARD.contains(&name) || name.starts_with("settings_ibkr_")
+}
+/// D-IBKR-REMOVED: 2.x's stock basket walk without its broker step: with Alpaca the only broker, leaving the assets step
+/// answers what picking Alpaca answered in 2.x (its session and next step), and the rest of the walk is the same.
+fn one_broker(scenario: &mut Value, recorded: &mut Value) {
+    let steps = scenario["steps"].as_array_mut().unwrap();
+    let is = |step: &Value, end: &str| step["method"] == "POST" && step["path"].as_str().unwrap().ends_with(end);
+    let leave = steps.iter().position(|s| is(s, "/pick_buyable_asset/advance")).expect("the assets step is left");
+    let pick = steps.iter().rposition(|s| is(s, "/pick_stock_broker")).expect("a broker is picked");
+    assert_eq!(steps[pick]["form"]["bots_dca_multi_asset[exchange_id]"], "1", "2.x's walk picks Alpaca");
+    steps.drain(leave + 1..=pick);
+    recorded["responses"].as_array_mut().unwrap().drain(leave..pick);
+}
 
 /// 2.x's scenario inventory (the recorded `inventory`), frozen.
 fn page_inventory() -> Value {
@@ -3139,10 +3108,10 @@ fn page_grid_selection_is_complete_and_disjoint() {
     {
         let hook = |dir: &&PathBuf| dir.file_name().is_some_and(|n| ["hook_", "missing_hook_", "override_"].iter().any(|p| n.to_string_lossy().starts_with(p)));
         assert_eq!(dirs.iter().filter(hook).count(), 29 + 23 + 1, "the signal webhook (pages_signals.rb): twenty-nine compared whole, two of them calls accepted (plan 8d), twenty-three the router's 404 (methods, overrides, paths); and a settings update under the override header");
-        assert_eq!(dirs.iter().filter(|dir| !hook(dir) && !dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("actions_") || n.to_string_lossy().starts_with("settings_"))).count(), 160 + 3 + 9 + 2 + 6 + 3 + 49 + 68 + 61 + 38 + 1 + 2 + 1 + 2 + 1 + 10 + 27 + 1 + 1 + 7 + 2 + 1 + 10 + 1 + 5 + 11 + 1 + 21 + 1 - 3 + 28 + 1 + 4 + 29 + 3 + 28 + 7 + 4 + 2 + 10 - 1 + 6 + 2 + 8 + 31 + 10 + 39 + 32 + 34 - 3 - 2 + 78 + 4 + 7 + 3 + 1 + 2 - 1 + 1 - 17 - 2, "completed read-only baseline (less the two open-order refusals RETIRED_OPEN_ORDERS retires; less D-INDEX-IN-ASSETS's seventeen retired index wizard scenarios, RETIRED_INDEX_WIZARD: the index is picked on the Assets step now, walked by this file's index_in_wizard_ tests; merge_create_repeat, a second Confirm after the merge answered, refused as missing; 3.0 A26 drops not_ported_wizard_index_confirm_settings: the legacy settings step restarts the wizard now, D-LEGACY-STALE-CREATE, pinned in tests/serve.rs; 3.0 A25's two /jobs answers kept from 2.x: signed out, and a non-admin's 404; 3.0 A22's api_create_start_at_repeated, a wall time Tallinn repeats taken at its earlier occurrence; 3.0 A20's seven tooltip_ hover cards and three broadcasts_fetch_open_orders refreshes; 3.0 A17-1's four CoinGecko wizard scenarios: the key step saved, refused and a member's, and Top coins on Kraken to its bot page; 3.0 A16's seventy-eight signup_ and password_ scenarios: signup open, closed and signed in, the reset request, link, new password with and without two-factor, the mailed flow, and the link's end on a password or email change; 3.0 A12-1's thirty-four api_tax_ scenarios on the tax report routes, in place of the download route's three gated and not_ported_ ones; 3.0 A11's thirty-five api_tracker_ scenarios on the tracker routes, less the list route's three gated and not_ported_ ones; 3.0 A8's thirty-one bot_csv_ export and import scenarios, with the market-closed weekend page and the expired start on bots that are not stopped), with D5b's two missing_ connect scenarios and the one not_ported_ (a venue no tracker key step serves), the venue pages (eight served, one refused), the selling pages (three served, in place of two refusals; the base cap's page served in place of its refusal, slice 6d-2), the venue basket pages (seven served, in place of the one refusal), the asset search on each venue, the wizard's chooser and order switch (twelve served, one unrouted GET), its asset and exchange steps (ten served), its broker, key and quote steps to a created bot (nine served), the signal tile and the IBKR key step (two not_ported_), the first empty bots page that opens it (two), the index wizard (twelve served, its Kraken, Alpaca Top Coins and Binance Layer 1 bots among them; its legacy settings step one not_ported_), the crypto index bot pages on Kraken and Binance (two), the IBKR key step reached from the nested venue frame (one not_ported_, as a stream), the KuCoin wizard (plan K O6: a basket to its bot, its key step from the nested frame, and a Top coins index bot), and the REST API's (sixty-three on the nine served reads' tokens and grants, ten on the four venue reads' lookups and venue answers, twelve on the routes it gates but does not serve, three on typed creates, nine unrouted paths, seven on parameters, one on conditional GETs and one on an install without an admin; sixty-one on the six bot writes: six per route on its tokens, grants, ids and malformed bodies, five on settings values, fourteen on lifecycle states one start the engine guard refuses, the broadcasts an open page hears (in English and in its owner's German), encoded path ids and two oversized parameters), and plan CB T6's market-cap baskets (an Alpaca page and a venue page served, in place of the one refusal), and plan 8c-1's signal bot pages (ten, pages_signals.rb signal_page_), and plan 8c-2's signal bot writes (twenty-seven: nineteen signal_action_ compared whole, three of them the starts and the settings save plan 8d admits, seven api_signal_ on BotApi's lifecycle, one of them the start 8d admits, one not_ported_signal_ wash-sale question), and the web's own lifecycle writes from a /de/ page heard in the owner's Polish, and Hyperliquid's limit-order lock on stopped and working bots with either stored flag, and plan 8e's signal wizard (six served in place of the tile's one not_ported_, one not_ported_ key step on a venue no signal bot runs on, and one not_ported_ save of a bot whose page asks the wash-sale question), and the rebalancing pages in place of their refusal (RP1: three served, one not_ported_ removed), and the selling multi-asset basket page (RP4), and the dashboard's ten reorder_ drags, and PLAN-wash-sale WS-3's five Stops on an account with the rule on or the question unanswered (two REST on a basket, one REST and two web on a signal bot), and the bot menu's Follow index and Change the index (twenty-one follow_index_, and one refused_web_ on a CoinGecko install), less plan IBKR B1's three stock-gate scenarios retired (bots_empty_stocks_active, wizard_stocks_inactive, wizard_stocks_inactive_member: D-STOCKS-NO-GATE), and the dashboard's Merge (twenty-eight merge_: fourteen on the modal, fourteen on the merge itself; and one refused_web_ merge onto a venue this build does not run), and CE-2's four twin_ pages (an index bot's rule forms against its basket twin's), and the dashboard's ten reorder_ drags, and PLAN-wash-sale WS-3's five Stops on an account with the rule on or the question unanswered (two REST on a basket, one REST and two web on a signal bot), and the bot menu's Follow index and Change the index (twenty-one follow_index_, and one refused_web_ on a CoinGecko install), less plan IBKR B1's three stock-gate scenarios retired (bots_empty_stocks_active, wizard_stocks_inactive, wizard_stocks_inactive_member: D-STOCKS-NO-GATE), and the dashboard's Merge (twenty-eight merge_: fourteen on the modal, fourteen on the merge itself; and one refused_web_ merge onto a venue this build does not run), and the dashboard's Split (twenty-seven split_: thirteen on the modal, fourteen on the split itself; and two refused_web_: a split on Interactive Brokers, and one of a basket whose liquidation rows this build does not read), and CE-4's three twin_signal_ pages (a signal bot's rule forms against its basket twins'), and slice 6c-5's four redeploy_ answers (a Yes, a refused second Yes, a No, a stale Clear), and AUDIT #6's two rebalance resolution flows, and PLAN-wash-sale WS-4a's eleven rule-on pages in place of the one not_ported_ (eight bot_wash_ on baskets: the locks, the selling warning and its acknowledgement; two missing_wash_ 404s; one signal_page_wash_rule), less the dashboard's one not_ported_ list (D-DASHBOARD-REFUSED-TILE: a refused bot is listed plain, pinned in tests/serve.rs), and PLAN-wash-sale WS-4b's seven question pages in place of the one not_ported_ (six on baskets: the modal, its answers, a missing_ 404; one Sell confirmation that asks it; the signal rule write and the signal wizard save are served under their own names), and 3.0 plan A3's two bot pages while a rebalance sells or buys, and 3.0 plan A4's eight cancel_order_ answers (a cancel, a refusal in English and German, an invalid key, an imported row, a missing and a deleted bot, signed out; one missing_ row 404), and 3.0 plan A9 O1's eight orders answers (six api_orders_ on the refusals before the venue, and slice O2's two api_orders_cancel_ sent in place of their not_ported_; O4 retires the two not_ported_api_orders_ placements past them, which only an engine answers: tests/orders_api.rs), and 3.0 plan A10's thirty-nine bot creates (api_create_*, fixed_api_create_dca_hyperliquid, refused_api_create_signal_ibkr; not_ported_api_create_bot is served now)");
-        assert_eq!(dirs.iter().filter(|dir| dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("settings_"))).count(), 413 + 3 + 45 + 52 + 5 + 1 + 71 + 55 - 3 + 24 + 19 + 21 + 15 + 27, "A21's twenty-seven settings_app_update_ pages (five platform markers by five states, German, a member); A20's fifteen settings_email_ and settings_api_docs writes and downloads; complete S1 inventory, A18's twenty-one stocks and platform writes (settings_stocks_, settings_platform_), A17-1's nineteen market-data and tracker CoinGecko scenarios, D5b's connect flow (its Kraken key form served now), the preference writes, the following client's card, the switch back to the default locale, the settings dialog (two more sections, in-place confirms, the page behind a language change) and the key routes on Kraken, Binance and KuCoin (fifty-four), less plan IBKR B1's three retired Alpaca catalog states (settings_connection_state_stocks_paper, _stocks_live, _catalog: D-ALPACA-CATALOGUE)");
+        assert_eq!(dirs.iter().filter(|dir| !hook(dir) && !dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("actions_") || n.to_string_lossy().starts_with("settings_"))).count(), 160 + 3 + 9 + 2 + 6 + 3 + 49 + 68 + 61 + 38 + 1 + 2 + 1 + 2 + 1 + 10 + 27 + 1 + 1 + 7 + 2 + 1 + 10 + 1 + 5 + 11 + 1 + 21 + 1 - 3 + 28 + 1 + 4 + 29 + 3 + 28 + 7 + 4 + 2 + 10 - 1 + 6 + 2 + 8 + 31 + 10 + 39 + 32 + 34 - 3 - 2 + 78 + 4 + 7 + 3 + 1 + 2 - 1 + 1 - 17 - 2 - 3, "completed read-only baseline (less RETIRED_IBKR_WIZARD's three, D-IBKR-REMOVED; less the two open-order refusals RETIRED_OPEN_ORDERS retires; less D-INDEX-IN-ASSETS's seventeen retired index wizard scenarios, RETIRED_INDEX_WIZARD: the index is picked on the Assets step now, walked by this file's index_in_wizard_ tests; merge_create_repeat, a second Confirm after the merge answered, refused as missing; 3.0 A26 drops not_ported_wizard_index_confirm_settings: the legacy settings step restarts the wizard now, D-LEGACY-STALE-CREATE, pinned in tests/serve.rs; 3.0 A25's two /jobs answers kept from 2.x: signed out, and a non-admin's 404; 3.0 A22's api_create_start_at_repeated, a wall time Tallinn repeats taken at its earlier occurrence; 3.0 A20's seven tooltip_ hover cards and three broadcasts_fetch_open_orders refreshes; 3.0 A17-1's four CoinGecko wizard scenarios: the key step saved, refused and a member's, and Top coins on Kraken to its bot page; 3.0 A16's seventy-eight signup_ and password_ scenarios: signup open, closed and signed in, the reset request, link, new password with and without two-factor, the mailed flow, and the link's end on a password or email change; 3.0 A12-1's thirty-four api_tax_ scenarios on the tax report routes, in place of the download route's three gated and not_ported_ ones; 3.0 A11's thirty-five api_tracker_ scenarios on the tracker routes, less the list route's three gated and not_ported_ ones; 3.0 A8's thirty-one bot_csv_ export and import scenarios, with the market-closed weekend page and the expired start on bots that are not stopped), with D5b's two missing_ connect scenarios and the one not_ported_ (a venue no tracker key step serves), the venue pages (eight served, one refused), the selling pages (three served, in place of two refusals; the base cap's page served in place of its refusal, slice 6d-2), the venue basket pages (seven served, in place of the one refusal), the asset search on each venue, the wizard's chooser and order switch (twelve served, one unrouted GET), its asset and exchange steps (ten served), its broker, key and quote steps to a created bot (nine served), the signal tile and the IBKR key step (two not_ported_), the first empty bots page that opens it (two), the index wizard (twelve served, its Kraken, Alpaca Top Coins and Binance Layer 1 bots among them; its legacy settings step one not_ported_), the crypto index bot pages on Kraken and Binance (two), the IBKR key step reached from the nested venue frame (one not_ported_, as a stream), the KuCoin wizard (plan K O6: a basket to its bot, its key step from the nested frame, and a Top coins index bot), and the REST API's (sixty-three on the nine served reads' tokens and grants, ten on the four venue reads' lookups and venue answers, twelve on the routes it gates but does not serve, three on typed creates, nine unrouted paths, seven on parameters, one on conditional GETs and one on an install without an admin; sixty-one on the six bot writes: six per route on its tokens, grants, ids and malformed bodies, five on settings values, fourteen on lifecycle states one start the engine guard refuses, the broadcasts an open page hears (in English and in its owner's German), encoded path ids and two oversized parameters), and plan CB T6's market-cap baskets (an Alpaca page and a venue page served, in place of the one refusal), and plan 8c-1's signal bot pages (ten, pages_signals.rb signal_page_), and plan 8c-2's signal bot writes (twenty-seven: nineteen signal_action_ compared whole, three of them the starts and the settings save plan 8d admits, seven api_signal_ on BotApi's lifecycle, one of them the start 8d admits, one not_ported_signal_ wash-sale question), and the web's own lifecycle writes from a /de/ page heard in the owner's Polish, and Hyperliquid's limit-order lock on stopped and working bots with either stored flag, and plan 8e's signal wizard (six served in place of the tile's one not_ported_, one not_ported_ key step on a venue no signal bot runs on, and one not_ported_ save of a bot whose page asks the wash-sale question), and the rebalancing pages in place of their refusal (RP1: three served, one not_ported_ removed), and the selling multi-asset basket page (RP4), and the dashboard's ten reorder_ drags, and PLAN-wash-sale WS-3's five Stops on an account with the rule on or the question unanswered (two REST on a basket, one REST and two web on a signal bot), and the bot menu's Follow index and Change the index (twenty-one follow_index_, and one refused_web_ on a CoinGecko install), less plan IBKR B1's three stock-gate scenarios retired (bots_empty_stocks_active, wizard_stocks_inactive, wizard_stocks_inactive_member: D-STOCKS-NO-GATE), and the dashboard's Merge (twenty-eight merge_: fourteen on the modal, fourteen on the merge itself; and one refused_web_ merge onto a venue this build does not run), and CE-2's four twin_ pages (an index bot's rule forms against its basket twin's), and the dashboard's ten reorder_ drags, and PLAN-wash-sale WS-3's five Stops on an account with the rule on or the question unanswered (two REST on a basket, one REST and two web on a signal bot), and the bot menu's Follow index and Change the index (twenty-one follow_index_, and one refused_web_ on a CoinGecko install), less plan IBKR B1's three stock-gate scenarios retired (bots_empty_stocks_active, wizard_stocks_inactive, wizard_stocks_inactive_member: D-STOCKS-NO-GATE), and the dashboard's Merge (twenty-eight merge_: fourteen on the modal, fourteen on the merge itself; and one refused_web_ merge onto a venue this build does not run), and the dashboard's Split (twenty-seven split_: thirteen on the modal, fourteen on the split itself; and two refused_web_: a split on Interactive Brokers, and one of a basket whose liquidation rows this build does not read), and CE-4's three twin_signal_ pages (a signal bot's rule forms against its basket twins'), and slice 6c-5's four redeploy_ answers (a Yes, a refused second Yes, a No, a stale Clear), and AUDIT #6's two rebalance resolution flows, and PLAN-wash-sale WS-4a's eleven rule-on pages in place of the one not_ported_ (eight bot_wash_ on baskets: the locks, the selling warning and its acknowledgement; two missing_wash_ 404s; one signal_page_wash_rule), less the dashboard's one not_ported_ list (D-DASHBOARD-REFUSED-TILE: a refused bot is listed plain, pinned in tests/serve.rs), and PLAN-wash-sale WS-4b's seven question pages in place of the one not_ported_ (six on baskets: the modal, its answers, a missing_ 404; one Sell confirmation that asks it; the signal rule write and the signal wizard save are served under their own names), and 3.0 plan A3's two bot pages while a rebalance sells or buys, and 3.0 plan A4's eight cancel_order_ answers (a cancel, a refusal in English and German, an invalid key, an imported row, a missing and a deleted bot, signed out; one missing_ row 404), and 3.0 plan A9 O1's eight orders answers (six api_orders_ on the refusals before the venue, and slice O2's two api_orders_cancel_ sent in place of their not_ported_; O4 retires the two not_ported_api_orders_ placements past them, which only an engine answers: tests/orders_api.rs), and 3.0 plan A10's thirty-nine bot creates (api_create_*, fixed_api_create_dca_hyperliquid, refused_api_create_signal_ibkr; not_ported_api_create_bot is served now)");
+        assert_eq!(dirs.iter().filter(|dir| dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("settings_"))).count(), 413 + 3 + 45 + 52 + 5 + 1 + 71 + 55 - 3 + 24 + 19 + 21 + 15 + 27 - 24, "less D-IBKR-REMOVED's 24 settings_ibkr_ pages; A21's twenty-seven settings_app_update_ pages (five platform markers by five states, German, a member); A20's fifteen settings_email_ and settings_api_docs writes and downloads; complete S1 inventory, A18's twenty-one stocks and platform writes (settings_stocks_, settings_platform_), A17-1's nineteen market-data and tracker CoinGecko scenarios, D5b's connect flow (its Kraken key form served now), the preference writes, the following client's card, the switch back to the default locale, the settings dialog (two more sections, in-place confirms, the page behind a language change) and the key routes on Kraken, Binance and KuCoin (fifty-four), less plan IBKR B1's three retired Alpaca catalog states (settings_connection_state_stocks_paper, _stocks_live, _catalog: D-ALPACA-CATALOGUE)");
         assert_eq!(dirs.iter().filter(|dir| dir.file_name().is_some_and(|n| n.to_string_lossy().starts_with("actions_"))).count(), 197 + 53 + 4 + 2 + 6 + 1 + 2 + 4, "action inventory with six settings metrics cases (with the five ⇄ rotations and nine sell-settings writes, twenty-two Kraken/Binance venue actions, fifty on their baskets, plan CB T4's three saves of a crypto basket with settled rebalance history, plan CB T5's four market-cap saves, and two amounts typed key by key, and a basket's Stop with the wash-sale rule on, and WS-4a's two settings saves of a selling basket that carry the selling warning, and WS-4b's four that ask the question: two saves, the start dialog and the start)");
-        assert_eq!(dirs.len(), 27 + 23 + 2 + 1 + 160 + 3 + 9 + 2 + 6 + 3 + 49 + 68 + 61 + 38 + 1 + 2 + 1 + 2 + 1 + 10 + 27 + 1 + 197 + 53 + 4 + 2 + 413 + 3 + 45 + 52 + 5 + 1 + 71 + 55 + 1 + 6 + 7 + 2 + 1 + 10 + 1 + 6 + 11 + 1 + 21 + 1 - 6 + 24 + 28 + 1 + 4 + 29 + 3 + 28 + 7 + 4 + 2 + 10 + 2 - 1 + 6 + 4 + 2 + 8 + 31 + 10 + 39 + 32 + 34 - 3 - 2 + 78 + 23 + 21 + 25 + 27 + 1 + 2 - 1 + 1 - 17 - 2, "RETIRED_OPEN_ORDERS retires two open-order refusals; D-INDEX-IN-ASSETS retires seventeen index wizard scenarios (RETIRED_INDEX_WIZARD); merge_create_repeat, a second Confirm refused as missing; 3.0 A26 drops not_ported_wizard_index_confirm_settings; 3.0 A25's jobs_requires_sign_in and missing_jobs_not_admin; 3.0 A22's api_create_start_at_repeated; 3.0 A21's twenty-seven settings_app_update_ pages; 3.0 A20's twenty-five (seven tooltip_, three broadcasts_fetch_open_orders, fifteen settings_); 3.0 A18's twenty-one settings_stocks_ and settings_platform_ scenarios; 3.0 A17-1's twenty-three CoinGecko scenarios (nineteen settings_, four wizard_); a scenario was dropped or added without this count (A12-1's thirty-four api_tax_ less the three tax download gates, and O4's two retired not_ported_api_orders_ placements; including the Hyperliquid limit-order lock and six settings metrics cases, and slice 7s's price status line, plus AUDIT #6's two rebalance resolution flows)");
+        assert_eq!(dirs.len(), 27 + 23 + 2 + 1 + 160 + 3 + 9 + 2 + 6 + 3 + 49 + 68 + 61 + 38 + 1 + 2 + 1 + 2 + 1 + 10 + 27 + 1 + 197 + 53 + 4 + 2 + 413 + 3 + 45 + 52 + 5 + 1 + 71 + 55 + 1 + 6 + 7 + 2 + 1 + 10 + 1 + 6 + 11 + 1 + 21 + 1 - 6 + 24 + 28 + 1 + 4 + 29 + 3 + 28 + 7 + 4 + 2 + 10 + 2 - 1 + 6 + 4 + 2 + 8 + 31 + 10 + 39 + 32 + 34 - 3 - 2 + 78 + 23 + 21 + 25 + 27 + 1 + 2 - 1 + 1 - 17 - 2 - 3 - 24, "D-IBKR-REMOVED retires three wizard walks and 24 settings_ibkr_ pages; RETIRED_OPEN_ORDERS retires two open-order refusals; D-INDEX-IN-ASSETS retires seventeen index wizard scenarios (RETIRED_INDEX_WIZARD); merge_create_repeat, a second Confirm refused as missing; 3.0 A26 drops not_ported_wizard_index_confirm_settings; 3.0 A25's jobs_requires_sign_in and missing_jobs_not_admin; 3.0 A22's api_create_start_at_repeated; 3.0 A21's twenty-seven settings_app_update_ pages; 3.0 A20's twenty-five (seven tooltip_, three broadcasts_fetch_open_orders, fifteen settings_); 3.0 A18's twenty-one settings_stocks_ and settings_platform_ scenarios; 3.0 A17-1's twenty-three CoinGecko scenarios (nineteen settings_, four wizard_); a scenario was dropped or added without this count (A12-1's thirty-four api_tax_ less the three tax download gates, and O4's two retired not_ported_api_orders_ placements; including the Hyperliquid limit-order lock and six settings metrics cases, and slice 7s's price status line, plus AUDIT #6's two rebalance resolution flows)");
         assert_eq!(countdown_pages, 4, "the pages where 2.x knows a time this build does not: the listed divergence grew or shrank");
         assert_eq!(broker_gate_pages, 30 + 3 + 10 + 3 + 5 + 9 + 6, "2.x's pages with a broker-only surface (without_broker_gate): Connect in each locale as a page and a frame, its three provider states and ten preference refusals that redraw it, the empty bots page for a member (twice) and on the first visit, the five Connect pages slice 6c-5's redeploy_ answers start from, the nine A17-1 settings_market_data_ writes start from, and A18's six stocks writes 2.x answers with the widget");
     }
@@ -3268,10 +3237,14 @@ async fn replay_page_shard(shard: usize) {
         // Shown with the captured output when the shard fails or times out: the last name is the scenario it stopped in.
         let count = std::fs::read_dir("/proc/self/task").map_or(String::new(), |tasks| format!(", {} threads", tasks.count()));
         progress(format!("page shard {}: {name}/{scope} (+{:.1?}{count})", shard + 1, replay.elapsed()), false);
-        let scenario = scenario(dir);
+        let mut scenario = scenario(dir);
         let (mut countdown_pages, mut broker_gate_pages, mut index_rule_pages, mut signal_rule_pages, mut split_menu_pages, mut jobs_rows, mut market_data_frames, mut small_tickers, mut locale_selects, mut alert_sections) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         let mut stopped_inputs = 0;
-        let recorded: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("expected.json")).unwrap()).unwrap();
+        let mut recorded: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("expected.json")).unwrap()).unwrap();
+        if name == "wizard_stock_basket" {
+            one_broker(&mut scenario, &mut recorded);
+            std::fs::write(rust_root.path().join(&name).join(scope).join("scenario.json"), scenario.to_string()).unwrap();
+        }
         let mut answers: Vec<Value> = recorded["responses"].as_array().unwrap().iter().zip(scenario["steps"].as_array().unwrap()).map(|(answer, step)| v2_answer(answer, step)).collect();
         let v2_countdowns: Vec<Vec<String>> = if name.starts_with("countdown_") { answers.iter_mut().map(|answer| without_countdown(&mut answer["body"])).collect() } else { vec![] };
         let v2 = json!({ "responses": answers, "users": recorded["users"], "bots": recorded["bots"] });
@@ -3430,23 +3403,6 @@ async fn replay_page_shard(shard: usize) {
         }
         let expected_brokers = expected_broker_pages(&name, &scenario);
         if broker_gate_pages != expected_brokers { failures.push(format!("{name}/{scope}: expected {expected_brokers} broker pages, got {broker_gate_pages}")); }
-        if name.starts_with("settings_ibkr_") {
-            // D-IBKR-NOECHO: 2.x's credentials form shows the stored consumer key, access token and secret; this crate's never does.
-            for answer in v2["responses"].as_array_mut().unwrap() { without_echoed_credentials(&mut answer["body"]); }
-            // D-IBKR-FILE-NAMES: the downloads are named after the portal's fields; 2.x's are ibkr_signing, ibkr_encryption, ibkr_dhparam.
-            for answer in v2["responses"].as_array_mut().unwrap() {
-                let Some(named) = answer["headers"].get_mut("content-disposition") else { continue };
-                let was = named.as_str().unwrap_or_default().to_string();
-                *named = json!(was.replace("ibkr_signing.pem", "signing_public_key.pem").replace("ibkr_encryption.pem", "encryption_public_key.pem").replace("ibkr_dhparam.pem", "diffie_hellman_parameters.pem"));
-            }
-            // D-IBKR-RECONNECT: 2.x's "generating" for a key its job never completed, here Disconnect only.
-            if name == "settings_ibkr_reconnect_generating" {
-                if let Err(message) = v2["responses"].as_array_mut().unwrap().last_mut().map_or(Err("no response".to_string()), |answer| as_reconnect(&mut answer["body"])) {
-                    failures.push(format!("{name}/{scope} (listed divergence): {message}"));
-                    continue;
-                }
-            }
-        }
         if let Err(error)=index_shortfall_difference(&name,&scenario,&v2,&mut rust).and_then(|()|liquidation_request_difference(&name,&scenario,&mut v2,&mut rust)).and_then(|()|redeploy_request_difference(&name,&scenario,&mut v2,&mut rust)).and_then(|()|rebalance_resolution_difference(&name,&mut rust)).and_then(|()|rules_differences(&name,&scenario,&mut v2,&mut rust)).and_then(|()|bot_csv_difference(&name,&mut v2)).and_then(|()|without_history_generation(&name,&mut rust)).and_then(|()|tracker_api_difference(&name,&mut v2)).and_then(|()|tax_api_difference(&name,&mut v2)).and_then(|()|no_user_name_divergences(&name,&scenario,&mut v2,&mut rust)).and_then(|()|account_divergences(&name,&scenario,&mut v2,&mut rust)).and_then(|()|market_data_divergences(&name,&mut v2,&mut rust)).and_then(|()|currency_needs_market_data(&name,&mut v2,&mut rust)).and_then(|()|a18_divergences(&name,&mut v2,&mut rust)).and_then(|()|a20_divergences(&name,&mut v2,&mut rust)).and_then(|()|a20c_divergences(&name,&mut v2,&rust)).and_then(|()|merge_repeat_divergence(&name,&mut v2,&mut rust)).and_then(|()|alpaca_one_key_divergence(&name,&mut v2)) {
             failures.push(format!("{name}/{scope}: {error}")); continue;
         }
@@ -3679,7 +3635,7 @@ fn a20_divergences(name: &str, v2: &mut Value, rust: &mut Value) -> Result<(), S
                 .replace("`missing_required_parameter`, `account_required`, ", "`missing_required_parameter`, ");
             // D-IMPORT-API: its manual edits, exactly.
             let reverted = without_import_manual(&reverted)?;
-            let reverted = without_known_price_manual(&reverted)?;
+            let reverted = with_ibkr_manual(&without_known_price_manual(&reverted)?)?;
             if text(&step["body"]) != reverted { return Err("D-API-ACCOUNT-ID: 2.x's manual is not this build's without the account section".into()); }
             step["body"] = mine["body"].clone();
         }

@@ -106,12 +106,6 @@ async fn read_unread(app: &App, user: i64, exchange: i64, venue: &str, name: &st
 const QUESTION: &str = "\u{0}key_question\u{1}";
 /// Cancel on that question: nothing saved, the question goes.
 const UNASKED: &str = "\u{0}key_unasked";
-/// #710 7b rule 3: a registration IBKR has not activated yet: its credentials kept with it, nothing else written.
-pub(crate) const REGISTRATION_WAITS: &str = "\u{0}ibkr_registration_waits";
-/// #710 7b §2: a pending connection's continuation whose login names another account than its own's.
-const IBKR_REPORTS_OTHER: &str = "\u{0}ibkr_reports_other";
-/// #710 7b rule 4: a new IBKR account waits while an IBKR key of the exchange has not named its account.
-const IBKR_OTHER_UNBOUND: &str = "\u{0}ibkr_other_unbound";
 /// What `key_question` came to: a new account, the account the answer named instead, or the question.
 enum KeyAsk { New, To(i64), Ask(String) }
 /// Rule M2 (and N4's discipline): in the save's write transaction, for a save routed to a new account with read `read`.
@@ -119,40 +113,27 @@ enum KeyAsk { New, To(i64), Ask(String) }
 /// consumed in this transaction; any difference asks again.
 #[allow(clippy::too_many_arguments)]
 fn key_question(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, exchange: i64, kind: i64, target: Option<i64>, read: &crate::identity::AccountId,
-                material: &crate::crypto::Credentials, answer: Option<&str>, verdict: &crate::venue::ibkr_account::Verdict, now: chrono::DateTime<chrono::Utc>) -> Result<KeyAsk, WebError> {
+                material: &crate::crypto::Credentials, answer: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Result<KeyAsk, WebError> {
     use crate::tracker::import::run::{self, Dest};
     let seen = crate::identity::import_evidence(c, cipher, user, exchange, target, read, now).map_err(WebError::Config)?;
     // An answer naming an account ("connect to account N instead") whose evidence went is asked again, never a new account.
     if seen.holders.is_empty() && !seen.foreign && !answer.is_some_and(|a| a.starts_with('a')) { return Ok(KeyAsk::New); }
     let subject = format!("{kind}:{}", crate::identity::existing_key(c, cipher).map(|k| k.material_digest(material)).unwrap_or_default());
-    // #710 7b rule 2 (r6): an IBKR answer is bound to the question's read (its number `n`, the account it named). Posting
-    // the answer reads again, (n+1, prev): it holds only when prev is n (no other read of the login since the question).
-    let (asked, answering) = match verdict {
-        Some((_, t)) => {
-            let named = crate::identity::existing_key(c, cipher).map(|k| k.fingerprint(crate::venue::ibkr::IBKR, read)).unwrap_or_default();
-            (format!("{subject}:{named}:{}", t.seq), format!("{subject}:{named}:{}", t.prev))
-        }
-        None => (subject.clone(), subject),
-    };
-    let sealed_for = |subject: &str, dest: Dest| -> Result<String, WebError> { Ok(run::seal('w', subject, &run::sealed_dest(c, dest).map_err(|e| WebError::Config(e.0))?, &run::slot(c, user, dest).map_err(|e| WebError::Config(e.0))?, &seen.facts)) };
-    let sealed = |dest: Dest| sealed_for(&asked, dest);
-    let answered = |dest: Dest| sealed_for(&answering, dest);
+    let sealed = |dest: Dest| -> Result<String, WebError> { Ok(run::seal('w', &subject, &run::sealed_dest(c, dest).map_err(|e| WebError::Config(e.0))?, &run::slot(c, user, dest).map_err(|e| WebError::Config(e.0))?, &seen.facts)) };
     let new = sealed(Dest::New(exchange))?;
     let consume = |d: &str| run::consume(c, d, now).map_err(|e| WebError::Config(e.0));
-    let was_new = answered(Dest::New(exchange))?;
-    if answer == Some(format!("n!w{was_new}").as_str()) && consume(&was_new)? { return Ok(KeyAsk::New); }
+    if answer == Some(format!("n!w{new}").as_str()) && consume(&new)? { return Ok(KeyAsk::New); }
     let mut choices = vec![];
-    // #710 7b rule 2: an account that cannot take the read without changing its proven identity is never offered.
-    for h in seen.holders.iter().filter(|h| !seen.fixed.contains(h)) {
-        let (d, was) = (sealed(Dest::Account(*h))?, answered(Dest::Account(*h))?);
-        if answer == Some(format!("a{h}!w{was}").as_str()) && consume(&was)? { return Ok(KeyAsk::To(*h)); }
+    for h in &seen.holders {
+        let d = sealed(Dest::Account(*h))?;
+        if answer == Some(format!("a{h}!w{d}").as_str()) && consume(&d)? { return Ok(KeyAsk::To(*h)); }
         choices.push(serde_json::json!({"value": format!("a{h}!w{d}"), "account": crate::identity::label(c, *h)?.plain()}));
     }
     choices.push(serde_json::json!({"value": format!("n!w{new}"), "account": null}));
     let name: String = c.query_row("SELECT coalesce(name,'') FROM exchanges WHERE id=?1", [exchange], |r| r.get(0))?;
     let held = seen.holders.first().map(|h| crate::identity::label(c, *h).map(|l| l.plain())).transpose()?;
     let other = target.filter(|_| seen.foreign).map(|t| crate::identity::label(c, t).map(|l| l.plain())).transpose()?;
-    Ok(KeyAsk::Ask(format!("{QUESTION}{}", serde_json::json!({"changed": answer.is_some(), "exchange": name, "held": held, "other": other, "takeover": seen.takeover, "choices": choices}))))
+    Ok(KeyAsk::Ask(format!("{QUESTION}{}", serde_json::json!({"changed": answer.is_some(), "exchange": name, "held": held, "other": other, "choices": choices}))))
 }
 /// The question's lines and answers, plain text (the JSON save's), or None for any other reason.
 /// The question's lines, and its answers as (value, label).
@@ -163,9 +144,7 @@ pub(crate) fn question_of(ctx: &Ctx, reason: &str) -> Option<Asked> {
     let exchange = q["exchange"].as_str().unwrap_or_default();
     let mut lines = vec![];
     if q["changed"].as_bool() == Some(true) { lines.push(text("key_changed", &[])); }
-    // #710 7b: history 2.x may have synced there of an unknown IBKR account.
-    if let (Some(a), true) = (q["held"].as_str(), q["takeover"].as_bool() == Some(true)) { lines.push(text("ibkr_takeover_held", &[("account", i18n::Arg::Text(a))])); }
-    else if let Some(a) = q["held"].as_str() { lines.push(text("key_held", &[("account", i18n::Arg::Text(a)), ("exchange", i18n::Arg::Text(exchange))])); }
+    if let Some(a) = q["held"].as_str() { lines.push(text("key_held", &[("account", i18n::Arg::Text(a)), ("exchange", i18n::Arg::Text(exchange))])); }
     if let Some(a) = q["other"].as_str() { lines.push(text("key_other", &[("account", i18n::Arg::Text(a)), ("exchange", i18n::Arg::Text(exchange))])); }
     let choices = q["choices"].as_array()?.iter().map(|c| (c["value"].as_str().unwrap_or_default().to_string(), match c["account"].as_str() {
         Some(a) => text("connect_instead", &[("account", i18n::Arg::Text(a))]),
@@ -221,36 +200,17 @@ pub(crate) struct Key {
     pub(crate) status: i64,
     last_error: Option<String>,
     updated_at: Option<String>,
-    extras: [Option<String>;4],
-    realm: Option<String>,
     version: Option<crate::engine::model::CredentialVersion>,
     /// The account it was read from, where a save of it goes (#710).
     pub(crate) account: Account,
     /// #710 7a: a venue tile's save, which names no account: `account` is only the exchange's, and the save goes where
     /// `identity::route_key` routes it, from a blank candidate.
     pub(crate) untargeted: bool,
-    /// #710 7b: a pending IBKR connection's save (its id and revision): untargeted, its material the registration's.
-    registration: Option<(i64, i64)>,
 }
 impl Key {
     /// A venue tile's candidate (#710 7a): blank, inheriting nothing from a stored key, saved where §1 routes it.
     pub(crate) fn untargeted(account: Account) -> Key {
-        Key { id: None, key: None, secret: None, passphrase: None, status: 0, last_error: None, updated_at: None, extras: [None, None, None, None],
-              realm: None, version: None, account, untargeted: true, registration: None }
-    }
-    /// #710 7b rule 3: registration `id` at `revision` as a candidate's base: untargeted (it routes where IBKR's read puts
-    /// it), with the registration's own RSA keys and DH group.
-    pub(crate) fn of_registration(c: &Connection, app: &App, account: Account, id: i64, revision: i64, untargeted: bool) -> Result<Key, WebError> {
-        let (signing, encryption, dh, realm): (String, String, String, Option<String>) = c.query_row(
-            "SELECT rsa_signature_key, rsa_encryption_key, dh_param, ibkr_realm FROM ibkr_registrations WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-        let open = |v: &str| app.cipher.decrypt(v).map_err(|_| WebError::Config("unreadable IBKR registration".into()));
-        let mut key = Key::untargeted(account);
-        key.extras = [None, Some(open(&signing)?), Some(open(&encryption)?), Some(open(&dh)?)];
-        key.realm = realm;
-        key.registration = Some((id, revision));
-        // A reconnect's registration names its account (a removed or merged one routes untargeted, rule 3).
-        key.untargeted = untargeted;
-        Ok(key)
+        Key { id: None, key: None, secret: None, passphrase: None, status: 0, last_error: None, updated_at: None, version: None, account, untargeted: true }
     }
 }
 impl Key {
@@ -261,7 +221,7 @@ impl Key {
         kind: i64,
     ) -> Result<Self, WebError> {
         if c.is_autocommit(){let tx=c.unchecked_transaction()?;let out=Self::read(&tx,app,account,kind)?;tx.commit()?;return Ok(out)}
-        let row=c.query_row(&format!("SELECT id,key,secret,passphrase,status,last_sync_error,updated_at,access_token,rsa_signature_key,rsa_encryption_key,dh_param,ibkr_realm FROM api_keys k WHERE {} AND key_type=?1 ORDER BY id LIMIT 1",account.keys("k")),[kind],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,i64>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,String>(6)?,[r.get::<_,Option<String>>(7)?,r.get(8)?,r.get(9)?,r.get(10)?],r.get::<_,Option<String>>(11)?))).optional()?;
+        let row=c.query_row(&format!("SELECT id,key,secret,passphrase,status,last_sync_error,updated_at FROM api_keys k WHERE {} AND key_type=?1 ORDER BY id LIMIT 1",account.keys("k")),[kind],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,i64>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,String>(6)?))).optional()?;
         let decrypt = |text: Option<String>| {
             text.map(|s| {
                 app.cipher
@@ -271,7 +231,7 @@ impl Key {
             .transpose()
         };
         match row {
-            Some((id, key, secret, passphrase, status, last_error, updated_at, [a,b,extra_c,d], realm)) => Ok(Self {
+            Some((id, key, secret, passphrase, status, last_error, updated_at)) => Ok(Self {
                 id: Some(id),
                 key: decrypt(key)?,
                 secret: decrypt(secret)?,
@@ -279,9 +239,8 @@ impl Key {
                 status,
                 last_error,
                 updated_at: Some(updated_at),
-                extras:[decrypt(a)?,decrypt(b)?,decrypt(extra_c)?,decrypt(d)?],realm,
                 version:crate::engine::model::credential_version_by_id(c,id)?,
-                account,untargeted:false,registration:None,
+                account,untargeted:false,
             }),
             None => Ok(Self {
                 id: None,
@@ -291,19 +250,9 @@ impl Key {
                 status: 0,
                 last_error: None,
                 updated_at: None,
-                extras: [None,None,None,None],realm:None,version:None,account,untargeted:false,registration:None,
+                version:None,account,untargeted:false,
             }),
         }
-    }
-    /// Settings::IbkrConnectionsController#activate's credentials over the stored key: the consumer key, the access token and
-    /// its secret as submitted, the stored RSA keys and DH params re-passed, and a blank realm as `limited_poa`.
-    pub(crate) fn with_ibkr_credentials(&self, consumer_key: &str, access_token: &str, secret: &str) -> Self {
-        let mut candidate = self.clone();
-        candidate.key = Some(consumer_key.into());
-        candidate.secret = Some(secret.into());
-        candidate.extras[0] = Some(access_token.into());
-        if candidate.realm.as_deref().is_none_or(crate::v2::blank) { candidate.realm = Some(crate::venue::signers::ibkr::DEFAULT_REALM.into()); }
-        candidate
     }
     fn same(&self, other: &Self) -> bool {
         self.id == other.id
@@ -311,7 +260,6 @@ impl Key {
             && same(&self.key, &other.key)
             && same(&self.secret, &other.secret)
             && same(&self.passphrase, &other.passphrase)
-            && self.extras.iter().zip(&other.extras).all(|(a,b)|same(a,b)) && self.realm==other.realm
     }
 }
 fn same(a: &Option<String>, b: &Option<String>) -> bool {
@@ -326,33 +274,19 @@ use super::validator::Validity;
 /// The pending zero identity never enters any persisted account cache.
 struct ValidatedKey {
     key:Key,
-    columns:[Option<String>;7],
+    columns:[Option<String>;3],
     handle:super::validator::ValidationHandle,
     result:crate::engine::model::Produced<Validity>,
     /// The key's account-identity read (crate::identity), recorded with the save under the same fence.
     identity:Option<crate::identity::Observed>,
 }
 async fn validate(app:&App,key:&Key,original:&Key,kind:i64,venue:&str)->Result<ValidatedKey,WebError>{
-    let mut values=key.extras.iter().flatten().cloned().collect::<Vec<_>>();
-    values.extend([original.key.as_ref(),original.secret.as_ref(),original.passphrase.as_ref()].into_iter().flatten().chain(original.extras.iter().flatten()).cloned());
-    let columns=[key.key.as_ref(),key.secret.as_ref(),key.passphrase.as_ref(),key.extras[0].as_ref(),key.extras[1].as_ref(),key.extras[2].as_ref(),key.extras[3].as_ref()].map(|value|value.map(|value|app.cipher.encrypt(value)));
+    let values=[&original.key,&original.secret,&original.passphrase].into_iter().flatten().cloned().collect();
+    let columns=[key.key.as_ref(),key.secret.as_ref(),key.passphrase.as_ref()].map(|value|value.map(|value|app.cipher.encrypt(value)));
     // #710 (PLAN-710-6 §6.4): the form's account, so a save validated while Merge moved or removed it is refused at its commit.
-    // #710 7b: an IBKR key's realm is part of its stamp (`CredentialVersion::with_realm`), as the save writes it.
-    let producer=crate::engine::model::prepared_credential_version(key.id.unwrap_or(0),&columns).with_account(original.account.id).with_realm(key.realm.as_deref());
-    // Session#initialize's reads, from the submitted fields over the stored ones.
-    let ibkr=match (venue==crate::venue::ibkr::IBKR,&key.extras) {
-        (true,[Some(access_token),Some(signature_key),Some(encryption_key),Some(dh_param)])=>Some(Box::new(crate::venue::signers::ibkr::Material{
-            consumer_key:key.key.clone().unwrap_or_default(),access_token:access_token.clone(),access_token_secret:key.secret.clone().unwrap_or_default(),
-            signature_key:signature_key.clone(),encryption_key:encryption_key.clone(),dh_param:dh_param.clone(),realm:key.realm.clone().unwrap_or_default()})),
-        _=>None,
-    };
-    let handle=super::validator::ValidationHandle::stored(crate::crypto::Credentials{redaction_values:values,key:key.key.clone().unwrap_or_default(),secret:key.secret.clone().unwrap_or_default(),passphrase:key.passphrase.clone(),ibkr,okx_region:Default::default()},producer);
-    // #710 7b §2: an IBKR check's read numbered in its login's order.
-    let handle=if venue==crate::venue::ibkr::IBKR {
-        let (inner,credentials)=(app.clone(),handle.credentials().clone());
-        let reads=app.db(move|c|Ok(crate::venue::ibkr_account::reads(c,&inner.cipher,&credentials))).await?;
-        handle.with_reads(reads)
-    } else {handle};
+    let [k,s,p]=columns.clone();
+    let producer=crate::engine::model::prepared_credential_version(key.id.unwrap_or(0),&[k,s,p,None,None,None,None]).with_account(original.account.id);
+    let handle=super::validator::ValidationHandle::stored(crate::crypto::Credentials{redaction_values:values,key:key.key.clone().unwrap_or_default(),secret:key.secret.clone().unwrap_or_default(),passphrase:key.passphrase.clone(),okx_region:Default::default()},producer);
     let result=handle.check_on(app,venue,kind).await?;
     let (result,identity)=result;
     app.observe_validation(result.origin().clone())?;
@@ -512,10 +446,6 @@ pub(crate) async fn submit(app: &App, ctx: &Ctx, venue: &str, venue_name: &str, 
     if let Some(value) = ctx.params.form("api_key[passphrase]") {
         candidate.passphrase = Some(value.into());
     }
-    for (i,name) in ["access_token","rsa_signature_key","rsa_encryption_key","dh_param"].iter().enumerate(){
-        if let Some(value)=ctx.params.form(&format!("api_key[{name}]")){candidate.extras[i]=Some(value.into());}
-    }
-    if let Some(value)=ctx.params.form("api_key[ibkr_realm]"){candidate.realm=Some(value.into());}
     match submit_answered(app,venue,venue_name,kind,original,candidate,answer).await? {
         // `This key belongs to Kraken². Kraken¹ was not changed.`, on the page the save lands on.
         Submitted::Moved{to,from} => {
@@ -528,8 +458,8 @@ pub(crate) async fn submit(app: &App, ctx: &Ctx, venue: &str, venue_name: &str, 
 }
 
 /// `submit` of a candidate made by the caller over the stored key (`original`), with the answer to the save's question
-/// (rule M2) if one was posted: the IBKR connect page's activation.
-pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, kind: i64, original: Key, candidate: Key, answer: Option<String>) -> Result<Submitted, WebError> {
+/// (rule M2) if one was posted.
+async fn submit_answered(app: &App, venue: &str, venue_name: &str, kind: i64, original: Key, candidate: Key, answer: Option<String>) -> Result<Submitted, WebError> {
     // #710 7a: every live account's slot of this type before validation (key id and ciphertext version, absent included):
     // the slot routing picks must still be as it was under the write lock.
     let (snap_user,snap_exchange)=(original.account.user_id,original.account.exchange_id);
@@ -551,7 +481,7 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
             Some(Submitted::Permissions(missing.clone(), forbidden.clone()))
         }
         Validity::Pending(diagnostic) => {
-            let mut values = vec![
+            let redaction_material = vec![
                 candidate.key.clone(),
                 candidate.secret.clone(),
                 candidate.passphrase.clone(),
@@ -559,18 +489,16 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
                 original.secret.clone(),
                 original.passphrase.clone(),
             ];
-            values.extend(candidate.extras.iter().cloned());values.extend(original.extras.iter().cloned());
-            let redaction_material = values;
             app.settings_key_logger.warn(&format!(
                 "[{venue_name}] API key validation failed: {}",
                 crate::venue::http::logged(scrub(&diagnostic.log_text(),&redaction_material),||scrub(&diagnostic.summary(),&redaction_material))
             ));
             Some(diagnostic.shown.as_ref().map_or(Submitted::Failed,|text|Submitted::Refused(text.clone())))
         }
-        Validity::Correct | Validity::Account(_) | Validity::PendingActivation => None,
+        Validity::Correct => None,
     };
     if let Some(refused)=refused {
-        if let Some((read,material))=taught { learn_refused(app,original.account.user_id,snap_exchange,venue,material,read,installed,validated.handle.taken()).await?; }
+        if let Some((read,material))=taught { learn_refused(app,original.account.user_id,snap_exchange,venue,material,read,installed).await?; }
         return Ok(refused);
     }
     // #710 7a rule Q1: a save that would make the exchange's second account reads the exchange's unread keys first.
@@ -583,44 +511,20 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
         if let Some(refusal)=read_unread(app,snap_user,snap_exchange,venue,venue_name,would_create).await? { return Ok(Submitted::Refused(refusal)); }
     }
     let venue_label=venue_name.to_string();
-    // ApiKey#validate_credentials!: IBKR's activation wait is saved too (status pending_activation, its clock restarted).
-    let pending=matches!(validated.result.value,Validity::PendingActivation);
-    let account=match &validated.result.value {Validity::Account(account)=>Some(account.clone()),_=>None};
     let jobs=app.job_wakers()?;
     let inner = app.clone();
     let user_id=original.account.user_id;
     let venue_s=venue.to_string();
-    let read_verdict=validated.handle.taken();
     let okx_region=validated.handle.okx_region();
     let outcome=app.db(move|c|{
   let tx=Transaction::new_unchecked(c,TransactionBehavior::Immediate)?;
   if !crate::engine::model::account_is_current(&tx,validated.handle.producer())? {return Ok(Some("credential changed during validation".into()));}
-  // #710 7b §2: an IBKR verdict is acted on only while its read is the login's latest (a later read decides; retried).
-  let verdict=validated.handle.taken();
-  if !crate::venue::ibkr_account::verdict_current(&tx,&verdict)? {return Ok(Some("credential changed during validation".into()));}
-  // #710 7b rule 3: a registration is as it was validated (a Start over, a recreate or another submit moved it: asked again).
-  if let Some((reg,revision))=original.registration {
-   let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM ibkr_registrations WHERE id=?1 AND user_id=?2 AND revision=?3)",rusqlite::params![reg,user_id,revision],|r|r.get(0))?;
-   if !current {return Ok(Some("credential changed during validation".into()));}
-   // IBKR's activation wait: the pasted credentials stay with the registration, nothing else is written (D-IBKR-REGISTRATION).
-   if pending {
-    // Branch r1 #10: with the slots as this submit found them, the baseline its later finish is held to.
-    let baseline=serde_json::to_string(&snapshot).map_err(|e|WebError::Config(e.to_string()))?;
-    tx.execute("UPDATE ibkr_registrations SET key=?1,secret=?2,access_token=?3,ibkr_realm=?4,status=3,revision=revision+1,updated_at=?5,baseline=?7 WHERE id=?6",
-               rusqlite::params![validated.columns[0],validated.columns[1],validated.columns[3],validated.key.realm,format_time(inner.now()),reg,baseline])?;
-    crate::venue::ibkr_account::commit_verdict(&tx,&inner.cipher,&verdict,None)?;
-    tx.commit()?;
-    return Ok(Some(REGISTRATION_WAITS.into()));
-   }
-  }
   // The account's row first: a key of the number 1 2.x saved resolves to it from here on (a tile names none).
   let named=if original.untargeted {None} else {Some(original.account.ensure(&tx,inner.now())?)};
-  // #710 7a (PLAN-710-7 §1.1): where the key goes. #710 7b rule 1: an IBKR key IBKR named the account of routes as any
-  // identity venue's; one awaiting IBKR's activation (no account named yet) stays where the form put it (rule 1d).
+  // #710 7a (PLAN-710-7 §1.1): where the key goes. 
   let mut moved=None;
-  let ibkr=venue_s==crate::venue::ibkr::IBKR;
-  let target=if ibkr&&pending {named.unwrap_or(original.account.ensure(&tx,inner.now())?)} else {
-   let reading=match (crate::identity::VENUES.contains(&venue_s.as_str())||ibkr,&validated.identity) {
+  let target={
+   let reading=match (crate::identity::VENUES.contains(&venue_s.as_str()),&validated.identity) {
     (false,_)=>crate::identity::Reading::NotAnIdentityVenue,
     (true,Some(crate::identity::Observed::Read(id)))=>crate::identity::Reading::Read(id),
     (true,_)=>crate::identity::Reading::Unread,
@@ -630,11 +534,9 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
     crate::identity::Route::To(id)=>id,
     // Rules Q1/P1: never a new account while another key of the exchange has no account read (one added meanwhile).
     crate::identity::Route::New if !needs_reads(&tx,user_id,original.account.exchange_id,&venue_s)?.is_empty()=>return Ok(Some(other_key_checking(&venue_label))),
-    // #710 7b rule 4 (IBKR's Q1): never a new account while an IBKR key of the exchange has not named its account.
-    crate::identity::Route::New if ibkr&&crate::venue::ibkr_account::unbound_keys(&tx,user_id,original.account.exchange_id)?.into_iter().any(|k|Some(k)!=original.id)=>return Ok(Some(IBKR_OTHER_UNBOUND.into())),
     // Rule M2: a new account for an exchange account another one holds history of is asked first.
     crate::identity::Route::New=>match &validated.identity {
-     Some(crate::identity::Observed::Read(read))=>match key_question(&tx,&inner.cipher,user_id,original.account.exchange_id,stored,named.and_then(|a|a.id),read,validated.handle.credentials(),answer.as_deref(),&verdict,inner.now())? {
+     Some(crate::identity::Observed::Read(read))=>match key_question(&tx,&inner.cipher,user_id,original.account.exchange_id,stored,named.and_then(|a|a.id),read,validated.handle.credentials(),answer.as_deref(),inner.now())? {
       KeyAsk::New=>crate::identity::new_account(&tx,user_id,original.account.exchange_id,inner.now())?,
       KeyAsk::To(account)=>account,
       KeyAsk::Ask(question)=>return Ok(Some(question)),
@@ -643,17 +545,11 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
     },
     crate::identity::Route::Unconfirmed=>return Ok(Some(UNCONFIRMED.into())),
    };
-   // #710 7b §2: a pending IBKR connection's own key (the legacy continuation, unbound) never moves to another account:
-   // refused, retryable; Start over makes a fresh connection.
-   if ibkr&&original.registration.is_none()&&original.status!=1&&original.id.is_some_and(|k|crate::venue::ibkr_account::binding(&tx,k).ok().flatten().is_none())&&named.and_then(|a|a.id).is_some_and(|n|n!=dest) {
-    return Ok(Some(IBKR_REPORTS_OTHER.into()));
-   }
    if let Some(from)=named.and_then(|a|a.id).filter(|from|*from!=dest){moved=Some((dest,from));}
    Account::by_id(&tx,dest)?.ok_or_else(||WebError::Config("routed account missing".into()))?.ensure(&tx,inner.now())?
   };
   let current=Key::read(&tx,&inner,target,stored)?;
-  // #710 7b rule 3: a registration's form holds no key of the slot; its slot is compared as a routed one's is.
-  if named.is_some_and(|n|n.id==target.id)&&original.registration.is_none() {
+  if named.is_some_and(|n|n.id==target.id) {
    if !original.same(&current){return Ok(Some("credential changed during validation".into()));}
   } else if key_slot(&current)!=snapshot.iter().find(|(a,_)|Some(*a)==target.id).map(|(_,s)|s.clone()).unwrap_or(None)
      && !current.id.map(|k|Ok::<_,WebError>(crate::identity::is_material(&tx,&inner.cipher,k,&venue_s,validated.handle.credentials())
@@ -666,32 +562,22 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
   if !validated.result.current_for(&Some(validated.handle.producer().clone())).is_fresh(){return Ok(Some("credential changed during validation".into()));}
   // Rule Q1: on an identity venue's exchange with two or more accounts, no save while one of its keys has no account read
   // (one added meanwhile; the slots it may replace were read before the save).
-  if venue_s!=crate::venue::ibkr::IBKR&&several(&tx,user_id,original.account.exchange_id)?&&needs_reads(&tx,user_id,original.account.exchange_id,&venue_s)?.into_iter().any(|k|Some(k)!=current.id) {return Ok(Some(other_key_checking(&venue_label)));}
+  if several(&tx,user_id,original.account.exchange_id)?&&needs_reads(&tx,user_id,original.account.exchange_id,&venue_s)?.into_iter().any(|k|Some(k)!=current.id) {return Ok(Some(other_key_checking(&venue_label)));}
   let candidate=&validated.key;
   let now=format_time(inner.now());
-  let status=if pending {3} else {1};
-  // A submission awaiting activation always moves updated_at (activation_stalled? reads it as the last submission).
-  let changed=pending||!(same(&candidate.key,&current.key)&&same(&candidate.secret,&current.secret)&&same(&candidate.passphrase,&current.passphrase)&&candidate.extras.iter().zip(&current.extras).all(|(a,b)|same(a,b))&&candidate.realm==current.realm&&current.status==1&&current.last_error.is_none());
+  let changed=!(same(&candidate.key,&current.key)&&same(&candidate.secret,&current.secret)&&same(&candidate.passphrase,&current.passphrase)&&current.status==1&&current.last_error.is_none());
   if current.id.is_some() { if let Some(r)=settling(&tx,&inner.cipher,&target,false)? { return Ok(Some(r.into())); } }
   // An existing key's material replaced: its bot's waiting orders must be identified by the new one (merge::refresh_polled).
   let replaced=current.id.is_some()&&!(same(&candidate.key,&current.key)&&same(&candidate.secret,&current.secret)&&same(&candidate.passphrase,&current.passphrase));
   let id={
    let now=if changed {now} else {current.updated_at.clone().unwrap_or(now)};
    let key=validated.columns[0].clone();
-   let columns=[key,validated.columns[1].clone(),validated.columns[2].clone(),validated.columns[3].clone(),validated.columns[4].clone(),validated.columns[5].clone(),validated.columns[6].clone()];
-   write_slot(&tx,&inner.cipher,current.id,&target,stored,&columns,candidate.realm.as_deref(),status,&now,inner.now())?
+   let columns=[key,validated.columns[1].clone(),validated.columns[2].clone()];
+   write_slot(&tx,&inner.cipher,current.id,&target,stored,&columns,&now,inner.now())?
   };
   // PLAN-okx-eea D3: an OKX key's host, as its check found it (a correct OKX verdict is always an authenticated host).
   if let Some(region)=okx_region {crate::venue::okx::set_key_region(&tx,id,region)?;}
   if let Err(refusal)=eligibility::guard(&tx,&inner.cipher,None){return Ok(Some(refusal.reason()));}
-  // #710 7b rule 3: the registration became this key.
-  if let Some((reg,_))=original.registration {tx.execute("DELETE FROM ibkr_registrations WHERE id=?1",[reg])?;}
-  // D-IBKR-ACCOUNT: the key binds to the account it names, or is refused (nothing saved) when bound to another.
-  if let Some(account)=&account {
-   if let Err(refusal)=crate::venue::ibkr_account::bind_routed(&tx,&inner.cipher,id,account,inner.now()).map_err(WebError::Config)? {
-    return Ok(Some(if refusal.starts_with("this IBKR connection belongs to") {"\u{0}ibkr_other_account".into()} else {refusal}));
-   }
-  }
   // The read was of the material just written: recorded under its fresh ciphertext version, so the key counts as read
   // (#710 7a rule Q2) from this save on.
   let fresh=crate::sync::credentials_with_version(&tx,&inner.cipher,id).ok().map(|(_,v)|v);
@@ -711,8 +597,6 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
   let readers=readers_of(&tx,user_id,target.exchange_id)?;
   let ledger=crate::sync::ledger_reading_keys(&tx).map_err(|e|WebError::Config(e.0))?.contains(&id);
   let balances=crate::sync::balance_reading_keys(&tx).map_err(|e|WebError::Config(e.0))?.contains(&id);
-  let named=match &validated.identity {Some(crate::identity::Observed::Read(read))=>Some(read),_=>None};
-  crate::venue::ibkr_account::commit_verdict(&tx,&inner.cipher,&verdict,named)?;
   if stored==0 {crate::merge::refresh_polled(&tx,&target,replaced)?;}
   tx.commit()?;
   if stored==0 {inner.wake_engine();}
@@ -725,7 +609,7 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
   Ok(Some(match moved {Some((to,from))=>format!("\u{0}moved:{to}:{from}"),None=>format!("\u{0}saved:{}",target.id.map_or(String::new(),|a|a.to_string()))}))
  }).await?;
     if let (Some(r),Some((read,material)))=(&outcome,taught) {
-        if !r.starts_with("\u{0}saved:")&&!r.starts_with("\u{0}moved:") { learn_refused(app,user_id,snap_exchange,venue,material,read,installed,read_verdict).await?; }
+        if !r.starts_with("\u{0}saved:")&&!r.starts_with("\u{0}moved:") { learn_refused(app,user_id,snap_exchange,venue,material,read,installed).await?; }
     }
     Ok(match outcome {
         Some(m) if m.starts_with("\u{0}saved:") => Submitted::Correct(m.trim_start_matches("\u{0}saved:").parse().ok()),
@@ -742,16 +626,10 @@ pub(crate) async fn submit_answered(app: &App, venue: &str, venue_name: &str, ki
 /// naming its slot (`installed`: the account, the slot type and the slot as it was before the request) whose installed key
 /// is still that key, at that ciphertext version, and this material records the read as that key's own (`identity::record`,
 /// which fences the other copies too); its status and material stay as they are. A reader it moves is woken (rules K5/M4).
-/// #710 7b §2: an IBKR read (`verdict`) teaches only while it is its login's latest, and is committed with what it taught.
-#[allow(clippy::too_many_arguments)]
-async fn learn_refused(app:&App,user:i64,exchange:i64,venue:&str,material:crate::crypto::Credentials,read:crate::identity::Observed,installed:Option<(Account,i64,Slot)>,
-                       verdict:crate::venue::ibkr_account::Verdict)->Result<(),WebError>{
+async fn learn_refused(app:&App,user:i64,exchange:i64,venue:&str,material:crate::crypto::Credentials,read:crate::identity::Observed,installed:Option<(Account,i64,Slot)>)->Result<(),WebError>{
     let (inner,venue)=(app.clone(),venue.to_string());
     let moved=app.db(move|c|{
         let tx=Transaction::new_unchecked(c,TransactionBehavior::Immediate)?;
-        if !crate::venue::ibkr_account::verdict_current(&tx,&verdict)? {return Ok(vec![]);}
-        let named=match &read {crate::identity::Observed::Read(id)=>Some(id.clone()),_=>None};
-        crate::venue::ibkr_account::commit_verdict(&tx,&inner.cipher,&verdict,named.as_ref())?;
         let current=match installed.filter(|_|crate::identity::VALIDATION_READS.contains(&venue.as_str())) {
             Some((account,kind,before))=>{let key=Key::read(&tx,&inner,account,kind)?;
                 key.id.filter(|id|before.is_some()&&key_slot(&key)==before&&crate::identity::is_material(&tx,&inner.cipher,*id,&venue,&material))},
@@ -783,115 +661,44 @@ fn readers_of(c: &Connection, user: i64, exchange: i64) -> Result<Vec<i64>, WebE
     Ok(out)
 }
 /// A slot of an account: its key's id and ciphertext version (None: absent).
-pub type Slot = Option<(i64, Option<String>)>;
-/// A slot as a snapshot compares it: its key and ciphertext version, and (#710 7b §2) an IBKR key's realm, part of its
-/// material though stored in plain text.
-fn slot_text(version: Option<&crate::engine::model::CredentialVersion>, realm: Option<&str>) -> Option<String> {
-    version.map(|v| format!("{}{}", v.cache_stamp(), realm.map(|r| format!("|{r}")).unwrap_or_default()))
-}
-fn key_slot(k: &Key) -> Slot { k.id.map(|id| (id, slot_text(k.version.as_ref(), k.realm.as_deref()))) }
+type Slot = Option<(i64, Option<String>)>;
+fn key_slot(k: &Key) -> Slot { k.id.map(|id| (id, k.version.as_ref().map(|v| v.cache_stamp().to_string()))) }
 /// `account`'s slot of key type `kind`, as `key_slot` of `Key::read` makes it.
 fn slot_of(c: &Connection, cipher: &crate::crypto::Cipher, account: &Account, kind: i64) -> Result<Slot, WebError> {
     let Some(id) = account.key(c, kind)? else { return Ok(None) };
-    let realm: Option<String> = c.query_row("SELECT ibkr_realm FROM api_keys WHERE id = ?1", [id], |r| r.get(0))?;
     let version = crate::sync::credentials_with_version(c, cipher, id).map_err(|_| WebError::Config("unreadable exchange credential".into()))?.1;
-    Ok(Some((id, slot_text(Some(&version), realm.as_deref()))))
+    Ok(Some((id, Some(version.cache_stamp().to_string()))))
 }
 /// Every live account of (user, exchange) with its slot of key type `kind`.
-pub fn slots_of(c: &Connection, cipher: &crate::crypto::Cipher, user: i64, exchange: i64, kind: i64) -> Result<Vec<(i64, Slot)>, WebError> {
+fn slots(c: &Connection, app: &App, user: i64, exchange: i64, kind: i64) -> Result<Vec<(i64, Slot)>, WebError> {
     let mut out = vec![];
     for (id, _) in crate::identity::accounts_of(c, user, exchange)? {
         let Some(account) = Account::by_id(c, id)? else { continue };
-        out.push((id, slot_of(c, cipher, &account, kind)?));
+        out.push((id, slot_of(c, &app.cipher, &account, kind)?));
     }
     Ok(out)
 }
-fn slots(c: &Connection, app: &App, user: i64, exchange: i64, kind: i64) -> Result<Vec<(i64, Slot)>, WebError> { slots_of(c, &app.cipher, user, exchange, kind) }
 
 /// The save's update-or-insert of `target`'s slot of key type `kind` (`current`: its lowest-id key of that type, as read in
-/// this transaction): that row's material replaced (`identity::write_credential`) and its status set, or a new row joining
-/// the account; then its IBKR session columns. Stamped `stamp` (an unchanged save keeps its row's). The key's id.
+/// this transaction): that row's material replaced (`identity::write_credential`) and marked correct, or a new row joining
+/// the account. Stamped `stamp` (an unchanged save keeps its row's). The key's id.
 #[allow(clippy::too_many_arguments)]
-fn write_slot(tx: &Connection, cipher: &crate::crypto::Cipher, current: Option<i64>, target: &Account, kind: i64, columns: &[Option<String>; 7], realm: Option<&str>,
-              status: i64, stamp: &str, now: chrono::DateTime<chrono::Utc>) -> Result<i64, WebError> {
-    let id = match current {
+fn write_slot(tx: &Connection, cipher: &crate::crypto::Cipher, current: Option<i64>, target: &Account, kind: i64, columns: &[Option<String>; 3],
+              stamp: &str, now: chrono::DateTime<chrono::Utc>) -> Result<i64, WebError> {
+    match current {
         Some(id) => {
             crate::identity::write_credential(tx, cipher, id, columns[0].as_deref(), columns[1].as_deref(), columns[2].as_deref(), now)?;
-            crate::identity::write_status(tx, id, status, stamp, false, true)?;
-            id
+            crate::identity::write_status(tx, id, 1, stamp, false, true)?;
+            Ok(id)
         }
         None => {
-            tx.execute("INSERT INTO api_keys(user_id,exchange_id,key_type,key,secret,passphrase,status,created_at,updated_at)VALUES(?1,?2,?3,?4,?5,?6,?8,?7,?7)",
-                       rusqlite::params![target.user_id, target.exchange_id, kind, columns[0], columns[1], columns[2], stamp, status])?;
+            tx.execute("INSERT INTO api_keys(user_id,exchange_id,key_type,key,secret,passphrase,status,created_at,updated_at)VALUES(?1,?2,?3,?4,?5,?6,1,?7,?7)",
+                       rusqlite::params![target.user_id, target.exchange_id, kind, columns[0], columns[1], columns[2], stamp])?;
             let id = tx.last_insert_rowid();
             target.add_key(tx, id)?;
-            id
+            Ok(id)
         }
-    };
-    tx.execute("UPDATE api_keys SET access_token=?1,rsa_signature_key=?2,rsa_encryption_key=?3,dh_param=?4,ibkr_realm=?5 WHERE id=?6",
-               rusqlite::params![columns[3], columns[4], columns[5], columns[6], realm, id])?;
-    Ok(id)
-}
-
-/// What the activation job's finish of a registration came to (#710 7b rule 5): the key it became, why it waits, or why it
-/// was closed (deleted: a save replaced its slot since the user submitted it, branch r1 #10).
-#[derive(Debug, PartialEq, Eq)]
-pub enum Finished { Key(i64), Waits(&'static str), Closed(&'static str) }
-
-/// #710 7b rules 3 and 5: registration `reg` (read at `revision`), whose check (`verdict`) named IBKR account `read`,
-/// finished as a save finishes it, in one transaction: routed (`identity::route_key`; untargeted when its account is gone),
-/// the routed account's lowest-id trading row updated or a row inserted (`write_slot`, the save's branch), bound, its read
-/// recorded and established, and the registration deleted. Nothing is asked of anyone here: a route that would ask (rule
-/// M2), rule 4's wait, an unconfirmed route or a stale read leaves the registration waiting for the user. A routed slot a
-/// save replaced with other material since the registration's baseline (the slots its waiting submit found, by revision)
-/// closes it: the user's later save stands, and nothing is left at status 3 to overwrite it at a later run (branch r1 #10).
-pub fn finish_registration(c: &Connection, cipher: &crate::crypto::Cipher, reg: i64, revision: i64, read: &str, verdict: &crate::venue::ibkr_account::Verdict,
-                           now: chrono::DateTime<chrono::Utc>) -> Result<Finished, WebError> {
-    use crate::identity::{Observed, Route};
-    let ibkr = crate::venue::ibkr::IBKR;
-    let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
-    let Some(pending) = crate::venue::ibkr_account::registration(&tx, cipher, reg).map_err(WebError::Config)?.filter(|p| p.revision == revision && p.status == 3)
-        else { return Ok(Finished::Waits("the registration changed")) };
-    if !crate::venue::ibkr_account::verdict_current(&tx, verdict)? { return Ok(Finished::Waits("a later read of the login decides")) }
-    let id_read = crate::identity::AccountId::ibkr(read).ok_or_else(|| WebError::Config("an account id that is no IBKR id".into()))?;
-    let (user, exchange) = (pending.user_id, pending.exchange_id);
-    let target = pending.target.filter(|a| crate::identity::accounts_of(&tx, user, exchange).is_ok_and(|l| l.iter().any(|(x, _)| x == a)));
-    let route = crate::identity::route_key(&tx, cipher, user, exchange, ibkr, 0, target, &crate::identity::Reading::Read(&id_read), &pending.credentials, None, now).map_err(WebError::Config)?;
-    let dest = match route {
-        Route::To(a) => a,
-        Route::New if !crate::venue::ibkr_account::unbound_keys(&tx, user, exchange)?.is_empty() => return Ok(Finished::Waits(IBKR_OTHER_UNBOUND)),
-        Route::New => match key_question(&tx, cipher, user, exchange, 0, target, &id_read, &pending.credentials, None, verdict, now)? {
-            KeyAsk::New => crate::identity::new_account(&tx, user, exchange, now)?,
-            KeyAsk::To(a) => a,
-            KeyAsk::Ask(_) => return Ok(Finished::Waits("the user is asked first")),
-        },
-        Route::Unconfirmed => return Ok(Finished::Waits(UNCONFIRMED)),
-    };
-    let account = Account::by_id(&tx, dest)?.ok_or_else(|| WebError::Config("routed account missing".into()))?.ensure(&tx, now)?;
-    let current = account.key(&tx, 0)?;
-    let baseline: Option<String> = tx.query_row("SELECT baseline FROM ibkr_registrations WHERE id = ?1", [reg], |r| r.get(0))?;
-    let before: Vec<(i64, Slot)> = baseline.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
-    let was = before.iter().find(|(a, _)| *a == dest).map(|(_, s)| s.clone()).unwrap_or(None);
-    if slot_of(&tx, cipher, &account, 0)? != was && !current.is_some_and(|k| crate::identity::is_material(&tx, cipher, k, ibkr, &pending.credentials)) {
-        tx.execute("DELETE FROM ibkr_registrations WHERE id = ?1 AND revision = ?2", rusqlite::params![reg, revision])?;
-        tx.commit()?;
-        return Ok(Finished::Closed("the connection was replaced since it was submitted"));
     }
-    if current.is_some() { if let Some(r) = settling(&tx, cipher, &account, false)? { return Ok(Finished::Waits(r)) } }
-    let id = write_slot(&tx, cipher, current, &account, 0, &pending.columns, pending.realm.as_deref(), 1, &format_time(now), now)?;
-    if let Err(refusal) = eligibility::guard(&tx, cipher, None) { crate::engine::log(&format!("[IBKR] registration {reg}: {}", refusal.reason())); return Ok(Finished::Waits("refused")) }
-    tx.execute("DELETE FROM ibkr_registrations WHERE id = ?1", [reg])?;
-    if crate::venue::ibkr_account::bind_routed(&tx, cipher, id, read, now).map_err(WebError::Config)?.is_err() { return Ok(Finished::Waits("its account is another connection's")) }
-    let fresh = crate::sync::credentials_with_version(&tx, cipher, id).map_err(|e| WebError::Config(e.0))?.1;
-    crate::identity::record(&tx, cipher, id, &pending.credentials, &fresh, &Observed::Read(id_read.clone()), now).map_err(WebError::Config)?;
-    crate::identity::establish_read(&tx, cipher, dest, ibkr, &id_read, now).map_err(WebError::Config)?;
-    crate::identity::write_digest(&tx, cipher, id, exchange, &pending.credentials).map_err(WebError::Config)?;
-    crate::sync::settle_readers(&tx, user, exchange).map_err(|e| WebError::Config(e.0))?;
-    crate::venue::ibkr_account::commit_verdict(&tx, cipher, verdict, Some(&id_read))?;
-    // IBKR never reports an order missing (VenueRules::reports_missing): nothing to mark.
-    crate::merge::refresh_polled(&tx, &account, false)?;
-    tx.commit()?;
-    Ok(Finished::Key(id))
 }
 
 #[derive(Template)]
@@ -1125,8 +932,8 @@ pub async fn delete(app: App, ctx: Ctx) -> Result<Response, WebError> {
     }
 }
 
-/// A key's deletion (SettingsController#destroy_api_key, Settings::IbkrConnectionsController#destroy): its owner's working bots
-/// on its account stopped first when it trades, its ledger rows kept (unlinked), its account identity and IBKR binding dropped.
+/// A key's deletion (SettingsController#destroy_api_key): its owner's working bots
+/// on its account stopped first when it trades, its ledger rows kept (unlinked), its account identity dropped.
 /// `then` runs inside the transaction after the delete, before the commit. None when the user has no such key (or one whose
 /// account resolves to none); refused with nothing written while a bot of the account settles an order, or when the
 /// eligibility guard objects. `expected`: the key's version the request saw before any venue read; a key replaced since
@@ -1146,14 +953,11 @@ pub(crate) fn remove<T>(c: &Connection, inner: &App, user: i64, id: i64, expecte
    let mut s=tx.prepare(&format!("SELECT b.id FROM bots b WHERE {} AND b.status IN(1,4,5,6) ORDER BY b.id",account.bots("b")))?;let ids=s.query_map([],|r|r.get::<_,i64>(0))?.collect::<Result<Vec<_>,_>>()?;drop(s);
    for bot in ids{tx.execute("UPDATE bots SET status=2,stopped_at=?1,stop_message_key=NULL,updated_at=?1 WHERE id=?2",(&now,bot))?;tx.execute("INSERT INTO bot_activity_logs(bot_id,event,level,message,details,created_at)VALUES(?1,'stopped',0,NULL,'{}',?2)",(bot,&now))?;}
   }
-  tx.execute("UPDATE account_transactions SET api_key_id=NULL WHERE api_key_id=?1",[id])?;
-  tx.execute("DELETE FROM api_keys WHERE id=?1 AND user_id=?2",(id,user))?;
-  crate::identity::forget(&tx,id,&account,inner.now())?;
-  crate::venue::ibkr_account::forget(&tx,id)?;
+  crate::identity::remove_key(&tx,id,inner.now())?;
   if let Err(refusal)=eligibility::guard(&tx,&inner.cipher,None){return Ok(Some(Err(refusal.reason())));}
   // #710: the account's reading key now reads its balances again, so its duplicate standing may re-enter on them.
   let reader=match crate::identity::AccountRow::of(&tx,&account)? {Some(a)=>crate::sync::cache::reading_key(&tx,&a)?,None=>None};
-  let out=then(&tx)?;tx.commit()?;crate::venue::ibkr::forget(id);inner.wake_engine();crate::web::sync_status::soon(inner,user);
+  let out=then(&tx)?;tx.commit()?;inner.wake_engine();crate::web::sync_status::soon(inner,user);
   if let (Some(k),Ok(jobs))=(reader,inner.job_wakers()){for job in [crate::sync::jobs::BALANCE_SYNC,crate::sync::jobs::LEDGER_SYNC] {jobs.wake(job,Some(&k.to_string()),None);}}
   Ok(Some(Ok(out)))
 }
@@ -1263,7 +1067,7 @@ pub async fn legacy(
     let same_host=|slot:&Option<String>|crate::identity::alpaca_mode(passphrase.as_deref())==crate::identity::alpaca_mode(slot.as_deref());
     let switch=snapshot.2.as_ref().is_some_and(|slot|passphrase.is_some()&&!same_host(slot));
     let passphrase=match &snapshot.2 { Some(slot) if passphrase.is_none()||same_host(slot)=>slot.clone(), _=>passphrase };
-    let material=crate::crypto::Credentials{redaction_values:vec![],key:key.clone().unwrap_or_default(),secret:secret.clone().unwrap_or_default(),passphrase:passphrase.clone(),ibkr:None, okx_region: Default::default()};
+    let material=crate::crypto::Credentials{redaction_values:vec![],key:key.clone().unwrap_or_default(),secret:secret.clone().unwrap_or_default(),passphrase:passphrase.clone(),okx_region: Default::default()};
     let observed=match venue_type.as_deref().filter(|t|crate::identity::VENUES.contains(t)) {
         Some(venue) if key.is_some() => json_identity(&app,venue,&material).await?,
         _ => None,
@@ -1275,7 +1079,7 @@ pub async fn legacy(
                  else {(StatusCode::UNPROCESSABLE_ENTITY,serde_json::json!({"data":false}))};
         return Ok((body.0,[(header::CONTENT_TYPE,"application/json; charset=utf-8")],body.1.to_string()).into_response());
     }
-    let taught=match (&observed,venue_type.as_deref()) {(Some(crate::identity::Observed::Read(read)),Some(venue)) if venue!=crate::venue::ibkr::IBKR=>Some((read.clone(),venue.to_string(),material.clone())),_=>None};
+    let taught=match (&observed,venue_type.as_deref()) {(Some(crate::identity::Observed::Read(read)),Some(venue))=>Some((read.clone(),venue.to_string(),material.clone())),_=>None};
     // #710 7a rule Q1, as the form save: a save that would make the exchange's second account reads its unread keys first.
     if let (Some(crate::identity::Observed::Read(read)),Some(venue))=(observed.clone(),venue_type.clone()) {
         let name:String=app.db(move|c|Ok(c.query_row("SELECT coalesce(name,'') FROM exchanges WHERE id=?1",[exchange],|r|r.get(0))?)).await?;
@@ -1322,7 +1126,7 @@ pub async fn legacy(
   };
   // The named account's own key posted again is that key (a status reset), unless a fresh read says it opens another
   // account: then that read is recorded on it (fencing it, §9.1) and nothing is saved.
-  let account=if venue==crate::venue::ibkr::IBKR||(reposted&&read.is_none()) {account} else {
+  let account=if reposted&&read.is_none() {account} else {
    let dest=match crate::identity::route_key(&tx,&inner.cipher,user.id,exchange,&venue,kind,account.id,&reading,&material,None,inner.now()).map_err(WebError::Config)? {
     crate::identity::Route::To(id) if !reposted||Some(id)==account.id=>id,
     crate::identity::Route::To(_)|crate::identity::Route::New if reposted=>{
@@ -1338,7 +1142,7 @@ pub async fn legacy(
     }
     // Rule M2, as the form save: asked first; `api_key[key_answer]` answers.
     crate::identity::Route::New=>match &read {
-     Some(id)=>match key_question(&tx,&inner.cipher,user.id,exchange,kind,account.id,id,&material,answer.as_deref(),&None,inner.now())? {
+     Some(id)=>match key_question(&tx,&inner.cipher,user.id,exchange,kind,account.id,id,&material,answer.as_deref(),inner.now())? {
       KeyAsk::New=>crate::identity::new_account(&tx,user.id,exchange,inner.now())?,
       KeyAsk::To(to)=>to,
       KeyAsk::Ask(question)=>return Ok(Err(Some(question))),
@@ -1356,7 +1160,7 @@ pub async fn legacy(
    return Ok(Err(Some("credential changed during validation".into())));
   }
   // Rule Q1: on an exchange with two or more accounts, no save while one of its keys has no account read (added meanwhile).
-  if venue!=crate::venue::ibkr::IBKR&&several(&tx,user.id,exchange)?&&needs_reads(&tx,user.id,exchange,&venue)?.into_iter().any(|k|Some(k)!=current.id) {
+  if several(&tx,user.id,exchange)?&&needs_reads(&tx,user.id,exchange,&venue)?.into_iter().any(|k|Some(k)!=current.id) {
    let name:String=tx.query_row("SELECT coalesce(name,'') FROM exchanges WHERE id=?1",[exchange],|r|r.get(0))?;
    return Ok(Err(Some(other_key_checking(&name))));
   }
@@ -1389,17 +1193,15 @@ pub async fn legacy(
    tx.execute("INSERT INTO api_keys(user_id,exchange_id,key_type,key,secret,passphrase,status,created_at,updated_at)VALUES(?1,?2,?3,?4,?5,?6,0,?7,?7)",(user.id,exchange,kind,key.as_ref().map(|s|inner.cipher.encrypt(s)),secret.as_ref().map(|s|inner.cipher.encrypt(s)),passphrase.as_ref().map(|s|inner.cipher.encrypt(s)),&now))?;
    let id=tx.last_insert_rowid();account.add_key(&tx,id)?;id
   };
-  if venue!=crate::venue::ibkr::IBKR {
-   if let (Some(read),Some(routed))=(&read,account.id) {
-    // As `submit_answered`: the routed account takes the fingerprint; other copies of the key are fenced (§9.1).
-    crate::identity::establish_read(&tx,&inner.cipher,routed,&venue,read,inner.now()).map_err(WebError::Config)?;
-    crate::identity::fence_copies(&tx,&inner.cipher,user.id,exchange,&venue,&material,read,Some(id),inner.now()).map_err(WebError::Config)?;
-   }
-   if !same_keys {crate::identity::write_digest(&tx,&inner.cipher,id,exchange,&material).map_err(WebError::Config)?;}
-   // The key's own read, of the material just written (#710 7a rule Q2: it counts as read from here on).
-   if let (Some(read),Ok((_,version)))=(&read,crate::sync::credentials_with_version(&tx,&inner.cipher,id)) {
-    crate::identity::record(&tx,&inner.cipher,id,&material,&version,&crate::identity::Observed::Read(read.clone()),inner.now()).map_err(WebError::Config)?;
-   }
+  if let (Some(read),Some(routed))=(&read,account.id) {
+   // As `submit_answered`: the routed account takes the fingerprint; other copies of the key are fenced (§9.1).
+   crate::identity::establish_read(&tx,&inner.cipher,routed,&venue,read,inner.now()).map_err(WebError::Config)?;
+   crate::identity::fence_copies(&tx,&inner.cipher,user.id,exchange,&venue,&material,read,Some(id),inner.now()).map_err(WebError::Config)?;
+  }
+  if !same_keys {crate::identity::write_digest(&tx,&inner.cipher,id,exchange,&material).map_err(WebError::Config)?;}
+  // The key's own read, of the material just written (#710 7a rule Q2: it counts as read from here on).
+  if let (Some(read),Ok((_,version)))=(&read,crate::sync::credentials_with_version(&tx,&inner.cipher,id)) {
+   crate::identity::record(&tx,&inner.cipher,id,&material,&version,&crate::identity::Observed::Read(read.clone()),inner.now()).map_err(WebError::Config)?;
   }
   if let Err(refusal)=eligibility::guard(&tx,&inner.cipher,None){return Ok(Err(Some(refusal.reason())));}
   crate::sync::settle_readers(&tx,user.id,exchange).map_err(|e|WebError::Config(e.0))?;
@@ -1409,7 +1211,7 @@ pub async fn legacy(
   for k in readers.iter().filter(|k|**k!=id) {for job in [crate::sync::jobs::LEDGER_SYNC,crate::sync::jobs::BALANCE_SYNC] {jobs.wake(job,Some(&k.to_string()),None);}}
   Ok(Ok(()))
  }).await?;
-    if let (Err(Some(_)),Some((read,venue,material)))=(&saved,taught) { learn_refused(&app,user.id,exchange,&venue,material,crate::identity::Observed::Read(read),None,None).await?; }
+    if let (Err(Some(_)),Some((read,venue,material)))=(&saved,taught) { learn_refused(&app,user.id,exchange,&venue,material,crate::identity::Observed::Read(read),None).await?; }
     if matches!(&saved,Err(Some(reason)) if reason=="credential venue is not ported"){return Ok(layout::not_ported_for(&ctx));}
     if matches!(&saved,Err(Some(reason)) if reason==MISSING){return Ok(layout::missing());}
     let (status, data) = match saved {
@@ -1456,14 +1258,11 @@ pub(crate) async fn revalidate(app:&App,id:i64)->Result<Option<String>,WebError>
     let (kind,venue,name)=kind;
     let handle=super::validator::ValidationHandle::stored(credentials,version);
     let (result,identity)=handle.check_on(app,&venue,kind).await?;
-    let account=match &result.value {Validity::Account(account)=>Some(account.clone()),_=>None};
-    let status=result.map(|result|match result {Validity::Correct|Validity::Account(_)=>1,Validity::PendingActivation=>3,Validity::Incorrect=>2,Validity::Permissions{..}=>{
+    let status=result.map(|result|match result {Validity::Correct=>1,Validity::Incorrect=>2,Validity::Permissions{..}=>{
         app.settings_key_logger.warn(&format!("[{name}] API key validation: permissions do not match the steps"));2
     },Validity::Pending(ref e)=>{
         app.settings_key_logger.warn(&format!("[{name}] API key validation failed: {}",crate::venue::http::logged(scrub(&e.log_text(),&values),||scrub(&e.summary(),&values))));0
     }});
-    // D-IBKR-INCONCLUSIVE (as the validator job): an IBKR check with no verdict leaves the key as it is.
-    if venue==crate::venue::ibkr::IBKR && status.value==0 {return Ok(None)}
     let jobs=app.job_wakers()?;let (inner,wakers,venue_t)=(app.clone(),jobs.clone(),venue.clone());
     let result=app.db(move|c|{
         let tx=Transaction::new_unchecked(c,TransactionBehavior::Immediate)?;
@@ -1473,7 +1272,6 @@ pub(crate) async fn revalidate(app:&App,id:i64)->Result<Option<String>,WebError>
         let status=status.map(|_|kept);
         // #710 7a rule M4: the recheck may make the key (or another) its account's reader; that reader is woken below.
         let generations=crate::identity::generations_of_key(&fenced,id).map_err(WebError::Config)?;
-        let status=bound_status(&fenced,&inner.cipher,id,status.clone(),account.as_deref(),inner.now()).map_err(|e|WebError::Config(e.0))?;
         store_status(&fenced,&status,id,inner.now()).map_err(|_|WebError::Config("cannot store credential status".into()))?;
         // PLAN-okx-eea R2.1: the host that authenticated the key; none (a timeout, 50110 on both) leaves it as it is.
         if let Some(region)=handle.okx_region() {crate::venue::okx::set_key_region(&fenced,id,region)?;}
@@ -1539,31 +1337,7 @@ pub async fn form(axum::extract::State(app):axum::extract::State<App>, axum::ext
     let Some(user)=ctx.user().cloned() else {return Ok(auth::unauthenticated(&ctx))};
     let exchange=tracker_exchange(&app,&ctx).await?;
     let Some(exchange)=exchange else {return Ok(crate::web::layout::redirect(StatusCode::FOUND,&ctx.path("/tracker/pick_exchange/new")))};
-    // D-TRACKER-IBKR-SHEET: IBKR's connection, whatever key type the link asked for, before any key is read the generic way
-    // (its material may not decrypt; its own reader offers Disconnect then).
     let class:Option<String>=app.db(move|c|Ok(c.query_row("SELECT type FROM exchanges WHERE id=?1",[exchange],|r|r.get(0)).optional()?)).await?;
-    if class.as_deref()==Some(crate::venue::ibkr::IBKR){
-        ctx.session.lock().tracker_connect=Some(exchange);
-        // What the connection's last write earned, drawn in the card: a frame does not show the layout's flash.
-        let notice=std::mem::take(&mut ctx.session.lock().flash).pop().map(|(kind,text)|(kind==flash::ALERT,text));
-        let (inner,v,owner)=(app.clone(),ctx.clone(),user.clone());
-        // #710 7b rule 11: the pick decides which connection the sheet shows (an account's own, or a fresh one for a tile):
-        // the URL's `account_id` or `untargeted` first, as every venue's (branch r1 #1), else the venue step's kept pick.
-        let kept=ctx.session.lock().tracker_pick.clone();
-        let found=app.db(move|c|{
-            let pick=if v.params.query("account_id").is_some(){crate::web::wizard::picked(c,&v,owner.id,exchange)?}
-                else if v.params.query("untargeted").is_some(){Some(Picked::Untargeted)}
-                else{Some(kept_pick(kept.as_ref(),exchange))};
-            let Some(pick)=pick else{return Ok(None)};
-            Ok(Some((super::ibkr::tracker_step(c,&inner,&v,owner.id,pick,notice)?,crate::web::shell::Shell::load(c,&inner,&owner)?)))
-        }).await?;
-        // A forged, merged or removed account is a 404.
-        let Some(found)=found else {return Ok(crate::web::layout::missing())};
-        let (Some((track,content)),shell)=found else {return Ok(crate::web::layout::not_ported_for(&ctx))};
-        let csrf=ctx.csrf_token();
-        let body=crate::web::wizard::sheet_to(&ctx,"/tracker",&track,&content)?;
-        return crate::web::shell::application(&ctx,&csrf,&user,&shell,crate::web::layout::Page{status:StatusCode::OK,body,flash_now:vec![]});
-    }
     let requested=ctx.params.query("key_type").filter(|s|matches!(*s,"trading"|"read_only"));
     // The card keeps the slot asked for (its action and walkthrough); the key it shows is the slot saves write (`slot`).
     let asked=if requested==Some("trading"){0}else{2};
@@ -1733,22 +1507,6 @@ pub async fn bot_form(axum::extract::State(app):axum::extract::State<App>,axum::
     crate::web::shell::application(&ctx,&csrf,&user,&shell,crate::web::layout::Page{status:StatusCode::OK,body,flash_now:vec![]})
 }
 
-/// A correct IBKR check's status as stored: the key is bound to the account the check named, or it is incorrect when it is
-/// bound to another (D-IBKR-ACCOUNT; nothing else is written). Any other venue's status as it is.
-/// #710 7b (D-IBKR-FENCE): a key bound to another account keeps its status; the check's read, recorded by the caller,
-/// fences it until a read names its account again. A first bind the read does not route to the key's own account (rule 8)
-/// is incorrect, unbound and inert.
-pub fn bound_status(c:&Connection,cipher:&crate::crypto::Cipher,id:i64,status:crate::engine::model::Produced<i64>,account:Option<&str>,at:chrono::DateTime<chrono::Utc>)->Result<crate::engine::model::Produced<i64>,crate::sync::SyncError>{
-    let Some(account)=account else {return Ok(status)};
-    let was_bound=crate::venue::ibkr_account::binding(c,id)?.is_some();
-    match crate::venue::ibkr_account::bind(c,cipher,id,account,at).map_err(crate::sync::SyncError)? {
-        Ok(())=>Ok(status),
-        Err(refusal)=>{
-            crate::engine::log(&format!("[Interactive Brokers] API key validation: {refusal}"));
-            if was_bound {let now:i64=c.query_row("SELECT status FROM api_keys WHERE id=?1",[id],|r|r.get(0))?;Ok(status.map(|_|now))} else {Ok(status.map(|_|2))}
-        }
-    }
-}
 /// #710 slice 9 G4 (D-COINBASE-TRANSIENT-KEEPS-CORRECT): the status a check of key `id` writes. On a venue whose identity
 /// read is its validation read (`identity::VALIDATION_READS`), a check with no verdict (`status` 0, pending) of a key that is
 /// correct now leaves it correct, so the status change does not end its account's standings; a key not yet correct is

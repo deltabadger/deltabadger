@@ -14,7 +14,7 @@ Confirmation is an email, so sign-up only works with an email provider configure
 
 ## What every user has
 
-Each user works in their own space. Bots, withdrawal rules, the Tracker, API keys, the REST API token, connected MCP clients, two-factor authentication, language, timezone, display currency, **Hide balances** and the Interactive Brokers connection are all per user. One user cannot see another user's keys, bots or transactions.
+Each user works in their own space. Bots, withdrawal rules, the Tracker, API keys, the REST API token, connected MCP clients, two-factor authentication, language, timezone, display currency and **Hide balances** are all per user. One user cannot see another user's keys, bots or transactions.
 
 Stocks follow the same rule: the admin's Alpaca key only builds the shared catalog, and each user trades with their own (see [Stock brokers](21-supported-exchanges.md#stock-brokers)).
 

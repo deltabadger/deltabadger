@@ -178,7 +178,7 @@ pub(super) fn render_pair(c: &Connection, p: &crate::figures::pair::Pair, sales:
     let max = |d: Option<i64>| d.and_then(|d| u8::try_from(d).ok()).unwrap_or(8);
     let stale = m.prices_stale;
     let mut out = "<div id=\"metrics\" style=\"display: flex; flex-direction: column; gap: 1rem;\">\n".to_string();
-    if stale && crate::figures::page_market::notes(&live::venue(s)?, s.bot.user_id, &s.tickers) {
+    if stale && crate::figures::page_market::reads(&live::venue(s)?) {
         out.push_str(&prices_unread(locale));
     }
     if !hidden {
@@ -280,8 +280,8 @@ pub(super) fn render(c: &Connection, s: &Subject, m: &Metrics, missing: &[String
         locked_keys.insert(key);
     }
     let mut out = "<div id=\"metrics\" style=\"display: flex; flex-direction: column; gap: 1rem;\">\n".to_string();
-    // 3.0 (Rust only): a venue the figures do not read yet (or an IBKR login without the subscription) did not fail to answer.
-    if m.prices_stale && crate::figures::page_market::notes(&crate::figures::live::venue(s)?, s.bot.user_id, &s.tickers) { out.push_str(&prices_unread(locale)); }
+    // 3.0 (Rust only): a venue the figures do not read yet did not fail to answer.
+    if m.prices_stale && crate::figures::page_market::reads(&crate::figures::live::venue(s)?) { out.push_str(&prices_unread(locale)); }
     if !hidden {
         let sell = crate::figures::basis::sell_only(s, false, sales)?;
         // The realised box: a sell-only bot's P/L when its cost is known (D-SELL-ONLY-KNOWN-COST), else the walk's.

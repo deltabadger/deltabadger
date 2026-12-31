@@ -786,39 +786,6 @@ impl VenueFactory for LiveFactory {
             _ => unconnected(),
         }
     }
-    /// IBKR's venue once its row trades (gate G3): the key's process-wide login through the `ibkr` proxy, as the bot's account.
-    fn for_ibkr(&self, credentials: Option<Credentials>, sensitive: Vec<String>, version: Option<crate::engine::model::CredentialVersion>, account: Result<(String, String), String>) -> Self::V {
-        use super::live::LiveVenue;
-        if !super::registry::row(super::ibkr::IBKR).is_some_and(|r| r.trades) { return self.for_bot_with_redaction(super::ibkr::IBKR, credentials, sensitive) }
-        let refused = |why: &str| LiveVenue::Alpaca(AlpacaVenue::new(ReqwestTransport::refused(why), Urls::for_passphrase(None)));
-        let (account, account_ref) = match account { Ok(a) => a, Err(why) => return refused(&why) };
-        let (login, version) = match (credentials.as_ref().and_then(|c| c.ibkr.as_deref()), version) {
-            (Some(material), Some(version)) => match super::ibkr::login(&version, material) { Ok(login) => (login, version), Err(_) => return refused("the IBKR key material is unreadable") },
-            _ => return refused("the IBKR connection is incomplete"),
-        };
-        let transport = match self.egress_and("ibkr", |_| Ok(())) {
-            Err(why) => ReqwestTransport::refused(&why),
-            Ok(((client, proxy), ())) => ReqwestTransport::ibkr(client, login.clone()).with_sensitive_values(proxy.into_iter().collect()),
-        };
-        let Some(credentials) = credentials else { return refused("the IBKR connection is incomplete") };
-        LiveVenue::Ibkr(self.ibkr_with(transport.with_sensitive_values(sensitive).with_clock(self.clock.clone()), login, &credentials, version, account, account_ref))
-    }
-}
-
-impl LiveFactory {
-    /// The engine's IBKR venue for key `version` (`credentials`, its login `login`) over `transport`, as `account`, behind the
-    /// post-lock gate of this install's database (#710 7b rule 12, branch r1 #11): a poll, cancel or recovery queued before a
-    /// fence sends nothing once it holds the login. An install database it cannot open is a closed gate; a factory with no
-    /// install has no gate (its egress refuses every IBKR call).
-    #[doc(hidden)]
-    pub fn ibkr_with<T: super::http::Transport>(&self, transport: T, login: std::sync::Arc<super::ibkr::Login>, credentials: &Credentials,
-                                                 version: crate::engine::model::CredentialVersion, account: String, account_ref: String) -> super::ibkr_venue::IbkrVenue<T> {
-        let reads = self.settings.as_ref().and_then(|(path, cipher)| match Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
-            Ok(c) => super::ibkr_account::reads(&c, cipher, credentials),
-            Err(_) => Some(super::ibkr_account::Reads::closed()),
-        });
-        super::ibkr_venue::IbkrVenue::new(transport, login, self.clock.clone(), account, account_ref).with_gate(reads, version)
-    }
 }
 
 /// What `deltabadger run` refuses before it claims anything: anything `check` refuses, and then every bot the engine will
@@ -842,9 +809,9 @@ pub fn preflight_after(c: &Connection, cipher: &Cipher, ids: Vec<i64>, mut probl
 
 /// `ids`, then every other bot the engine will call a venue for: one with an outstanding order or a placement intent.
 pub fn with_owing(c: &Connection, mut ids: Vec<i64>) -> rusqlite::Result<Vec<i64>> {
-    let mut s = c.prepare(
-        "SELECT bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL \
-         UNION SELECT id FROM bots WHERE json_extract(transient_data, '$.rust_placement') IS NOT NULL ORDER BY 1")?;
+    let mut s = c.prepare(&format!(
+        "SELECT bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL AND {} \
+         UNION SELECT id FROM bots WHERE json_extract(transient_data, '$.rust_placement') IS NOT NULL ORDER BY 1", crate::engine::retired::TRACKED))?;
     let owing = s.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
     for id in owing { if !ids.contains(&id) { ids.push(id); } }
     Ok(ids)

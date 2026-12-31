@@ -7,7 +7,7 @@ use crate::engine::venue_rules::{self, VenueRules};
 
 /// How a key's balances are synced (`sync::balances`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BalanceSync { Alpaca, Kraken, Binance, Kucoin, Bitvavo, Gemini, Bitget, Mexc, Hyperliquid, Bybit, Bitrue, Coinbase, Bingx, Okx, Ibkr }
+pub enum BalanceSync { Alpaca, Kraken, Binance, Kucoin, Bitvavo, Gemini, Bitget, Mexc, Hyperliquid, Bybit, Bitrue, Coinbase, Bingx, Okx }
 
 /// How a key's ledger is synced (`sync::ledger`, `sync::binance_ledger` (Binance and Binance.US, each its own sources),
 /// `sync::kraken_ledger`, `sync::kucoin_ledger`, `sync::bitvavo_ledger`, `sync::gemini_ledger`, `sync::bitget_ledger`, `sync::mexc_ledger`, `sync::hyperliquid_ledger`).
@@ -18,9 +18,9 @@ pub enum LedgerSync { Alpaca, Kraken, Binance, Kucoin, Bitvavo, Gemini, Bitget, 
 /// request sequence (`settings::key_check`) through its proxy. Binance.US's is its own (an account read,
 /// then a cancel probe), on Binance's wire. Bitvavo's reads the balance, then probes a cancel, for a reading key too. Bitget's
 /// probes a cancel (a withdrawal key reads its assets; a reading key its balances). MEXC's reads the account's canTrade,
-/// and for a reading key the deposit history too. IBKR's lists the login's accounts through its session (`key_check::ibkr_check`).
+/// and for a reading key the deposit history too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyCheck { Alpaca, Kraken, Binance, BinanceUs, Kucoin, Bitvavo, Gemini, Bitget, Mexc, Hyperliquid, Bybit, Bitrue, Coinbase, Bingx, Okx, Ibkr }
+pub enum KeyCheck { Alpaca, Kraken, Binance, BinanceUs, Kucoin, Bitvavo, Gemini, Bitget, Mexc, Hyperliquid, Bybit, Bitrue, Coinbase, Bingx, Okx }
 
 /// Which market data the figures read for the venue's bots (figures::page_market).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,9 +45,6 @@ pub enum Figures {
     Bitget,
     /// market/tickers prices and market/kline candles walked forward from the start, 1000 a page.
     Bybit,
-    /// Per-conid snapshot prices (field 31) and daily marketdata/history candles, signed through the account's login
-    /// (Ibkr plan F1, D-IBKR-FIGURES: 2.x answers `{}` and `[]`).
-    Ibkr,
     /// pricefeed prices and the one fixed recent window /v2/candles serves, kept from the start on.
     Gemini,
     /// allMids prices (POST /info, kept to the available listings) and one candleSnapshot from the start to now.
@@ -59,7 +56,7 @@ pub enum Figures {
 }
 
 impl Figures {
-    pub fn candles(self) -> bool { matches!(self, Self::Alpaca | Self::Kucoin | Self::Binance | Self::Kraken | Self::Mexc | Self::Bitrue | Self::Bingx | Self::Bitvavo | Self::Bitget | Self::Bybit | Self::Ibkr | Self::Gemini | Self::Hyperliquid | Self::Coinbase | Self::Okx) }
+    pub fn candles(self) -> bool { matches!(self, Self::Alpaca | Self::Kucoin | Self::Binance | Self::Kraken | Self::Mexc | Self::Bitrue | Self::Bingx | Self::Bitvavo | Self::Bitget | Self::Bybit | Self::Gemini | Self::Hyperliquid | Self::Coinbase | Self::Okx) }
 }
 
 pub struct Row {
@@ -93,7 +90,7 @@ pub struct Row {
     pub condition_candles: bool,
 }
 
-pub static ROWS: [Row; 16] = [
+pub static ROWS: [Row; 15] = [
     Row { withdrawals: None, withdraws: false, fee_on_top: None, exchange_type: crate::sync::ALPACA, name: "Alpaca", name_id: "alpaca", base: "", rules: Some(&venue_rules::ALPACA), passphrase: true,
           needs_pairs: false, trades: true, balances: Some(BalanceSync::Alpaca), ledger: Some(LedgerSync::Alpaca), key_check: Some(KeyCheck::Alpaca),
           wizard: true, figures: Some(Figures::Alpaca), condition_candles: true },
@@ -158,12 +155,6 @@ pub static ROWS: [Row; 16] = [
     Row { withdrawals: None, withdraws: false, fee_on_top: None, exchange_type: super::okx::OKX, name: "OKX", name_id: "okx", base: super::okx::URL, rules: Some(&venue_rules::OKX),
           passphrase: true, needs_pairs: true, trades: true, balances: Some(BalanceSync::Okx), ledger: Some(LedgerSync::Okx),
           key_check: Some(KeyCheck::Okx), wizard: true, figures: Some(Figures::Okx), condition_candles: true },
-    // Ibkr plan I2: its key check (with the activation wait) and its balances. Its keys are connected on its own page
-    // (I3), never through the generic key form. Its trading adapter is in (I4b: venue::ibkr_venue, the `IBKR` rules); its figures (F1)
-    // read through the account's own login. It trades once order fixtures recorded on a paper login exist (gate G3, `a_trading_ibkr_row_needs_paper_order_fixtures`).
-    Row { withdrawals: None, withdraws: false, fee_on_top: None, exchange_type: super::ibkr::IBKR, name: "Interactive Brokers", name_id: "ibkr", base: super::ibkr::URL, rules: Some(&venue_rules::IBKR), passphrase: false,
-          needs_pairs: false, trades: false, balances: Some(BalanceSync::Ibkr), ledger: None, key_check: Some(KeyCheck::Ibkr), wizard: false,
-          figures: Some(Figures::Ibkr), condition_candles: false },
 ];
 
 pub fn row(exchange_type: &str) -> Option<&'static Row> { ROWS.iter().find(|r| r.exchange_type == exchange_type) }
@@ -201,28 +192,26 @@ mod tests {
         let bingx = "Exchanges::Bingx";
         let bybit = "Exchanges::Bybit";
         let hyperliquid = "Exchanges::Hyperliquid";
-        let ibkr = "Exchanges::Ibkr";
         let okx = "Exchanges::Okx";
         let (alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc) = ("Exchanges::Alpaca", "Exchanges::Kraken", "Exchanges::Binance", "Exchanges::BinanceUs",
                                                                                  "Exchanges::Kucoin", "Exchanges::Bitvavo", "Exchanges::Gemini", "Exchanges::Bitget", "Exchanges::Mexc");
-        assert_eq!(crate::sync::balance_venues(), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx, ibkr], "BALANCE_VENUES");
+        assert_eq!(crate::sync::balance_venues(), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "BALANCE_VENUES");
         assert_eq!(crate::sync::ledger_venues(), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "LEDGER_VENUES");
         assert_eq!(types(|r| r.wizard), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "wizard::keys::PORTED");
         assert_eq!(types(|r| r.trades), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "venue_rules::for_exchange, eligibility::admission, LiveFactory");
         assert_eq!(types(|r| r.passphrase), [alpaca, kucoin, bitget, okx], "model::credentials_with_redaction's passphrase");
-        assert_eq!(types(|r| r.figures.is_some()), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx, ibkr], "page_market::reads");
-        assert_eq!(types(|r| r.figures.is_some_and(Figures::candles)), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx, ibkr], "page_market::reads_candles");
+        assert_eq!(types(|r| r.figures.is_some()), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "page_market::reads");
+        assert_eq!(types(|r| r.figures.is_some_and(Figures::candles)), [alpaca, kraken, binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "page_market::reads_candles");
         assert_eq!(types(|r| r.needs_pairs && r.trades), [binance, us, kucoin, bitvavo, gemini, bitget, mexc, hyperliquid, bybit, bitrue, coinbase, bingx, okx], "LiveFactory's Pairs::load");
         let proxies: Vec<_> = ROWS.iter().filter_map(|r| key_check_proxy(r.exchange_type).map(|p| (r.exchange_type, p, r.base))).collect();
         assert_eq!(proxies, [(kraken, "kraken", crate::venue::kraken::URL), (binance, "binance", crate::venue::binance::URL), (us, "binance_us", crate::venue::binance::US_URL),
                              (kucoin, "kucoin", crate::venue::kucoin::URL), (bitvavo, "bitvavo", crate::venue::bitvavo::URL), (gemini, "gemini", crate::venue::gemini::URL),
                              (bitget, "bitget", crate::venue::bitget::URL), (mexc, "mexc", crate::venue::mexc::URL),
-                             (hyperliquid, "hyperliquid", crate::venue::hyperliquid::URL), (bybit, "bybit", crate::venue::bybit::URL), (bitrue, "bitrue", crate::venue::bitrue::URL), (coinbase, "coinbase", crate::venue::coinbase::URL), (bingx, "bingx", crate::venue::bingx::URL), (okx, "okx", crate::venue::okx::URL),
-                             (ibkr, "ibkr", crate::venue::ibkr::URL)],
+                             (hyperliquid, "hyperliquid", crate::venue::hyperliquid::URL), (bybit, "bybit", crate::venue::bybit::URL), (bitrue, "bitrue", crate::venue::bitrue::URL), (coinbase, "coinbase", crate::venue::coinbase::URL), (bingx, "bingx", crate::venue::bingx::URL), (okx, "okx", crate::venue::okx::URL)],
                    "validator::key_check_venue, venue_key_urls, Connect::key_check_egress");
         assert_eq!(crate::venue::binance::host(binance), Some((crate::venue::binance::URL, "binance")));
         assert_eq!(crate::venue::binance::host(us), Some((crate::venue::binance::US_URL, "binance_us")));
         assert_eq!(crate::venue::binance::host(kucoin), None);
-        for (ty, tag) in [(alpaca, "Alpaca"), (binance, "Binance"), (us, "Binance.US"), (kucoin, "KuCoin"), (bitvavo, "Bitvavo"), (gemini, "Gemini"), (bitget, "Bitget"), (mexc, "MEXC"), (hyperliquid, "Hyperliquid"), (bybit, "Bybit"), (bitrue, "Bitrue"), (coinbase, "Coinbase"), (bingx, "BingX"), (okx, "OKX"), (ibkr, "Interactive Brokers")] { assert_eq!(row(ty).unwrap().name, tag); }
+        for (ty, tag) in [(alpaca, "Alpaca"), (binance, "Binance"), (us, "Binance.US"), (kucoin, "KuCoin"), (bitvavo, "Bitvavo"), (gemini, "Gemini"), (bitget, "Bitget"), (mexc, "MEXC"), (hyperliquid, "Hyperliquid"), (bybit, "Bybit"), (bitrue, "Bitrue"), (coinbase, "Coinbase"), (bingx, "BingX"), (okx, "OKX")] { assert_eq!(row(ty).unwrap().name, tag); }
     }
 }

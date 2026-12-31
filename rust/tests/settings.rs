@@ -1605,14 +1605,14 @@ async fn credential_digest_covers_each_stored_column_and_ignores_sync_metadata()
         let plaintext=stored.map(|v|h.app.cipher.decrypt(&v).unwrap()).unwrap_or_else(||"synthetic-value".into());
         // Identical plaintext, fresh 2.x-compatible encryption nonce. No timestamp change.
         h.c.execute(&format!("UPDATE api_keys SET {column}=?1 WHERE id=?2"),(h.app.cipher.encrypt(&plaintext),h.seed.api_key_id)).unwrap();
-        let result=placement::begin_with_credentials(&h.c,&bot,&plan,&[&ticker],&composition,&reconciled,&captured,None,false,None,&FixedClock(at)).unwrap();
+        let result=placement::begin_with_credentials(&h.c,&bot,&plan,&[&ticker],&composition,&reconciled,&captured,None,false,&FixedClock(at)).unwrap();
         assert!(matches!(result,placement::Begun::CredentialsChanged),"each encrypted credential column must prevent an intent after re-encryption: {column}");
         assert!(model::load_bot(&h.c,id).unwrap().rust_placement().is_none());
     }
     let captured=model::credential_version(&h.c,&bot).unwrap();
     h.c.execute("UPDATE api_keys SET updated_at='2099-01-01 00:00:00',last_sync_error=NULL WHERE id=?1",[h.seed.api_key_id]).unwrap();
     assert_eq!(captured,model::credential_version(&h.c,&bot).unwrap(),"sync metadata must not change a credential version");
-    assert!(matches!(placement::begin_with_credentials(&h.c,&bot,&plan,&[&ticker],&composition,&reconciled,&captured,None,false,None,&FixedClock(at)).unwrap(),placement::Begun::Intent(_)),"metadata-only changes must allow placement");
+    assert!(matches!(placement::begin_with_credentials(&h.c,&bot,&plan,&[&ticker],&composition,&reconciled,&captured,None,false,&FixedClock(at)).unwrap(),placement::Begun::Intent(_)),"metadata-only changes must allow placement");
 }
 
 /// #710: a bot moved to another account after its key was captured places nothing with that key: the old key stays
@@ -1636,10 +1636,10 @@ async fn a_key_captured_before_its_bot_moved_account_places_nothing() {
     h.c.execute("INSERT INTO exchange_accounts (user_id, exchange_id, number, created_at, updated_at) VALUES (?1, ?2, 2, 'now', 'now')",[bot.user_id,bot.exchange_id]).unwrap();
     let second=Account::by_id(&h.c,h.c.last_insert_rowid()).unwrap().unwrap();
     deltabadger::identity::place_bot(&h.c,id,bot.user_id,bot.exchange_id,Some(second),at).unwrap();
-    assert!(matches!(placement::begin_with_credentials(&h.c,&bot,&plan,&[&ticker],&composition,&reconciled,&captured,None,false,None,&FixedClock(at)).unwrap(),placement::Begun::CredentialsChanged));
+    assert!(matches!(placement::begin_with_credentials(&h.c,&bot,&plan,&[&ticker],&composition,&reconciled,&captured,None,false,&FixedClock(at)).unwrap(),placement::Begun::CredentialsChanged));
     assert!(model::load_bot(&h.c,id).unwrap().rust_placement().is_none());
     deltabadger::identity::place_bot(&h.c,id,bot.user_id,bot.exchange_id,Some(first),at).unwrap();
-    assert!(matches!(placement::begin_with_credentials(&h.c,&bot,&plan,&[&ticker],&composition,&reconciled,&captured,None,false,None,&FixedClock(at)).unwrap(),placement::Begun::Intent(_)));
+    assert!(matches!(placement::begin_with_credentials(&h.c,&bot,&plan,&[&ticker],&composition,&reconciled,&captured,None,false,&FixedClock(at)).unwrap(),placement::Begun::Intent(_)));
 }
 
 // A real sync starts with A while the actual tick is paused before intent. B is
@@ -2348,21 +2348,18 @@ async fn successful_save_encrypts_all_submitted_credentials_and_preserves_unsent
     let server=MockServer::start().await;
     Mock::given(method("GET")).and(path("/v2/account")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":common::alpaca_key::ACCOUNT_A,"status":"ACTIVE","cash":"0"}))).expect(2).mount(&server).await;
     let mut h=Harness::new(server.uri()).await;
-    let extras=[("access_token","placeholder-token"),("rsa_signature_key","placeholder-signature"),("rsa_encryption_key","placeholder-encryption"),("dh_param","placeholder-dh")];
-    let fields:Vec<String>=extras.iter().map(|(name,_)|format!("api_key[{name}]")).collect();
-    let mut form=vec![("exchange_id","1"),("key_type","trading"),("api_key[key]","account-b-key"),("api_key[secret]","account-b-secret"),("api_key[passphrase]","paper"),("api_key[ibkr_realm]","limited_poa")];
-    for ((_,value),field) in extras.iter().zip(&fields){form.push((field.as_str(),*value));}
-    let response=h.submit("POST","/tracker/add_api_key",&form,Csrf::Header).await;
+    let submitted=[("key","account-b-key"),("secret","account-b-secret"),("passphrase","paper")];
+    let kept=|h:&Harness|for (column,value) in submitted {
+        let stored:String=h.c.query_row(&format!("SELECT {column} FROM api_keys WHERE id=?1"),[h.seed.api_key_id],|r|r.get(0)).unwrap();
+        assert_ne!(stored,value);assert_eq!(h.app.cipher.decrypt(&stored).unwrap(),value,"{column}");
+    };
+    let response=h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]","account-b-key"),("api_key[secret]","account-b-secret"),("api_key[passphrase]","paper")],Csrf::Header).await;
     assert_eq!(response.status,200);
-    for (column,value) in extras {
-        let stored:Option<String>=h.c.query_row(&format!("SELECT {column} FROM api_keys WHERE id=?1"),[h.seed.api_key_id],|r|r.get(0)).unwrap();
-        let stored=stored.expect("every submitted credential must be stored");
-        assert_ne!(stored,value);assert_eq!(h.app.cipher.decrypt(&stored).unwrap(),value);
-        assert!(!response.body.contains(value));
-    }
-    assert_eq!(h.c.query_row("SELECT ibkr_realm FROM api_keys WHERE id=?1",[h.seed.api_key_id],|r|r.get::<_,String>(0)).unwrap(),"limited_poa");
+    for (_,value) in &submitted[..2] {assert!(!response.body.contains(value));}
+    kept(&h);
+    // Omitted credential material survives.
     assert_eq!(h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]","account-b-key"),("api_key[secret]","account-b-secret")],Csrf::Header).await.status,200);
-    for (column,value) in extras {let stored:String=h.c.query_row(&format!("SELECT {column} FROM api_keys WHERE id=?1"),[h.seed.api_key_id],|r|r.get(0)).unwrap();assert_eq!(h.app.cipher.decrypt(&stored).unwrap(),value,"omitted credential material must survive");}
+    kept(&h);
     server.verify().await;
 }
 
@@ -3127,11 +3124,10 @@ async fn owner_slice_refuses_other_venue_add_and_replace_routes_without_changes_
     // Kraken, Binance, KuCoin and Gemini keys are checked (pages.rs settings_venue_key_*), and Binance.US, Bitvavo, Bitget, MEXC, Hyperliquid, Bybit, Bitrue, Coinbase and BingX keys (wizard_oracles.rs, hyperliquid.rs); every other venue refuses.
     for venue in ["Bitmart","Ibkr"]{
         h.c.execute("UPDATE exchanges SET type=?1,name=?2 WHERE id=1",(format!("Exchanges::{venue}"),venue)).unwrap();let before=h.snapshot();
-        // D5b: a retired venue gets RetiredExchangeGuard's redirect to /tracker, every other one the refusal. D-TRACKER-IBKR-SHEET:
-        // IBKR's link opens its own connection in the sheet for a user who has its key (the seeded one), never the generic form.
+        // D5b: a retired venue gets RetiredExchangeGuard's redirect to /tracker, every other one the refusal.
         let refused=if venue=="Bitmart"{302}else{501};
         let link=h.browser.get(&h.app,"/tracker/add_api_key/new?exchange_id=1&key_type=trading").await;
-        if venue=="Ibkr"{assert!(link.status==200&&link.body.contains("ibkr-connect-wizard"),"{}",link.body);}else{assert_eq!(link.status,refused);}
+        assert_eq!(link.status,refused);
         let modern=h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]","new-key"),("api_key[secret]","new-secret")],Csrf::Header).await;assert_eq!(modern.status,refused);assert_eq!(h.snapshot(),before);
         let key=format!("0x{}","a".repeat(40));let secret="b".repeat(64);
         let legacy=h.submit("POST","/api/api_keys",&[("api_key[exchange_id]","1"),("api_key[key_type]","trading"),("api_key[key]",&key),("api_key[secret]",&secret)],Csrf::Header).await;
@@ -3153,7 +3149,7 @@ async fn encoded_stored_credentials_are_removed_from_malformed_venue_diagnostics
             "modern"=>{assert_eq!(h.submit("POST","/tracker/add_api_key",&[("exchange_id","1"),("key_type","trading"),("api_key[key]","new-key"),("api_key[secret]",secret),("api_key[passphrase]","paper")],Csrf::Header).await.status,422);h.logs.0.lock().unwrap().join("\n")},
             "passive"=>{assert_eq!(h.browser.get(&h.app,"/tracker/add_api_key/new?exchange_id=1&key_type=trading").await.status,200);h.logs.0.lock().unwrap().join("\n")},
             "job"=>{let cx=Cx{db:Db::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone()),clock:h.clock.as_ref(),wakers:h.app.job_wakers().unwrap()};let Outcome::Failed(diagnostic)=Validator{venues:LocalAlpaca(server.uri()),key_id:h.seed.api_key_id}.run(cx,vec![]).await else{panic!("actual malformed venue answer must remain a visible failure")};diagnostic},
-            _=>{let db=Db::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone());let credentials=deltabadger::crypto::Credentials{ ibkr: None, okx_region: Default::default(), redaction_values:vec![],key:"previous-key".into(),secret:secret.into(),passphrase:Some("paper".into())};let transport=deltabadger::venue::http::ReqwestTransport::new(deltabadger::venue::http::client(),credentials.key.clone(),credentials.secret.clone());let venue=deltabadger::venue::alpaca::AlpacaVenue::new(transport,deltabadger::venue::alpaca::Urls{trading:server.uri(),data:server.uri()});let error=deltabadger::sync::balances::sync(&db,&venue,&deltabadger::sync::balances::NoPrices,h.seed.api_key_id,&credentials,&deltabadger::engine::FixedClock(h.app.now())).await.unwrap().unwrap_err();let stored:String=h.c.query_row("SELECT last_sync_error FROM api_keys WHERE id=?1",[h.seed.api_key_id],|r|r.get(0)).unwrap();format!("{} {stored}",error.error)},
+            _=>{let db=Db::new(rusqlite::Connection::open(h._dir.path().join("production.sqlite3")).unwrap(),h.app.cipher.clone());let credentials=deltabadger::crypto::Credentials{ okx_region: Default::default(), redaction_values:vec![],key:"previous-key".into(),secret:secret.into(),passphrase:Some("paper".into())};let transport=deltabadger::venue::http::ReqwestTransport::new(deltabadger::venue::http::client(),credentials.key.clone(),credentials.secret.clone());let venue=deltabadger::venue::alpaca::AlpacaVenue::new(transport,deltabadger::venue::alpaca::Urls{trading:server.uri(),data:server.uri()});let error=deltabadger::sync::balances::sync(&db,&venue,&deltabadger::sync::balances::NoPrices,h.seed.api_key_id,&credentials,&deltabadger::engine::FixedClock(h.app.now())).await.unwrap().unwrap_err();let stored:String=h.c.query_row("SELECT last_sync_error FROM api_keys WHERE id=?1",[h.seed.api_key_id],|r|r.get(0)).unwrap();format!("{} {stored}",error.error)},
         };
         assert!(if boundary=="sync"{diagnostic.contains(deltabadger::crypto::VENUE_TEXT_REDACTED)}else{diagnostic.contains("HTTP 503")&&!diagnostic.contains(deltabadger::crypto::VENUE_TEXT_REDACTED)},"R1 log metadata and stored sync errors have their respective contracts for {boundary}");assert!(!diagnostic.contains(secret)&&!diagnostic.contains(escaped)&&!diagnostic.contains(&percent)&&!diagnostic.contains(&ascii)&&!diagnostic.contains(&lower),"I removes recoverable encoded credential material from {boundary} diagnostics");
     }
@@ -3613,14 +3609,14 @@ async fn r2_stored_errors_and_mcp_answers_check_every_column_and_encoding(){
 #[tokio::test(flavor="current_thread")]
 async fn r2_validation_logs_flashes_and_pages_check_every_encoding(){
     let server=MockServer::start().await;let mut h=Harness::new(server.uri()).await;
-    let columns=["key","secret","passphrase","access_token","rsa_signature_key","rsa_encryption_key","dh_param"];
-    let material=["previous-key","previous-secret","paper","previous-access","previous-signing","previous-encryption","previous-dh"];
+    let columns=["key","secret","passphrase"];
+    let material=["previous-key","previous-secret","paper"];
     for (column,value) in columns.iter().zip(material){h.c.execute(&format!("UPDATE api_keys SET {column}=?1 WHERE id=?2"),(h.app.cipher.encrypt(value),h.seed.api_key_id)).unwrap();}
     for secret in material{for encoded in r2_variants(secret){
         server.reset().await;
         Mock::given(method("GET")).and(path("/v2/account")).respond_with(ResponseTemplate::new(503).set_body_json(serde_json::json!({"message":format!("venue-free-text {encoded}")}))).expect(2).mount(&server).await;
         let stored=deltabadger::sync::credentials(&h.c,&h.app.cipher,h.seed.api_key_id).unwrap();
-        let submitted=deltabadger::crypto::Credentials{ ibkr: None, okx_region: Default::default(),key:"next-key".into(),secret:"next-secret".into(),passphrase:Some("paper".into()),redaction_values:stored.redaction_values};
+        let submitted=deltabadger::crypto::Credentials{ okx_region: Default::default(),key:"next-key".into(),secret:"next-secret".into(),passphrase:Some("paper".into()),redaction_values:stored.redaction_values};
         let validity=deltabadger::web::settings::validator::check(&server.uri(),&submitted,0).await.unwrap();
         let deltabadger::web::settings::validator::Validity::Pending(diagnostic)=validity else{panic!("fixture response is inconclusive")};
         assert_eq!(diagnostic.text,deltabadger::crypto::VENUE_TEXT_REDACTED,"validation returns a whole-text decision for each captured stored column: {encoded}");
@@ -4484,7 +4480,7 @@ async fn d5b_a_revalidation_on_get_that_makes_the_reader_wakes_its_jobs(){
 #[tokio::test(flavor="current_thread")]
 async fn alpaca_unreadable_200_leaves_the_key_pending(){
     let server=MockServer::start().await;
-    let key=deltabadger::crypto::Credentials{ ibkr: None, okx_region: Default::default(),key:"k".into(),secret:"s".into(),passphrase:None,redaction_values:vec![]};
+    let key=deltabadger::crypto::Credentials{ okx_region: Default::default(),key:"k".into(),secret:"s".into(),passphrase:None,redaction_values:vec![]};
     for body in ["\"OK\"","","OK"]{
         server.reset().await;
         Mock::given(method("GET")).and(path("/v2/account")).respond_with(ResponseTemplate::new(200).set_body_string(body)).mount(&server).await;
@@ -4698,7 +4694,7 @@ async fn a_kucoin_trading_key_needs_spot_on_hf_and_unified_on_uta() {
             // on a classic and an HF account.
             let key=deltabadger::identity::existing_key(&h.c,&h.app.cipher).expect("an identity key");
             let stored:Option<String>=h.c.query_row("SELECT o.fingerprint FROM exchange_account_credentials o JOIN api_keys k ON k.id=o.api_key_id WHERE k.exchange_id=?1",[kucoin],|r|r.get(0)).unwrap();
-            assert_eq!(stored,Some(key.fingerprint_text("Exchanges::Kucoin","165111215")),"{case}");
+            assert_eq!(stored,Some(key.fingerprint("Exchanges::Kucoin",&deltabadger::identity::AccountId::parse("165111215").unwrap())),"{case}");
         }
         if api_key.is_some() {
             let reads=server.received_requests().await.unwrap().iter().filter(|r|r.url.path()==deltabadger::identity::KUCOIN_PATH).count();

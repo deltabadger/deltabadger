@@ -19,7 +19,6 @@ use std::time::Duration;
 pub const BUDGET: Duration = Duration::from_secs(90);
 /// Routes tried per asset.
 const ROUTES: usize = 3;
-const IBKR: &str = "Exchanges::Ibkr";
 const ALPACA: &str = "Exchanges::Alpaca";
 const DAY: i64 = 86_400;
 
@@ -123,7 +122,6 @@ pub async fn history<T: Transport>(make: &super::venue_quotes::MakeWire<T>, db: 
         Ok(Read { venue: Venue { exchange_id, exchange_type }, tickers: tickers.into_iter().map(|t| (t.id, t)).collect(), pairs, fiat, fx, key, venues })
     }).await;
     let read = match read { Ok(r) => r, Err(why) => { log(exchange_id, &why); return Days::default() } };
-    if read.venue.exchange_type == IBKR { return Days::default(); }
     let version = read.key.as_ref().map(|(_, v)| v.clone());
     let wire = Watched::new(make(read.key.as_ref().map(|(c, _)| c), read.venues));
     let usd: HashMap<i64, bool> = read.fiat.iter().map(|(id, (usd, _))| (*id, *usd)).collect();

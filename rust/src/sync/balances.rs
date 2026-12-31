@@ -736,7 +736,7 @@ type KeptRead<N> = fn(&str, &N, &[i64]) -> (Vec<i64>, Option<String>);
 type CodesRead<N> = fn(&str, &N) -> Vec<String>;
 /// A venue's answer read into its held balances, or its failure.
 type HeldRead<N> = fn(&str, &N, &[i64]) -> Result<Result<Vec<Held>, Failed>, Unread>;
-/// How the venue's names (exchange id) map to assets: Exchange#asset_from_symbol (`binance_names`), IBKR's conids, or
+/// How the venue's names (exchange id) map to assets: Exchange#asset_from_symbol (`binance_names`) or
 /// Kraken's identity.
 type NamesRead<N> = fn(&Connection, i64) -> Result<N, SyncError>;
 
@@ -1366,8 +1366,6 @@ pub(crate) fn catalog_for(c: &Connection, _user_id: i64, exchange_id: i64) -> Re
 }
 
 impl Catalog {
-    /// `exchange.assets.pluck(:id)`.
-    pub(crate) fn asset_ids(&self) -> &[i64] { &self.asset_ids }
     /// Exchanges::Alpaca#live_ticker_index over `tickers` (native ticker, base category, base asset id): a Stock or
     /// Cryptocurrency position is named by its class and native spelling (crypto also without the slash). `asset_ids` is
     /// `exchange.assets`, `cash_ids` the USD cash assets among them.
@@ -1653,203 +1651,6 @@ fn coinbase_held(text: &str, names: &HashMap<String,i64>, asset_ids: &[i64]) -> 
     Ok(parse().map_err(|e|(e, vec![])))
 }
 
-/// The most position pages one IBKR balance read walks (IBKR answers a page at a time, an empty page past the last).
-pub const IBKR_MAX_POSITION_PAGES: usize = 50;
-
-/// One balance sync of one IBKR key, as AccountBalance::SyncJob runs it: Exchanges::Ibkr#get_balances (the account list,
-/// the account's ledger, its positions), then AccountBalance::Sync. Read only, through the key's session (`login`).
-/// - The account read is the one the key is bound to (D-IBKR-ACCOUNT); a login that no longer lists exactly it fails the
-///   sync, nothing written.
-/// - Every position page is read (D-IBKR-POSPAGES: 2.x reads page 0 only).
-/// - A position is its asset by conid, through `ibkr_conids` only: an unknown conid is counted and logged, never matched by
-///   its symbol (D-IBKR-POSCONID: 2.x falls back to the ticker's symbol).
-/// - Cash is the ledger's `cashbalance` per currency, the USD asset (`usd`) or `<CCY>.FOREX`; the `BASE` total is skipped.
-/// - IBKR names no invalid-key words (Exchanges::Ibkr::ERRORS[:invalid_key] is empty): a failure never condemns the key.
-#[allow(clippy::too_many_arguments)]
-pub async fn sync_ibkr<T: Transport>(db: &Db, transport: T, login: Arc<crate::venue::ibkr::Login>, prices: &dyn PriceSource, key_id: i64, credentials: &Credentials,
-                                     clock: &dyn Clock) -> Result<Result<Summary, Failure>, SyncError> {
-    let version = super::capture_bound_version(db, key_id, credentials).await?;
-    sync_ibkr_captured(db, transport, login, prices, key_id, credentials, clock, &version).await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn sync_ibkr_captured<T: Transport>(db: &Db, transport: T, login: Arc<crate::venue::ibkr::Login>, prices: &dyn PriceSource, key_id: i64,
-                                                     credentials: &Credentials, clock: &dyn Clock, version: &crate::engine::model::CredentialVersion)
-                                                     -> Result<Result<Summary, Failure>, SyncError> {
-    // A correct key with no binding (one 2.x left, D-IBKR-RECONNECT's working kind): the key check that binds runs first,
-    // fenced like the validator's. A key it cannot bind is marked as that check marks it, and nothing else is written.
-    let unbound = phase(db, move |c| Ok(crate::venue::ibkr_account::binding(c, key_id)?.is_none())).await?;
-    if unbound {
-        use crate::web::settings::key_check::{ibkr_check_taken, IbkrVerdict};
-        // #710 7b §2: the check's read numbered in its login's order; its verdict is acted on only while it is the latest.
-        let reads = { let credentials = credentials.clone(); db.run(move |c, cipher| Ok(crate::venue::ibkr_account::reads(c, cipher, &credentials))).await.unwrap_or_else(|_| Some(crate::venue::ibkr_account::Reads::closed())) };
-        let digest = reads.as_ref().map(|r| r.digest.clone());
-        let (verdict, taken) = ibkr_check_taken(&crate::venue::ibkr::Session::new(&transport, login.clone(), clock).with_reads(reads)).await;
-        let read_verdict: crate::venue::ibkr_account::Verdict = digest.zip(taken);
-        let (status, account, why) = match verdict {
-            IbkrVerdict::Account(a) => (1, Some(a), None),
-            IbkrVerdict::PendingActivation => (3, None, Some("the IBKR key awaits activation".to_string())),
-            IbkrVerdict::Incorrect(why) => (2, None, Some(why.to_string())),
-            // No verdict: nothing is written; the next sync checks again.
-            IbkrVerdict::Failure(why) => return Ok(Err(Failure { error: transport.redact_diagnostic(&why), raised: false })),
-        };
-        let (at, produced) = (clock.now(), crate::engine::model::Produced::new(status, Some(version.clone())));
-        let stored = super::commit_bots_for_ciphered(db, version, move |c, cipher| {
-            if !crate::venue::ibkr_account::verdict_current(c, &read_verdict)? { return Ok((0, false)); }
-            let named = account.as_deref().and_then(crate::identity::AccountId::ibkr);
-            let status = crate::web::settings::keys::bound_status(c, cipher, key_id, produced, account.as_deref(), at)?;
-            crate::venue::ibkr_account::commit_verdict(c, cipher, &read_verdict, named.as_ref())?;
-            crate::web::settings::keys::store_status(c, &status, key_id, at)?;
-            Ok((status.value, true))
-        }).await?;
-        if stored != 1 { return Ok(Err(Failure { error: why.unwrap_or_else(|| "the IBKR login names another account than this connection's".into()), raised: false })); }
-    }
-    // #710 7b rule 7: the one other account the login opens now, seen by this run's own accounts read (recorded after the
-    // run's failure is).
-    let seen: std::cell::RefCell<Option<crate::identity::AccountId>> = std::cell::RefCell::new(None);
-    let seen_ref = &seen;
-    let in_lock = std::cell::RefCell::new(false);
-    let in_lock_ref = &in_lock;
-    let read = move |_: String| async move {
-        let bound = phase(db, move |c| {
-            let enc: Option<String> = c.query_row("SELECT account_id_enc FROM ibkr_bindings WHERE api_key_id = ?1", [key_id], |r| r.get(0)).optional()?;
-            Ok(enc)
-        }).await?;
-        let cipher_read = match bound {
-            None => return Ok(Err("the IBKR connection has not named its account yet".to_string())),
-            Some(enc) => db.run(move |_, cipher| cipher.decrypt(&enc).map_err(|_| "the bound IBKR account cannot be read".to_string())).await,
-        };
-        let account = match cipher_read { Ok(a) => a, Err(why) => return Ok(Err(why)) };
-        // #710 7b rule 12: the balance job's hold is gated too (a queued read crossing a fence sends nothing); its accounts
-        // read is an in-lock read that commits (r6), recording another account it sees there.
-        let reads = { let credentials = credentials.clone(); db.run(move |c, cipher| Ok(crate::venue::ibkr_account::reads(c, cipher, &credentials))).await.unwrap_or_else(|_| Some(crate::venue::ibkr_account::Reads::closed())) };
-        if reads.is_some() { *in_lock_ref.borrow_mut() = true; }
-        match ibkr_read_observed(&transport, login, clock, &account, "", Some((reads, version))).await {
-            Ok(text) => Ok(Ok(text)),
-            Err((why, Some(other))) => { *seen_ref.borrow_mut() = Some(other); Ok(Err(why)) }
-            Err((why, None)) => Ok(Err(why)),
-        }
-    };
-    let venue = VenueBalances { kept: None, names: ibkr_names, record: None, types: &[crate::venue::ibkr::IBKR], failure_text: str::to_string, condemns: |_, _| false,
-                                held: |text, names, ids| ibkr_held(text, names, ids).map(|held| held.map_err(|why| (why, vec![]))) };
-    let synced = sync_venue(db, version, prices, key_id, credentials, clock, venue, read).await;
-    // #710 7b rule 7 (D-IBKR-FENCE): the login opens one other account now. That read is the key's identity read: it fences
-    // the key at once (its reader moves), and a check that finds its account again lifts it. Recorded as the key's own
-    // check is (`commit_record_for`), after the run's failure.
-    // An in-lock read recorded it already (r6); this is the unnumbered read's (an in-memory database).
-    let other = seen.borrow_mut().take().filter(|_| !*in_lock.borrow());
-    if let Some(other) = other {
-        let (credentials, at, read_with) = (credentials.clone(), clock.now(), version.clone());
-        let observed = crate::identity::Observed::Read(other);
-        let recorded = super::commit_record_for(db, version, move |c, cipher| {
-            crate::identity::record(c, cipher, key_id, &credentials, &read_with, &observed, at).map_err(SyncError)?;
-            Ok(((), false))
-        }).await;
-        if let Err(e) = recorded { crate::engine::log(&format!("[IBKR] api_key={key_id} the other account's read was not recorded: {}", e.0)); }
-    }
-    synced
-}
-
-/// Exchanges::Ibkr#get_balances' reads for `account`, as one text: `{"ledger": …, "positions": [every page's rows]}`. Sent to
-/// `base` (blank: IBKR's).
-pub async fn ibkr_read<T: Transport, C: Clock + ?Sized>(transport: &T, login: Arc<crate::venue::ibkr::Login>, clock: &C, account: &str, base: &str) -> Result<String, String> {
-    ibkr_read_observed(transport, login, clock, account, base, None).await.map_err(|(why, _)| why)
-}
-/// `ibkr_read` behind the post-lock gate (#710 7b rule 12): the login's `reads` (its database and digest), the key's
-/// credential `version`.
-#[allow(clippy::too_many_arguments)]
-pub async fn ibkr_read_gated<T: Transport, C: Clock + ?Sized>(transport: &T, login: Arc<crate::venue::ibkr::Login>, clock: &C, account: &str, base: &str,
-                                                              reads: Option<crate::venue::ibkr_account::Reads>, version: &crate::engine::model::CredentialVersion) -> Result<String, String> {
-    ibkr_read_observed(transport, login, clock, account, base, Some((reads, version))).await.map_err(|(why, _)| why)
-}
-/// `ibkr_read`, its failure with the one other account the login opens now when that is why (#710 7b rule 7).
-async fn ibkr_read_observed<T: Transport, C: Clock + ?Sized>(transport: &T, login: Arc<crate::venue::ibkr::Login>, clock: &C, account: &str, base: &str,
-                                                             gate: Option<(Option<crate::venue::ibkr_account::Reads>, &crate::engine::model::CredentialVersion)>)
-                                                             -> Result<String, (String, Option<crate::identity::AccountId>)> {
-    use crate::venue::ibkr::Session;
-    let session = Session::new(transport, login, clock).with_base(base);
-    let session = match gate { Some((reads, version)) => session.with_gate(reads, version), None => session };
-    let held = session.lock().await.map_err(|e| (e.message(), None))?;
-    let get = |path: String| { let (s, h) = (&session, &held); async move { s.signed_request(h, "GET", &path, vec![], None).await.map_err(|e| (transport.redact_diagnostic(&e.message()), None)) } };
-    let accounts = session.accounts(&held, Some(account)).await.0.map_err(|e| (transport.redact_diagnostic(&e.message()), None))?;
-    if !crate::venue::ibkr_account::names_only(&accounts, account) {
-        let other = match crate::venue::ibkr_account::listed(&accounts).as_slice() { [one] => one.as_str().and_then(crate::identity::AccountId::ibkr), _ => None };
-        return Err(("the IBKR login no longer names the account this connection belongs to".into(), other));
-    }
-    let ledger = get(format!("/v1/api/portfolio/{account}/ledger")).await?;
-    let mut positions = vec![];
-    for page in 0..=IBKR_MAX_POSITION_PAGES {
-        if page == IBKR_MAX_POSITION_PAGES { return Err((format!("more than {IBKR_MAX_POSITION_PAGES} pages of IBKR positions"), None)); }
-        match get(format!("/v1/api/portfolio/{account}/positions/{page}")).await? {
-            Value::Array(rows) if rows.is_empty() => break,
-            Value::Array(rows) => positions.extend(rows),
-            // An empty body (nil) ends the list as an empty page does.
-            Value::Null => break,
-            _ => return Err(("unreadable IBKR positions".into(), None)),
-        }
-    }
-    // D-IBKR-ACCOUNT-ROWS (#710 7b rule 14): a row that names another account than the bound one rejects the whole read
-    // (nothing published, the previous set kept). The accounts list stays the only identity source: nothing is fenced here.
-    let foreign = positions.iter().any(|r| crate::venue::ibkr_account::names_other(r, "acctId", account))
-        || ledger.as_object().is_some_and(|l| l.values().any(|r| crate::venue::ibkr_account::names_other(r, "acctcode", account)));
-    if foreign {
-        crate::engine::log(&format!("[IBKR] {}: the read is not used", crate::venue::ibkr_account::FOREIGN_ROWS));
-        return Err((crate::venue::ibkr_account::FOREIGN_ROWS.into(), None));
-    }
-    Ok(serde_json::json!({ "ledger": ledger, "positions": positions }).to_string())
-}
-
-/// IBKR's names: `conid:<n>` for each conid `ibkr_conids` maps, `cash:<CCY>` for each currency's asset (`usd`, else
-/// `<CCY>.FOREX`), the first asset by id winning.
-pub(crate) fn ibkr_names(c: &Connection, _exchange_id: i64) -> Result<HashMap<String, i64>, SyncError> {
-    let mut names = HashMap::new();
-    let mut s = c.prepare("SELECT conid, asset_id FROM ibkr_conids")?;
-    for row in s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? { let (conid, asset) = row?; names.insert(format!("conid:{conid}"), asset); }
-    let mut s = c.prepare("SELECT id, external_id FROM assets WHERE external_id = 'usd' OR external_id LIKE '%.FOREX' ORDER BY id")?;
-    for row in s.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-        let (id, external) = row?;
-        let currency = if external == "usd" { "USD".to_string() } else { external.trim_end_matches(".FOREX").to_uppercase() };
-        names.entry(format!("cash:{currency}")).or_insert(id);
-    }
-    Ok(names)
-}
-
-/// Exchanges::Ibkr#apply_cash_balances then #apply_position_balances over `ibkr_read`'s text: each currency's `cashbalance`
-/// (BASE, the account's total in its base currency, skipped) and each position's `position`, all free, a later row for the
-/// same asset winning, only assets the venue lists, in their order, only those holding something. A position whose conid
-/// `ibkr_conids` does not map is skipped and counted. A quantity that is no number fails the sync. Stored balances are
-/// holdings only (positive); `ibkr_balances` is the live answer.
-pub(crate) fn ibkr_held(text: &str, names: &HashMap<String, i64>, asset_ids: &[i64]) -> Result<Result<Vec<Held>, String>, Unread> {
-    Ok(ibkr_balances(text, names, asset_ids)?.map(|all| all.into_iter().filter(holding).collect()))
-}
-
-/// `ibkr_held` before the holdings filter: every balance the account states, a short position and a cash loan (negative)
-/// included, as Exchanges::Ibkr#get_balances returns them (BotApi::Exchanges::Balances#build_balances drops only zeros).
-pub(crate) fn ibkr_balances(text: &str, names: &HashMap<String, i64>, asset_ids: &[i64]) -> Result<Result<Vec<Held>, String>, Unread> {
-    let node = wire::read(text, &mut Budget(MAX_BINANCE_ACCOUNT_NODES), None).map_err(|r| Unread::refused(r, "an account"))?;
-    let Ok(read) = Raw::from_node(&node) else { return Ok(Err("unreadable IBKR balances".into())) };
-    let mut found: HashMap<i64, BigDec> = HashMap::new();
-    if let Some(Node::Object(ledger)) = read.member("ledger") {
-        for (currency, row) in ledger {
-            if currency.eq_ignore_ascii_case("BASE") { continue; }
-            let Ok(row) = Raw::from_node(row) else { continue };
-            let Some(asset) = names.get(&format!("cash:{}", currency.to_uppercase())).filter(|id| asset_ids.contains(id)) else { skip(&row, currency, &["cashbalance"]); continue };
-            match row.number("cashbalance") { Ok(Some(n)) => { found.insert(*asset, n); } Ok(None) => {} Err(why) => return Ok(Err(why)) }
-        }
-    }
-    let mut unknown = 0;
-    if let Some(Node::Array(rows)) = read.member("positions") {
-        for row in rows {
-            let Ok(row) = Raw::from_node(row) else { return Ok(Err("unreadable IBKR position".into())) };
-            let conid = match &row.value["conid"] { Value::Number(n) => n.to_string(), Value::String(s) => s.trim().to_string(), _ => String::new() };
-            let Some(asset) = names.get(&format!("conid:{conid}")).copied().filter(|a| asset_ids.contains(a)) else { unknown += 1; skip(&row, &format!("conid {conid}"), &["position"]); continue };
-            match row.number("position") { Ok(Some(n)) => { found.insert(asset, n); } Ok(None) => return Ok(Err("an IBKR position without a quantity".into())), Err(why) => return Ok(Err(why)) }
-        }
-    }
-    if unknown > 0 { crate::engine::log(&format!("[IBKR] {unknown} position(s) skipped: their conids name no asset of the catalogue")); }
-    Ok(Ok(asset_ids.iter().filter_map(|id| found.remove(id).map(|free| (*id, free, BigDec::zero()))).collect()))
-}
-
 thread_local! { static SKIPPED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) }; }
 /// A balance row the read drops although it holds something, any of `quantities` (every one the venue's parser reads)
 /// non-zero, a short or a debt included (#710): no asset of the catalogue it names, here `code`.
@@ -1897,9 +1698,9 @@ mod skipped_tests {
         assert_eq!(skipped, ["AAPL250117C00150000"]);
     }
     /// R10 #5, #6: a KuCoin UTA currency with a liability is skipped (listed or not); a classic row's `locked` counts as
-    /// the parser reads it; an IBKR short position counts.
+    /// the parser reads it.
     #[test]
-    fn debts_locked_holdings_and_shorts_are_recorded() {
+    fn debts_and_locked_holdings_are_recorded() {
         let names: HashMap<String, i64> = [("BTC".to_string(), 1)].into();
         let _ = take_skipped();
         let uta = r#"{"code":"200000","data":{"accountType":"UNIFIED","accounts":[{"currencies":[{"currency":"BTC","balance":"1","hold":"0","liability":"0.5"},{"currency":"ZZZ","balance":"0","hold":"0","liability":"5"}]}]}}"#;
@@ -1907,8 +1708,6 @@ mod skipped_tests {
         assert_eq!(take_skipped(), ["BTC", "ZZZ"]);
         kucoin_held(r#"{"code":"200000","data":[{"currency":"Q","available":"0","locked":"2"}]}"#, &names, &[1]).unwrap().unwrap();
         assert_eq!(take_skipped(), ["Q"]);
-        ibkr_balances(r#"{"positions":[{"conid":99,"position":-3}]}"#, &names, &[1]).unwrap().unwrap();
-        assert_eq!(take_skipped(), ["conid 99"]);
     }
     /// R11 #2: a mapped holding that is negative (a short, a debt) or clamped (Bybit's borrow) is recorded as skipped.
     #[test]
@@ -1919,8 +1718,6 @@ mod skipped_tests {
         assert_eq!(take_skipped(), ["asset 1"]);
         bybit_held(r#"{"retCode":0,"result":{"list":[{"coin":[{"coin":"BTC","walletBalance":"1","locked":"0","spotBorrow":"3"}]}]}}"#, &names, &[1]).unwrap().unwrap();
         assert_eq!(take_skipped(), ["BTC"]);
-        ibkr_held(r#"{"positions":[{"conid":5,"position":-2}]}"#, &HashMap::from([("conid:5".to_string(), 1)]), &[1]).unwrap().unwrap();
-        assert_eq!(take_skipped(), ["asset 1"]);
     }
     /// R12 #3: a mapped Bitget row whose merchant `locked` the holding does not count is recorded as skipped.
     #[test]

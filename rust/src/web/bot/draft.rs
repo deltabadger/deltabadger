@@ -694,11 +694,6 @@ impl Draft {
             if self.candidate.quote_asset.is_none() { self.error(locale, "quote_asset_id", "invalid", None); }
             if self.original.has_orders && self.raw_settings.get("quote_asset_id") != self.candidate.settings.get("quote_asset_id") { self.error(locale, "quote_asset_id", "unchangeable", None); }
             if self.original.working() && self.raw_settings.get("interval") != self.candidate.settings.get("interval") { self.add("settings", "Interval cannot be changed while the bot is running".into()); }
-            // A move cancels the orders it leaves in the bot (write::leave_orders); an IBKR bot's are bound to its IBKR account
-            // (D-IBKR-BOT-ACCOUNT), so it moves only once they are done.
-            if self.original.has_waiting_orders && self.moves(c)? && ibkr(c, self.original.exchange.id)? {
-                self.add("exchange", i18n::text(locale, "errors.bots.exchange_change_while_open_orders", &[("exchange_name", i18n::Arg::Text(&self.original.exchange.label().plain()))]));
-            }
             // A reversal's cancels go out through the bot's own account: a move waits for that pass to end.
             if self.moves(c)? && crate::engine::reversal::barred(&crate::engine::model::load_bot(c, self.candidate.id)?) {
                 self.add("exchange", i18n::text(locale, "errors.bots.exchange_change_busy", &[]));
@@ -1356,10 +1351,4 @@ fn index_edits(group: &mut Map<String, Value>, fields: &Map<String, Value>, defa
         if posted.as_f64() != stored && posted.as_f64() != drawn { group.insert("allocation_flattening".into(), posted); }
     }
     Ok(())
-}
-
-/// Whether exchange `id` is Interactive Brokers.
-pub(super) fn ibkr(c: &Connection, id: i64) -> Result<bool, WebError> {
-    let kind: Option<Option<String>> = c.query_row("SELECT type FROM exchanges WHERE id = ?1", [id], |r| r.get(0)).optional()?;
-    Ok(kind.flatten().as_deref() == Some(crate::venue::ibkr::IBKR))
 }

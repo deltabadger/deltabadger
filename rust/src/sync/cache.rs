@@ -83,7 +83,7 @@ pub fn stale(c: &Connection, user: i64, scope: &Scope) -> Result<bool, EngineErr
     if c.is_autocommit(){let tx=c.unchecked_transaction()?;let out=stale(&tx,user,scope)?;tx.commit()?;return Ok(out)}
     for account in accounts(c, user, scope, true, true)? {
         let id = reading_key(c, &account)?;
-        // An account whose key cannot read yet (an IBKR key pending activation) and that holds no balances has nothing stale.
+        // An account whose key cannot read yet (none that is correct) and that holds no balances has nothing stale.
         // The owner's own: a stand-in's id (minus the exchange id) is every user's on that exchange. #710 7a rule S8: a
         // correct key that cannot read (fenced, or not read yet beside another account) leaves its account stale.
         let blocked: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM api_keys k WHERE k.status = 1 AND k.key_type != 1 AND {})", account.keys("k")), [], |r| r.get(0))?;

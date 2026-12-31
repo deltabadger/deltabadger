@@ -1870,7 +1870,7 @@ async fn r7_r8_late_captures_on_another_account_are_refused() {
     let cipher = seed::cipher();
     let two = Two::kraken(c, &cipher);
     let version = deltabadger::engine::model::credential_version_by_id(c, two.keys[1]).unwrap().unwrap();
-    let credentials = deltabadger::crypto::Credentials { ibkr: None, okx_region: Default::default(), redaction_values: vec![], key: "account-2-key".into(), secret: "account-2-secret".into(), passphrase: None };
+    let credentials = deltabadger::crypto::Credentials { okx_region: Default::default(), redaction_values: vec![], key: "account-2-key".into(), secret: "account-2-secret".into(), passphrase: None };
     let due = identity::Due { api_key_id: two.keys[1], exchange_type: "Exchanges::Kraken".into(), credentials: credentials.clone(), version: version.clone() };
     move_key_to_one(c, two.keys[1]);
     assert!(!identity::publish(c, &cipher, &due, &identity::Observed::Failed("x".into()), chrono::Utc::now()).unwrap(), "discovery");
@@ -3188,7 +3188,7 @@ fn kucoin_pair(c: &Connection) -> Two {
 fn observe(c: &Connection, key: i64, observed: &identity::Observed) {
     let cipher = seed::cipher();
     let version = deltabadger::engine::model::credential_version_by_id(c, key).unwrap().unwrap();
-    let credentials = deltabadger::crypto::Credentials { key: "k".into(), secret: "s".into(), passphrase: None, redaction_values: vec![], ibkr: None, okx_region: Default::default() };
+    let credentials = deltabadger::crypto::Credentials { key: "k".into(), secret: "s".into(), passphrase: None, redaction_values: vec![], okx_region: Default::default() };
     identity::record(c, &cipher, key, &credentials, &version, observed, chrono::Utc::now()).unwrap();
 }
 
@@ -4872,21 +4872,6 @@ async fn s9_the_scheduled_validator_records_a_mexc_uid() {
     assert!(server.received_requests().await.unwrap().iter().any(|r| r.url.path() == "/api/v3/uid"), "{outcome:?}");
     assert!(!identity::unread(c, key).unwrap(), "the UID read is recorded: {outcome:?}");
     assert_eq!(one::<i64>(c, &format!("SELECT status FROM api_keys WHERE id = {key}")), 1);
-}
-
-/// #710 7b branch r1 #13: Merge carries the duplicate's IBKR history evidence and the takeover's sentinel to the survivor
-/// (a later registration of that account still asks), before the tombstone deletes the duplicate's.
-#[test]
-fn s7b_merge_carries_ibkr_evidence_and_the_sentinel() {
-    let (_d, o, two) = duplicate();
-    let c = &o.primary;
-    for (fingerprint, source) in [("fp-u2", "backfill"), (identity::UNCONFIRMED_AFTER_V2, "takeover")] {
-        c.execute("INSERT INTO ibkr_account_evidence (account_id, fingerprint, source) VALUES (?1, ?2, ?3)", rusqlite::params![two.id(1), fingerprint, source]).unwrap();
-    }
-    merge_now(c, &two, two.id(1)).unwrap().unwrap();
-    let held: Vec<(i64, String, String)> = c.prepare("SELECT account_id, fingerprint, source FROM ibkr_account_evidence ORDER BY fingerprint").unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
-    assert_eq!(held, [(two.id(0), "fp-u2".to_string(), "backfill".to_string()), (two.id(0), identity::UNCONFIRMED_AFTER_V2.to_string(), "takeover".to_string())]);
 }
 
 /// Plan §5: after an account move, what a bot holds is its own account's: units count only the rows placed on the account

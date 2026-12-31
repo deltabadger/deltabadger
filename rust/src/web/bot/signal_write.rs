@@ -436,11 +436,7 @@ fn settings_core(tx: &Connection, ctx: &Ctx, owner: i64, bot: &Bot, fields: &Map
     if assets_changed && bot.has_orders {
         for key in ["base_asset_id", "quote_asset_id"].into_iter().filter(|key| asset_changed(key)) { errors.push(error(key, model_message(ctx.locale, key, "unchangeable"))); }
     }
-    // A move cancels the orders it leaves in the bot (below); an IBKR bot's are bound to its IBKR account, so it moves only
-    // once they are done; a reversal's cancels go out through the bot's own account.
-    if (new_exchange.is_some() || account_changed) && bot.has_waiting_orders && super::draft::ibkr(tx, bot.exchange.id)? {
-        errors.push(error("exchange", i18n::text(ctx.locale, "errors.bots.exchange_change_while_open_orders", &[("exchange_name", Arg::Text(&bot.exchange.label().plain()))])));
-    }
+    // A move cancels the orders it leaves in the bot (below); a reversal's cancels go out through the bot's own account.
     if (new_exchange.is_some() || account_changed) && crate::engine::reversal::barred(&crate::engine::model::load_bot(tx, id)?) {
         errors.push(error("exchange", i18n::text(ctx.locale, "errors.bots.exchange_change_busy", &[])));
     }

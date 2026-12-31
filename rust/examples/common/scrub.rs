@@ -1,4 +1,4 @@
-//! The recorders' shared scrub and write (rust/examples/record_order_lists, rust/examples/record_ibkr): the fail-closed
+//! The recorders' shared scrub and write (rust/examples/record_order_lists, rust/examples/record_bullionstar): the fail-closed
 //! Scrubber (consistent class-preserving fakes, whole-day time shifts, the leak check, the change report), A28's own walk
 //! over its field lists, and the all-or-nothing `write_set`. Each recorder includes this file by `#[path]`; it is no
 //! example of its own (no main.rs).
@@ -418,31 +418,12 @@ impl Scrubber {
         let days = 7 * (5 + i64::from(u16::from_be_bytes([salt[0], salt[1]]) % 53));
         Self::new(salt, days)
     }
-    /// `original`'s fake set by the caller (an IBKR account keeps its prefix): every later sight of it maps there.
-    pub fn pin(&mut self, original: &str, fake: &str) {
-        self.map.insert(original.to_string(), fake.to_string());
-        self.originals.insert(original.to_string());
-        self.fakes.insert(fake.to_string());
-    }
     /// The fake `s` already maps to, if any.
     pub fn mapped(&self, s: &str) -> Option<String> { self.map.get(s).cloned() }
     /// `s` counted as replaced by a constant (no fake), so the leak check still looks for it.
     pub fn dropped(&mut self, s: &str) { self.originals.insert(s.to_string()); }
     /// Counts one change of `kind` at `path` in `file`, for the report.
     pub fn count(&mut self, file: &str, path: &str, kind: &'static str) { self.note(file, path, kind); }
-    /// A compact IBKR time (`%Y%m%d`, `%Y%m%d-%H:%M:%S`, `%y%m%d%H%M%S`) moved back by the offset, its format kept.
-    pub fn shift_compact(&self, s: &str) -> Option<String> {
-        let fmts: &[(&str, usize)] = &[("%Y%m%d-%H:%M:%S", 17), ("%y%m%d%H%M%S", 12)];
-        for (f, n) in fmts {
-            if s.len() == *n {
-                if let Ok(t) = NaiveDateTime::parse_from_str(s, f) { return Some((t - Duration::days(self.days)).format(f).to_string()); }
-            }
-        }
-        if s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()) {
-            if let Ok(d) = NaiveDate::parse_from_str(s, "%Y%m%d") { return Some((d - Duration::days(self.days)).format("%Y%m%d").to_string()); }
-        }
-        None
-    }
 }
 
 /// Writes `files` (name, body) as `dir`'s whole set, all or nothing: staged beside `dir` (its non-JSON files copied over),

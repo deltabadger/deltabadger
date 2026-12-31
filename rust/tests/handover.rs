@@ -1292,7 +1292,7 @@ fn a_queue_with_every_v2_job_class_gets_each_rows_outcome() {
             "Bot::StopJob" => json!([gid(b), { "stop_message_key": "bot.settings.extra_amount_limit.amount_spent", "_aj_ruby2_keywords": ["stop_message_key"] }]),
             "Rule::ExecuteJob" => json!([{ "_aj_globalid": "gid://deltabadger/Rules::Withdrawal/99" }]),
             "ApiKeyValidatorJob" => json!([s.api_key_id]),
-            "Ibkr::GenerateConnectionKeysJob" => json!([999]), // no such key: 2.x's job returns
+            "Ibkr::GenerateConnectionKeysJob" => json!([999]), // an IBKR connection of 2.x: dropped
             // Enqueued with the Asset itself, as ActiveJob serialises a record.
             "Asset::FetchDataFromCoingeckoJob" | "Asset::InferColorFromImageJob" => json!([{ "_aj_globalid": format!("gid://deltabadger/Asset/{asset}") }]),
             _ if matches!(work, V2Work::WakeUnscoped(_)) => json!([{ "jitter": true, "_aj_ruby2_keywords": ["jitter"] }]),
@@ -1307,7 +1307,7 @@ fn a_queue_with_every_v2_job_class_gets_each_rows_outcome() {
         let kept = matches!(work, V2Work::Resync);
         assert_eq!(left.iter().any(|c| c == class), kept, "{class} ({work:?}): only a resync of no index bot stays");
     }
-    let dropped = rows.iter().filter(|(_, w, _)| matches!(w, V2Work::Dropped | V2Work::IbkrKeys)).count();
+    let dropped = rows.iter().filter(|(_, w, _)| matches!(w, V2Work::Dropped)).count();
     // PLAN-A17 item 12: the CoinGecko asset jobs and the setup sync are owed a run too, unscoped ("") or for their asset; A17-2:
     // a venue's ticker sync is owed one whole TICKERS run.
     // A21: the update check once, unscoped; an asset's colour inference for that asset.
@@ -1566,7 +1566,7 @@ fn v2_last_ambiguity_still_gets_its_line_beside_a_dropped_command() {
     assert!(lines.contains(&handover::UPGRADE_COMMAND_DROPPED.to_string()) && lines.contains(&handover::UPGRADE_ORDER_UNRECORDED.to_string()), "{lines:?}");
 }
 
-// ---- PLAN-B2 B2-6b: 2.x's wakes, IBKR keys -----------------------------------------------------------------------------
+// ---- PLAN-B2 B2-6b: 2.x's wakes -----------------------------------------------------------------------------
 
 use deltabadger::sync::jobs::API_KEY_VALIDATOR;
 use deltabadger::tracker::jobs::{PORTFOLIO_BACKFILL, TRACKER_LEDGER};
@@ -1684,17 +1684,15 @@ const NOT_STATE: &[&str] = &["rust_index_env", "rust_index_decrypt"];
 
 /// The states that refuse or wait, written out here too: moving one to a handed-back outcome in HANDBACK_STATE must change
 /// this list as well.
-const REFUSING: &[&str] = &["ibkr_reservations", "kucoin_coverage", "rust_withdrawal_intents", "rust_rule_evaluations", "rust_created_at",
+const REFUSING: &[&str] = &["kucoin_coverage", "rust_withdrawal_intents", "rust_rule_evaluations", "rust_created_at",
     "rust_binance_a12_v1:", "rust_kucoin_order:", "rust_rule_import", "rust_rule_job_cleanup", "rust_placement", "rust_reversal_cancels",
     "rust_signal_calls", "rust_base_cap_rotation_pending", "rust_redeploy_request", "liquidation_selling_since.holdings", "rust_split_hold",
     "exchange_account_rules", "exchange_account_transactions", "exchange_account_keys", "exchange_account_bots", "rust_api_order_standalone",
-    "exchange_account_rows", "exchange_account_balances", "exchange_account_snapshots", "exchange_accounts", "exchange_account_standings", "ibkr_registrations"];
+    "exchange_account_rows", "exchange_account_balances", "exchange_account_snapshots", "exchange_accounts", "exchange_account_standings"];
 
 /// Refusing or waiting rows the matrix run does not set up, and the test that proves each.
 const PROVEN_ELSEWHERE: &[(&str, &str)] = &[
-    ("ibkr_reservations", "tests/ibkr_placement.rs the_handback_is_refused_while_ibkr_holds_anything"),
     ("rust_placement", "tests/handover.rs an_unresolved_order_blocks_handback_and_v2_keeps_refusing"),
-    ("ibkr_registrations", "tests/ibkr_keys.rs s7b_ibkr_registration_refuses_handback_awaiting_activation"),
 ];
 
 fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -2064,13 +2062,13 @@ fn takeover_fences_a_key_2x_replaced_in_place_and_keeps_the_material_digests() {
     let reader = c.last_insert_rowid();
     let key = identity::key(c, &cipher, now()).unwrap();
     let account = identity::Account::first(c, s.user_id, s.exchange_id).unwrap().ensure(c, now()).unwrap().id.unwrap();
-    let fingerprint = key.fingerprint_text("Exchanges::Kraken", "uid-1");
+    let fingerprint = key.fingerprint("Exchanges::Kraken", &identity::AccountId::parse("1").unwrap());
     c.execute("UPDATE exchange_accounts SET fingerprint = ?2 WHERE id = ?1", rusqlite::params![account, fingerprint]).unwrap();
     // #710 7a rule N2: a key read proved it (only a proven fingerprint fences).
     c.execute("INSERT OR IGNORE INTO account_fingerprint_proofs (account_id, created_at) VALUES (?1, 'now')", [account]).unwrap();
     for id in [s.api_key_id, reader] {
         let material = deltabadger::crypto::Credentials { redaction_values: vec![], key: cipher.decrypt(&count_text(c, id, "key")).unwrap(),
-            secret: cipher.decrypt(&count_text(c, id, "secret")).unwrap(), passphrase: None, ibkr: None, okx_region: Default::default() };
+            secret: cipher.decrypt(&count_text(c, id, "secret")).unwrap(), passphrase: None, okx_region: Default::default() };
         c.execute("INSERT INTO exchange_account_credentials (api_key_id, exchange_id, material_digest, fingerprint, observed_at) VALUES (?1, ?2, ?3, ?4, '2026-09-29 12:00:00')",
                   rusqlite::params![id, s.exchange_id, key.material_digest(&material), fingerprint]).unwrap();
     }
@@ -2097,11 +2095,11 @@ async fn handback_refuses_while_a_working_bots_trading_key_is_fenced() {
     seed::insert_bot(c, &s, &BotSpec::weekly(60.0, "2026-09-01 10:00:00"));
     let key = identity::key(c, &cipher, now()).unwrap();
     let account = identity::Account::first(c, s.user_id, s.exchange_id).unwrap().ensure(c, now()).unwrap().id.unwrap();
-    let fingerprint = key.fingerprint_text("Exchanges::Kraken", "uid-1");
+    let fingerprint = key.fingerprint("Exchanges::Kraken", &identity::AccountId::parse("1").unwrap());
     c.execute("UPDATE exchange_accounts SET fingerprint = ?2 WHERE id = ?1", rusqlite::params![account, fingerprint]).unwrap();
     c.execute("INSERT OR IGNORE INTO account_fingerprint_proofs (account_id, created_at) VALUES (?1, 'now')", [account]).unwrap();
     c.execute("INSERT INTO exchange_account_credentials (api_key_id, exchange_id, fingerprint, observed_at) VALUES (?1, ?2, ?3, '2026-09-29 12:00:00')",
-              rusqlite::params![s.api_key_id, s.exchange_id, key.fingerprint_text("Exchanges::Kraken", "uid-2")]).unwrap();
+              rusqlite::params![s.api_key_id, s.exchange_id, key.fingerprint("Exchanges::Kraken", &identity::AccountId::parse("2").unwrap())]).unwrap();
     handover::take_over(&l, &o, &cipher, "0.2.0", now()).unwrap();
     let back = deltabadger::engine::FixedClock(now() + chrono::Duration::hours(1));
     match handover::hand_back(&l, &o, &FakeFactory::default(), &cipher, &back).await {

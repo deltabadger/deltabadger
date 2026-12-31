@@ -674,6 +674,29 @@ const BEHIND_UMBREL: &str = "Deltabadger didn't start: this data is from an olde
                              App Store: the update brings your data up to date first. If the update button isn't available, restart your \
                              Umbrel first. Nothing was changed.";
 
+/// An Interactive Brokers order open in 2.x: `check`, `run` and `serve` say the same, with the step that clears it.
+#[test]
+fn an_open_interactive_brokers_order_refuses_every_command_in_the_same_words() {
+    let (dir, o, s) = common::install();
+    let c = &o.primary;
+    c.execute("INSERT INTO exchanges (type, name, available, maker_fee, taker_fee, created_at, updated_at) VALUES ('Exchanges::Ibkr', 'Interactive Brokers', 1, '0', '0', '2026-09-01', '2026-09-01')", []).unwrap();
+    let ibkr = seed::Seeded { user_id: s.user_id, exchange_id: c.last_insert_rowid(), btc: s.btc, quote: s.quote, ticker_id: s.ticker_id, api_key_id: s.api_key_id };
+    let bot = seed::insert_bot(c, &ibkr, &BotSpec { status: 2, ..BotSpec::weekly(60.0, "2026-09-01 10:00:00") });
+    seed::insert_row(c, &ibkr, bot, s.btc, &serde_json::json!({ "external_id": "OPEN-7", "external_status": 1, "amount": "0.5", "quote_amount": "100", "amount_exec": "0",
+        "quote_amount_exec": "0", "created_at": "2026-09-01 10:00:00" }));
+    drop(o);
+    let line = format!("Bot {bot}: Interactive Brokers order OPEN-7 is still open.");
+    let step = "then delete the bot in the earlier version and start this one again.";
+    for cmd in ["check", "run"] {
+        let out = finished(&mut cli(dir.path(), &[cmd]));
+        assert!(out.status.code() == Some(1) && stderr(&out).contains(&line) && stderr(&out).contains(step) && !stderr(&out).contains("Contact support"), "{cmd}: {}", stderr(&out));
+    }
+    let keyless = finished(cli(dir.path(), &["check"]).env_remove("SECRET_KEY_BASE"));
+    assert!(stderr(&keyless).contains(&line), "{}", stderr(&keyless));
+    let r = refused(dir.path(), &mut cli(dir.path(), &["serve"]));
+    assert!(r.page.contains(&line) && r.page.contains(step) && !r.page.contains("Contact support"), "{}", r.page);
+}
+
 /// A heartbeat in the future (a clock ahead of this one) is refused at once: the user's words on the page, the heartbeat's
 /// age on stderr only.
 #[test]

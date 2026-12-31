@@ -240,11 +240,11 @@ mod tests {
     #[test]
     fn stable_venues_first_and_a_query_keeps_the_alike() {
         let venue = |id, name: &str, class: &str| Exchange { id, name: name.into(), class: class.into(), maker_fee: None, number: None };
-        let all = || vec![venue(1, "Alpaca", "Exchanges::Alpaca"), venue(2, "Interactive Brokers", "Exchanges::Ibkr"), venue(3, "Kraken", "Exchanges::Kraken"),
+        let all = || vec![venue(1, "Alpaca", "Exchanges::Alpaca"), venue(3, "Kraken", "Exchanges::Kraken"),
                           venue(4, "Binance", "Exchanges::Binance")];
         let ids = |venues: Vec<Exchange>| venues.into_iter().map(|venue| venue.id).collect::<Vec<_>>();
-        assert_eq!(ids(ordered(all(), None)), vec![4, 3, 1, 2]);
-        assert_eq!(ids(ordered(all(), Some(" "))), vec![4, 3, 1, 2], "a blank query is no query");
+        assert_eq!(ids(ordered(all(), None)), vec![4, 3, 1]);
+        assert_eq!(ids(ordered(all(), Some(" "))), vec![4, 3, 1], "a blank query is no query");
         assert_eq!(ids(ordered(all(), Some("KRAK"))), vec![3]);
         assert!(ordered(all(), Some("zzzz")).is_empty());
     }

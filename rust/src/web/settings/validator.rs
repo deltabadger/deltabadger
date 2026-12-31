@@ -6,32 +6,17 @@ pub enum Validity {
     /// A key a venue reports the permissions of (Kraken), holding the wrong ones: incorrect, and the message names them.
     Permissions { missing: Vec<String>, forbidden: Vec<String> },
     Pending(Diagnostic),
-    /// IBKR: the consumer key is registered and IBKR has not activated it yet (ApiKey's :pending_activation).
-    PendingActivation,
-    /// IBKR: correct, naming the one account its login holds. The write that stores it binds the key to that account
-    /// (`venue::ibkr_account::bind`), or refuses it as incorrect when the key is bound to another.
-    Account(String),
 }
 /// Credential material and its producer are captured together, before any request.
 pub(crate) struct ValidationHandle {
     credentials:crate::crypto::Credentials,
     producer:crate::engine::model::CredentialVersion,
-    /// #710 7b §2: where an IBKR check's accounts read is numbered, and the number it took (its verdict is acted on only
-    /// while that read is its login's latest).
-    reads:Option<crate::venue::ibkr_account::Reads>,
-    taken:std::sync::Mutex<Option<crate::venue::ibkr_account::Taken>>,
     /// PLAN-okx-eea: the OKX host the last check authenticated the key on (None: no host did, or not OKX).
     okx_region:std::sync::Mutex<Option<crate::venue::okx::OkxRegion>>,
 }
 impl ValidationHandle {
     pub(crate) fn stored(credentials:crate::crypto::Credentials,producer:crate::engine::model::CredentialVersion)->Self {
-        Self{credentials,producer,reads:None,taken:Default::default(),okx_region:Default::default()}
-    }
-    pub(crate) fn with_reads(mut self,reads:Option<crate::venue::ibkr_account::Reads>)->Self { self.reads=reads; self }
-    /// The login digest and read number of the last IBKR check (None: unnumbered, or no read was made).
-    pub(crate) fn taken(&self)->Option<(String,crate::venue::ibkr_account::Taken)> {
-        let taken=*self.taken.lock().unwrap_or_else(|p|p.into_inner());
-        self.reads.as_ref().zip(taken).map(|(r,t)|(r.digest.clone(),t))
+        Self{credentials,producer,okx_region:Default::default()}
     }
     pub(crate) fn credentials(&self)->&crate::crypto::Credentials { &self.credentials }
     /// Where the last OKX check authenticated the key; None leaves a stored region as it is (PLAN-okx-eea R2.1).
@@ -57,13 +42,6 @@ impl ValidationHandle {
     /// The key check of `venue` (a `registry::key_check_proxy` venue) sent to `base` through `egress` (the venue's proxy client, or why there is none).
     pub(crate) async fn check_via(&self,venue:&str,base:&str,egress:Result<reqwest::Client,String>,kind:i64)->Checked {
         let (value,observed)=match egress {
-            // #710 7b: IBKR's check names its account; that is its identity read (`Observed::Read`), recorded as any venue's.
-            Ok(client) if venue==crate::venue::ibkr::IBKR=>{
-                let (value,taken)=super::key_check::ibkr_validity(base,client,&self.credentials,&self.producer,self.reads.clone()).await;
-                *self.taken.lock().unwrap_or_else(|p|p.into_inner())=taken;
-                let observed=match &value {Validity::Account(id)=>crate::identity::AccountId::ibkr(id).map(crate::identity::Observed::Read),_=>None};
-                (value,observed)
-            }
             Ok(client)=>{
                 let (value,observed,region)=super::key_check::check_identified_captured(venue,base,client,&self.credentials,kind,Some(&self.producer)).await;
                 *self.okx_region.lock().unwrap_or_else(|p|p.into_inner())=region;

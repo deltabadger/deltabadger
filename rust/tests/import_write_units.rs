@@ -92,11 +92,12 @@ fn pair(ext: &str, quote_ext: &str, ticker: &str, base: &str, quote: &str) -> Va
             "quote_decimals": 2, "price_decimals": 1, "minimum_base_size": "0.0001", "minimum_quote_size": "0.5", "maximum_base_size": null,
             "maximum_quote_size": "1000000" })
 }
+const SWEEP: Option<&str> = Some("Cryptocurrency");
 /// Two venue files, as the seeds hold them: Kraken (a rename, a tombstone, a new row) then Binance (new rows, and a
-/// pair-level sweep). The third field is plan_tickers_with's `sweep_pairs`.
-fn files() -> [(i64, Vec<Value>, bool); 2] {
-    [(1, vec![pair("bitcoin", "EUR.FOREX", "XBTEUR", "XBT", "EUR"), pair("ethereum", "EUR.FOREX", "ETHEUR", "ETH", "EUR")], false),
-     (2, vec![pair("bitcoin", "tether", "BTCUSDT", "BTC", "USDT"), pair("ethereum", "tether", "ETHUSDT", "ETH", "USDT")], true)]
+/// sweep of its crypto pairs). The third field is plan_tickers' `sweep_category`.
+fn files() -> [(i64, Vec<Value>, Option<&'static str>); 2] {
+    [(1, vec![pair("bitcoin", "EUR.FOREX", "XBTEUR", "XBT", "EUR"), pair("ethereum", "EUR.FOREX", "ETHEUR", "ETH", "EUR")], None),
+     (2, vec![pair("bitcoin", "tether", "BTCUSDT", "BTC", "USDT"), pair("ethereum", "tether", "ETHUSDT", "ETH", "USDT")], SWEEP)]
 }
 
 /// Runs `unit` in a transaction, checks it wrote, rolls back, and checks the database is as before.
@@ -122,7 +123,7 @@ fn each_unit_rolled_back_leaves_the_database_as_it_was() {
     rolls_back(&c, |tx| import::write_assets(tx, import::plan_assets(&assets_payload(), "").unwrap(), at(NOW)).unwrap());
     rolls_back(&c, |tx| import::write_tokenized(tx).unwrap());
     rolls_back(&c, |tx| for (venue, rows, sweep) in files() {
-        let plan = import::plan_tickers_with(tx, venue, &rows, None, sweep).unwrap();
+        let plan = import::plan_tickers(tx, venue, &rows, sweep).unwrap();
         import::write_tickers(tx, venue, plan, at(NOW)).unwrap();
     });
 }
@@ -161,19 +162,19 @@ async fn write_tickers_file_after_file_writes_what_the_async_path_writes() {
     let db = Db::new(a, common::seed::cipher());
     let mut async_written = vec![];
     for (venue, rows, sweep) in files() {
-        let plan = db.run(move |c, _| import::plan_tickers_with(c, venue, &rows, None, sweep)).await.unwrap();
+        let plan = db.run(move |c, _| import::plan_tickers(c, venue, &rows, sweep)).await.unwrap();
         async_written.push(import::publish_tickers_fenced(&db, venue, plan, at(NOW), None).await.unwrap());
     }
     drop(db);
 
     let (_db, b) = install();
     let [(kraken, kraken_rows, _), (binance, binance_rows, _)] = files();
-    let early = import::plan_tickers_with(&b, binance, &binance_rows, None, true).unwrap();
+    let early = import::plan_tickers(&b, binance, &binance_rows, SWEEP).unwrap();
     let mut written = vec![];
     committed(&b, |tx| {
-        let plan = import::plan_tickers_with(tx, kraken, &kraken_rows, None, false).unwrap();
+        let plan = import::plan_tickers(tx, kraken, &kraken_rows, None).unwrap();
         written.push(import::write_tickers(tx, kraken, plan, at(NOW)).unwrap());
-        let plan = import::plan_tickers_with(tx, binance, &binance_rows, None, true).unwrap();
+        let plan = import::plan_tickers(tx, binance, &binance_rows, SWEEP).unwrap();
         let new_ids = |p: &import::TickerPlan| p.units.iter().flat_map(|u| &u.writes)
             .filter_map(|w| match w { import::TickerWrite::Upsert { existing: None, id, .. } => Some(*id), _ => None }).collect::<Vec<_>>();
         assert_ne!(new_ids(&plan), new_ids(&early), "the second file's ids depend on what the first file wrote");

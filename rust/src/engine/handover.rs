@@ -47,9 +47,6 @@ pub enum V2Work {
     /// whose one whole TICKERS run serves any venue's row): journalled unscoped (scope
     /// "") in V2_WAKES_KEY and woken at every start until the job's unscoped record shows a run (PLAN-A17 item 12).
     WakeUnscoped(&'static str),
-    /// Ibkr::GenerateConnectionKeysJob: the key row's empty material is filled in the claim transaction, as the job does
-    /// (two RSA-2048 keys and ffdhe2048, D-IBKR-DHGROUP); material already there is never replaced.
-    IbkrKeys,
     /// Nothing to finish without 2.x (mail not sent yet, page refreshes, syncs the scheduler runs on its own, a tax
     /// report the user asks for again): deleted and counted in the takeover's log line (D-UPGRADE-V2-WORK-DROPPED). So
     /// is a class missing from this table, which only a newer 2.x could have enqueued.
@@ -75,7 +72,7 @@ pub const V2_WORK: &[(&str, V2Work)] = {
         ("Tracker::LedgerJob", Wake(crate::tracker::jobs::TRACKER_LEDGER)), ("Tracker::LedgerJob::Retry", Wake(crate::tracker::jobs::TRACKER_LEDGER)),
         ("PortfolioSnapshot::BackfillJob", Wake(crate::tracker::jobs::PORTFOLIO_BACKFILL)),
         ("ApiKeyValidatorJob", Wake(crate::sync::jobs::API_KEY_VALIDATOR)),
-        ("Ibkr::GenerateConnectionKeysJob", IbkrKeys),
+        ("Ibkr::GenerateConnectionKeysJob", Dropped),
         // Abstract bases: never enqueued themselves.
         ("ApplicationJob", Dropped), ("BotJob", Dropped), ("Bot::LimitCheckJobBase", Dropped),
         // Mail 2.x had not sent yet.
@@ -150,23 +147,19 @@ pub fn take_over(lock: &EngineLock, o: &Opened, cipher: &Cipher, version: &str, 
     let mut s = o.primary.prepare("SELECT type FROM bots")?;
     for class in s.query_map([], |r| r.get::<_, String>(0))? { class?; }
     drop(s);
+    if let Some(refusal) = ibkr_refusal(o, Some(cipher), now)? { return Err(EngineError::HardStop(refusal)); }
     let done_before = queue_done(&o.primary)?;
     let (signal_jobs, unread_signals) = signal_jobs(o, &done_before)?;
-    let mut work = queue_work(o, cipher, &done_before)?;
+    let mut work = queue_work(o, &done_before)?;
     for (row, line) in unread_signals { work.done.push(row); work.log.push(line); }
     for row in super::rules::unreadable_jobs(&o.primary, &o.queue)? {
         work.hard.push(format!("A withdrawal rule's queued job can't be read: support must remove queue row {row}."));
         work.details.push(format!("solid_queue_jobs {row}: Rule job without an active job id or a readable rule"));
     }
+    work.v2_ambiguous = v2_ambiguous(&o.primary)?;
     if !work.hard.is_empty() {
         return Err(EngineError::HardStop(super::set_aside::hard_stop(&super::set_aside::Hard { lines: work.hard, details: work.details })));
     }
-    work.v2_ambiguous = v2_ambiguous(&o.primary)?;
-    // Ibkr::GenerateConnectionKeysJob's material, made before the claim's write lock is taken (RSA takes a moment).
-    let ibkr: Vec<(i64, [String; 3])> = work.ibkr.iter().map(|id| {
-        use crate::venue::signers::ibkr as signer;
-        (*id, [signer::generate_rsa().0, signer::generate_rsa().0, signer::ffdhe2048_pem()].map(|pem| cipher.encrypt(&pem)))
-    }).collect();
     let mut rule_jobs=super::rules::jobs(&o.primary,&o.queue)?;
     // Claim first, with the startup data steps: once committed, 2.x refuses, and a failure below is
     // repaired by the next start, which repeats the deletes and the normalisation idempotently.
@@ -211,10 +204,7 @@ pub fn take_over(lock: &EngineLock, o: &Opened, cipher: &Cipher, version: &str, 
         crate::identity::fill(&tx, now)?;
         // #710 7a rule N7: the readers before the takeover's fences, so a fence's handoff counts.
         crate::sync::seed_readers(&tx).map_err(|e| rusqlite::Error::InvalidParameterName(e.0))?;
-        // #710 7b: the IBKR history each account holds, before the takeover weighs it; then 2.x's window is unconfirmed.
-        crate::venue::ibkr_account::backfill(&tx, cipher, now).map_err(rusqlite::Error::InvalidParameterName)?;
         crate::identity::after_v2(&tx, cipher)?;
-        crate::venue::ibkr_account::after_v2(&tx)?;
         // #710 7a rules P9/Q5: rows 2.x's importer wrote while it owned the install, by its import shapes only.
         if let Some(back) = handed_back { crate::tracker::import::v2_origins(&tx, back, now)?; }
         super::rules::refill(&tx)?;
@@ -222,7 +212,6 @@ pub fn take_over(lock: &EngineLock, o: &Opened, cipher: &Cipher, version: &str, 
         crate::sync::balance_store::refill_number_one(&tx)?;
     }
     import_wakes(&tx, &work.wakes, now)?;
-    for (id, material) in &ibkr { fill_ibkr_keys(&tx, cipher, *id, material, now)?; }
     super::rules::acknowledge_fanouts(&tx, &mut rule_jobs, now)?;
     super::rules::import(&tx,&rule_jobs,now)?;
     let mut done = done_before;
@@ -235,6 +224,8 @@ pub fn take_over(lock: &EngineLock, o: &Opened, cipher: &Cipher, version: &str, 
     // A crash here leaves the outcomes committed and 2.x's rows queued: the next start deletes them and repeats nothing.
     #[cfg(debug_assertions)]
     crate::store::abort_point("after-queue-commit");
+    // Never a reason not to start: what is left is removed at the next one.
+    if let Err(e) = super::retired::retire(&o.primary, now) { super::log(&format!("[start] the Interactive Brokers connections were not removed: {e:?}")); }
     let deleted_signal_jobs = finish_signal_import(o, now)? + super::rules::finish_cleanup(&o.primary,&o.queue,now)? + finish_queue_work(o, now)?;
 
     // Bot::ResyncIndexCompositionJob rows 2.x has not finished (ready, scheduled, blocked or claimed; a failed one is over),
@@ -356,6 +347,32 @@ fn v2_ambiguous(c: &Connection) -> Result<Vec<i64>, EngineError> {
     Ok(ids)
 }
 
+/// The takeover's refusal for Interactive Brokers (`retired::refusal`), read-only, so `check` and `serve` say it before anything is
+/// claimed: None on an install this engine owns. Without a cipher the plain stamps say who does.
+pub fn ibkr_refusal(o: &Opened, cipher: Option<&Cipher>, now: DateTime<Utc>) -> Result<Option<String>, EngineError> {
+    let c = &o.primary;
+    let handed_back = lease::plain_at(c, lease::HANDED_BACK_AT)?;
+    let owned = match cipher {
+        Some(cipher) => lease::read(c, cipher)?.is_some_and(|v| v["engine"] == "rust"),
+        None => lease::plain_at(c, lease::TAKEN_OVER_AT)?.is_some_and(|taken| handed_back.is_none_or(|back| back < taken)),
+    };
+    if owned { return Ok(None); }
+    let work = queue_work(o, &queue_done(c)?)?;
+    let mut unknown: std::collections::BTreeSet<i64> = work.recorded_nowhere.iter().copied().chain(work.signals.iter().map(|s| s.bot))
+        .chain(work.commands.iter().filter(|(_, class, ambiguous)| *ambiguous && ["Bot::LiquidateExitedJob", "Bot::RedeployJob"].contains(&class.as_str())).map(|(bot, _, _)| *bot))
+        .collect();
+    let mut s = c.prepare("SELECT b.id, b.transient_data FROM bots b JOIN exchanges e ON e.id = b.exchange_id WHERE e.type = ?1 AND b.status <> ?2")?;
+    let bots = s.query_map(params![super::retired::IBKR, BotStatus::Deleted as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    for (id, transient) in &bots { if !crate::rotation::in_progress(c, *id, transient.as_deref(), now)?.is_empty() { unknown.insert(*id); } }
+    unknown.retain(|id| bots.iter().any(|(b, _)| b == id));
+    // A failed order says which exchange it was sent to; the other traces are their bot's.
+    let ibkr: Option<i64> = c.query_row("SELECT id FROM exchanges WHERE type = ?1", [super::retired::IBKR], |r| r.get(0)).optional()?;
+    for (bot, exchange) in super::v2_unrecorded::suspects(c, &o.queue, handed_back, now)? {
+        if exchange.map_or_else(|| bots.iter().any(|(b, _)| *b == bot), |e| Some(e) == ibkr) { unknown.insert(bot); }
+    }
+    super::retired::refusal(c, &unknown)
+}
+
 /// What the claim transaction does with 2.x's queue, and what it deletes after the commit.
 #[derive(Default)]
 struct QueueWork {
@@ -369,10 +386,11 @@ struct QueueWork {
     commands: Vec<(i64, String, bool)>,
     /// Bots of a claimed or failed Bot::ActionJob (C12), and (v2_ambiguous) those 2.x's last line left ambiguous.
     unrecorded: Vec<i64>,
+    /// Bots whose placed order only a queue row names (Bot::FetchAndCreateOrderJob).
+    recorded_nowhere: Vec<i64>,
     v2_ambiguous: Vec<i64>,
-    /// (job, scope) of the wake rows, one per pair (V2_WAKES_KEY); the IBKR keys whose material is filled.
+    /// (job, scope) of the wake rows, one per pair (V2_WAKES_KEY).
     wakes: Vec<(&'static str, Option<i64>)>,
-    ibkr: Vec<i64>,
     /// Start-log lines.
     log: Vec<String>,
     hard: Vec<String>,
@@ -381,7 +399,7 @@ struct QueueWork {
 
 /// Every unfinished row's outcome by its class (V2_WORK), except the waiting signal calls (signal_jobs), rule jobs
 /// (engine::rules) and resyncs, which are judged on their own.
-fn queue_work(o: &Opened, cipher: &Cipher, skip: &[i64]) -> Result<QueueWork, EngineError> {
+fn queue_work(o: &Opened, skip: &[i64]) -> Result<QueueWork, EngineError> {
     let c = &o.primary;
     let mut w = QueueWork::default();
     for row in queue_rows(&o.queue)?.into_iter().filter(|r| !skip.contains(&r.id)) {
@@ -417,8 +435,10 @@ fn queue_work(o: &Opened, cipher: &Cipher, skip: &[i64]) -> Result<QueueWork, En
                 let order = argument(args, 1).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
                 match bot_of(args, None) {
                     // A soft-deleted bot's order is still on the exchange: only a bot whose row is gone has nothing to record it in.
-                    Some(bot) if !bot_row(c, bot)? => { w.done.push(row.id); w.dropped += 1; }
+                    // Nor has a deleted Interactive Brokers bot (`retired::dropped`).
+                    Some(bot) if !bot_row(c, bot)? || super::retired::dropped(c, bot)? => { w.done.push(row.id); w.dropped += 1; }
                     Some(bot) => {
+                        w.recorded_nowhere.push(bot);
                         w.hard.push(format!("{}: order {order} was placed on your exchange before the update but isn't recorded here yet.", super::set_aside::name(c, bot)?));
                         w.details.push(format!("solid_queue_jobs {}: Bot::FetchAndCreateOrderJob bot {bot} order {order}", row.id));
                     }
@@ -447,14 +467,6 @@ fn queue_work(o: &Opened, cipher: &Cipher, skip: &[i64]) -> Result<QueueWork, En
             V2Work::WakeUnscoped(job) => {
                 w.done.push(row.id);
                 if !w.wakes.contains(&(job, None)) { w.wakes.push((job, None)); }
-            }
-            V2Work::IbkrKeys => {
-                // Ibkr::GenerateConnectionKeysJob#perform: nothing for a key that is gone or already has its material.
-                w.done.push(row.id);
-                match first_id(args) {
-                    Some(id) if ibkr_blank(c, cipher, id)? == Some(true) => { if !w.ibkr.contains(&id) { w.ibkr.push(id); } }
-                    _ => w.dropped += 1,
-                }
             }
             V2Work::Dropped => { w.done.push(row.id); w.dropped += 1; }
             V2Work::Signal | V2Work::Resync | V2Work::Rule => {}
@@ -535,7 +547,7 @@ fn apply_queue_work(tx: &Connection, w: &QueueWork, from_v2: bool, now: DateTime
     Ok(())
 }
 
-// ---- 2.x's wakes and IBKR keys (PLAN-B2 r2.5, r3.3, r4.4, r4.5) ------------------------------------------------------
+// ---- 2.x's wakes (PLAN-B2 r2.5, r3.3, r4.4, r4.5) ------------------------------------------------------
 
 /// app_configs key: the Rust jobs a takeover owes a run, one entry per (job, scope) of a 2.x queue row it took (Tracker::
 /// LedgerJob and its ::Retry, PortfolioSnapshot::BackfillJob, ApiKeyValidatorJob), each with the takeover's time. Written in
@@ -568,21 +580,6 @@ fn first_id(arguments: Option<&str>) -> Option<i64> { argument(arguments, 0)?.as
 
 fn exists(c: &Connection, table: &str, id: i64) -> Result<bool, EngineError> {
     Ok(c.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE id = ?1)"), [id], |r| r.get(0))?)
-}
-
-/// `api_key.rsa_signature_key.blank?` of key `id` (None: no such key). Material this secret can't open is not blank: it
-/// may be what the user uploaded to IBKR, and is never replaced (D-IBKR-RECONNECT keeps it).
-fn ibkr_blank(c: &Connection, cipher: &Cipher, id: i64) -> Result<Option<bool>, EngineError> {
-    let signing: Option<Option<String>> = c.query_row("SELECT rsa_signature_key FROM api_keys WHERE id = ?1", [id], |r| r.get(0)).optional()?;
-    Ok(signing.map(|v| v.is_none_or(|v| crate::v2::blank(&v) || cipher.decrypt(&v).is_ok_and(|p| crate::v2::blank(&p)))))
-}
-
-/// The job's update!, only while the row is still blank (a key made meanwhile keeps its own).
-fn fill_ibkr_keys(tx: &Connection, cipher: &Cipher, id: i64, [signing, encryption, dh]: &[String; 3], now: DateTime<Utc>) -> Result<(), EngineError> {
-    if ibkr_blank(tx, cipher, id)? != Some(true) { return Ok(()); }
-    tx.execute("UPDATE api_keys SET rsa_signature_key = ?1, rsa_encryption_key = ?2, dh_param = ?3, updated_at = ?4 WHERE id = ?5",
-               params![signing, encryption, dh, crate::codec::format_time(now), id])?;
-    Ok(())
 }
 
 fn v2_wakes(c: &Connection) -> Result<Vec<V2Wake>, EngineError> {
@@ -725,9 +722,9 @@ pub const HANDBACK_STATE: &[(Held, &str, Handback)] = {
         // writes them back in as the number-1 rows (balance_store::refill_number_one). A row of an account 2+ refuses: 2.x's
         // tables have no place for it.
         (Table, "exchange_account_balances", Refuses(SECOND_ACCOUNT_BALANCES)), (Table, "exchange_account_snapshots", Refuses(SECOND_ACCOUNT_BALANCES)),
-        // IBKR: an IBKR bot, an open IBKR order and an unresolved IBKR intent refuse on 2.x's own rows (D-IBKR-HANDBACK).
-        (Table, "ibkr_conids", Ignored), (Table, "ibkr_bindings", Ignored), (Table, "ibkr_bot_accounts", Ignored), (Table, "ibkr_registrations", Refuses(crate::venue::ibkr_reservations::REGISTRATION_HANDBACK)), (Table, "ibkr_account_evidence", Ignored), (Table, "ibkr_login_reads", Ignored),
-        (Table, "ibkr_reservations", Refuses("shares held for an order that has not settled")),
+        // IBKR: a bot, an open order and an unresolved intent of it refuse on 2.x's own rows (retired::handback_refusals).
+        (Table, "ibkr_conids", Ignored), (Table, "ibkr_bindings", Ignored), (Table, "ibkr_bot_accounts", Ignored), (Table, "ibkr_registrations", Ignored), (Table, "ibkr_account_evidence", Ignored), (Table, "ibkr_login_reads", Ignored),
+        (Table, "ibkr_reservations", Ignored),
         // KuCoin HF (D-KUCOIN-HF-LEDGER): an hf_enabled coverage row refuses; its fills go with it.
         (Table, "kucoin_coverage", Refuses("KuCoin HF and Unified account history is Rust-only")), (Table, "kucoin_withheld_fills", Ignored),
         // API orders (D-ORDER-QUEUED): one placed through a bot is that bot's rust_placement (a wait). A standalone one is
@@ -856,7 +853,7 @@ pub async fn hand_back_since<F: VenueFactory>(lock: &EngineLock, o: &Opened, fac
     lease::read(&o.primary, cipher)?;
     refuse_rust_only_conditions(&o.primary)?;
     refuse_rust_only_exchanges(&o.primary)?;
-    refuse_ibkr(&o.primary, clock.now())?;
+    refuse_ibkr(&o.primary)?;
     hand_back_calls(o, clock.now())?;
     // 2.x must never be handed a row a takeover already acted on (QUEUE_DONE_KEY): a crash before its delete is finished
     // here, and a row that still won't go refuses.
@@ -900,7 +897,7 @@ pub async fn hand_back_since<F: VenueFactory>(lock: &EngineLock, o: &Opened, fac
     }
     refuse_rust_only_conditions(&tx)?;
     refuse_rust_only_exchanges(&tx)?;
-    refuse_ibkr(&tx, now)?;
+    refuse_ibkr(&tx)?;
     refuse_pending_rotations(&tx)?;
     refuse_split_holds(&tx)?;
     refuse_commands(&tx)?;
@@ -939,6 +936,7 @@ pub async fn hand_back_since<F: VenueFactory>(lock: &EngineLock, o: &Opened, fac
                 WHERE json_type(transient_data, '$.rust_continue_start') IS NOT NULL", [])?;
     restore_dropped_columns(&tx)?;
     remove_rust_only_exchanges(&tx)?;
+    super::retired::restore(&tx)?;
     // Branch review r1 #7: the parked import uploads are Rust's alone; 2.x is never handed them (their bytes go once this
     // commits).
     crate::tracker::import::service::forget_rows(&tx)?;
@@ -1174,9 +1172,9 @@ pub fn rust_only_conditions(c: &Connection) -> Result<Vec<(i64, String)>, Engine
     Ok(found)
 }
 
-/// D-IBKR-HANDBACK (`ibkr_reservations::handback_refusals`).
-fn refuse_ibkr(c: &Connection, now: DateTime<Utc>) -> Result<(), EngineError> {
-    let found = crate::venue::ibkr_reservations::handback_refusals(c, now)?;
+/// `retired::handback_refusals`.
+fn refuse_ibkr(c: &Connection) -> Result<(), EngineError> {
+    let found = super::retired::handback_refusals(c)?;
     if found.is_empty() { Ok(()) } else { Err(EngineError::Ineligible(found)) }
 }
 

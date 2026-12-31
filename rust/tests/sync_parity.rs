@@ -804,7 +804,7 @@ async fn v2_and_rust_write_identical_rows_across_the_sync_grid() -> Result<(), B
     }
     let (mut failures, mut divergences) = (vec![], vec![]);
     for (name, v2_out, rust_out) in &outputs {
-        match alpaca_split_grouping(name, v2_out, rust_out).or_else(|| transfer_watermarks(name, &rust_root.path().join(name), v2_out, rust_out).or_else(|| transfer_status_reads(name, &rust_root.path().join(name), v2_out, rust_out)).or_else(|| listed_kraken(name, &v2_root.path().join(name), &rust_root.path().join(name), v2_out, rust_out)).or_else(|| bingx_page(name, v2_out, rust_out)).or_else(|| bitrue_page(name, v2_out, rust_out)).or_else(|| coinbase_size(name,v2_out,rust_out)).or_else(|| kucoin_transfer_pin(name, &rust_root.path().join(name), v2_out, rust_out)).or_else(|| unknown_price_origin(name,v2_out,rust_out)).or_else(|| cg_cash_at_coin_market(name,v2_out,rust_out)).or_else(||binance_ledger(name, &rust_root.path().join(name), a12_first.path(), v2_out, rust_out)).or_else(||listed(name, v2_out, rust_out))) {
+        match alpaca_split_grouping(name, v2_out, rust_out).or_else(|| ibkr_removed(name, v2_out, rust_out)).or_else(|| transfer_watermarks(name, &rust_root.path().join(name), v2_out, rust_out).or_else(|| transfer_status_reads(name, &rust_root.path().join(name), v2_out, rust_out)).or_else(|| listed_kraken(name, &v2_root.path().join(name), &rust_root.path().join(name), v2_out, rust_out)).or_else(|| bingx_page(name, v2_out, rust_out)).or_else(|| bitrue_page(name, v2_out, rust_out)).or_else(|| coinbase_size(name,v2_out,rust_out)).or_else(|| kucoin_transfer_pin(name, &rust_root.path().join(name), v2_out, rust_out)).or_else(|| unknown_price_origin(name,v2_out,rust_out)).or_else(|| cg_cash_at_coin_market(name,v2_out,rust_out)).or_else(||binance_ledger(name, &rust_root.path().join(name), a12_first.path(), v2_out, rust_out)).or_else(||listed(name, v2_out, rust_out))) {
             Some(Err(e)) => failures.push(format!("{name} (listed divergence): {e}\n  2.x: {v2_out}\n  rust:  {rust_out}")),
             Some(Ok(())) => { divergences.push(name.as_str()); assert_ne!(v2_out, rust_out, "{name}: a listed divergence that no longer differs"); }
             None if v2_out != rust_out => failures.push(format!("{name}\n  2.x: {v2_out}\n  rust:  {rust_out}")),
@@ -812,7 +812,7 @@ async fn v2_and_rust_write_identical_rows_across_the_sync_grid() -> Result<(), B
         }
     }
     assert!(failures.is_empty(), "{} of {} scenarios differ:\n{}", failures.len(), outputs.len(), failures.join("\n"));
-    let mut expected=["binance-ledger-flexible_rewards_type", "binance-ledger-other_sources", "binance-ledger-two_nights", "binance-ledger-earn_documented_amounts", "binance-ledger-earn_fails", "binance-ledger-crypto_pair_later", "binance-ledger-over_500_trades", "binance-ledger-deposit_credited", "binance-ledger-pending_withdrawal",
+    let mut expected=["import-ibkr_luna", "import-ibkr_luna_no_terra", "binance-ledger-flexible_rewards_type", "binance-ledger-other_sources", "binance-ledger-two_nights", "binance-ledger-earn_documented_amounts", "binance-ledger-earn_fails", "binance-ledger-crypto_pair_later", "binance-ledger-over_500_trades", "binance-ledger-deposit_credited", "binance-ledger-pending_withdrawal",
                       "binance-ledger-symbol_fails", "binance-ledger-away_100_days", "binance-ledger-garbage_amount", "binance-ledger-us_every_source", "binance-ledger-us_two_nights",
                       "binance-ledger-full", "binance-ledger-idle", "binance-ledger-deposit_fails", "binance-ledger-file_transfers", "binance-ledger-file_transfer_claimed_once", "binance-ledger-file_second_after", "binance-ledger-deposit_600", "binance-ledger-idless_repeats", "binance-ledger-preexisting_repeats", "binance-ledger-known_id_repeat", "binance-ledger-file_dust", "binance-ledger-file_dust_rounding", "binance-ledger-twin_repeats", "binance-ledger-stored_trade_newer", "binance-ledger-stored_trades_over_500", "binance-ledger-stored_trade_before_floor", "import-file_then_api_transfers", "import-api_then_file_transfers", "import-file_then_api_dust", "import-api_then_file_dust", "import-file_then_api_dust_rounding", "import-api_then_file_dust_rounding", "binance-balances-blank_free", "binance-balances-garbage_free", "binance-balances-whitespace_free", "binance-balances-rate_spelling", "binance-balances-rate_zero_padded", "binance-balances-price_underscore_exponent", "binance-balances-no_rate", "balances-account_null", "balances-no_trade_keeps_last_price", "balances-no_trade_market_price", "balances-no_trade_unpriced", "balances-positions_not_array", "ledger-pages_stalled", "ledger-split_hostile_quantity", "kucoin-ledger-pages"].to_vec();
     expected.extend_from_slice(&["ledger-asset_ids", "ledger-split_forward", "ledger-split_reverse", "ledger-split_three_legs", "ledger-split_third_leg_later", "ledger-split_fractional", "ledger-split_unmerged", "ledger-split_legs_apart", "ledger-split_overlap_new_leg_first", "ledger-split_two_on_one_date", "ledger-split_two_near_one_on_one_date", "ledger-split_two_alike_on_one_date", "ledger-split_leg_changed", "ledger-split_overlap_new_leg_last", "ledger-split_across_pages", "ledger-split_add_then_pair", "ledger-split_remove_then_pair", "ledger-split_pair_then_leg", "ledger-split_future", "ledger-split_untraded_symbol", "ledger-split_old", "ledger-split_holders", "ledger-split_nested_duplicate_keys"]);
@@ -1643,6 +1643,15 @@ fn kraken_ledger_expected(name: &str) -> Option<KrakenLedger> {
             raised: [&[false], &[true]] },
         _ => return None,
     })
+}
+
+/// D-IBKR-REMOVED: no balance is read for an Interactive Brokers key (here 2, beside Alpaca's 1); a file's rows are kept the same.
+fn ibkr_removed(name: &str, v2: &Value, rust: &Value) -> Option<Result<(), String>> {
+    if !matches!(name, "import-ibkr_luna" | "import-ibkr_luna_no_terra") { return None; }
+    let mut want = v2.clone();
+    if want["reading"] != json!([1, 2]) { return Some(Err("2.x no longer reads both keys".into())); }
+    want["reading"] = json!([1]);
+    Some(if want == *rust { Ok(()) } else { Err("more than the key's balance read differs".into()) })
 }
 
 /// D-ALPACA-SPLIT-GROUPING: exact changes to the recorded 2.x scenarios. Other

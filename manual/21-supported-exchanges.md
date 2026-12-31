@@ -1,6 +1,6 @@
 # Supported exchanges
 
-Deltabadger trades crypto on thirteen exchanges and stocks through two brokers. Every venue below works for bots and for the [Tracker](17-portfolio-tracker.md) (Interactive Brokers connects through Settings, not the Tracker's own form); only some can run [withdrawal rules](16-withdrawal-rules.md). How to create the key each one needs is under [API keys](#api-keys).
+Deltabadger trades crypto on thirteen exchanges and stocks through one broker. Every venue below works for bots and for the [Tracker](17-portfolio-tracker.md); only some can run [withdrawal rules](16-withdrawal-rules.md). How to create the key each one needs is under [API keys](#api-keys).
 
 ## Crypto exchanges
 
@@ -30,9 +30,8 @@ In the bot wizard, Binance, Binance.US, Coinbase and Kraken are listed first; th
 | Broker | Connect with | Notes |
 |---|---|---|
 | Alpaca | API Key, API Secret, Mode (**Paper** / **Live**) | Also lists crypto pairs. Stock orders wait for market hours. |
-| Interactive Brokers | OAuth setup under **Settings → Connect → Interactive Brokers (beta)** | Requires a Deltabadger.com connection (see [Market data](26-market-data.md)). Whole shares only. |
 
-Neither broker supports withdrawal rules. What each needs before stocks appear in the wizard is on [Before you start](08-before-you-start.md).
+Alpaca doesn't support withdrawal rules. What it needs before stocks appear in the wizard is on [Before you start](08-before-you-start.md).
 
 ## Exchange proxies
 
@@ -85,7 +84,6 @@ Enable exactly what the guide lists. Binance, Binance.US and Coinbase reject a k
 | Bitrue | **Read Info**, **Trade**. |
 | OKX | **API trading** key with **Read** and **Trade**, plus a **Passphrase**. |
 | Alpaca | Key and secret from the Alpaca dashboard, and **Mode**: **Paper** (default) or **Live**. |
-| Interactive Brokers | Not a key form — connect under **Settings → Connect → Interactive Brokers (beta)** first; the wizard then skips this step. |
 
 For a read-only Tracker key on Binance or Binance.US, leave the default **Enable Reading** and nothing else. Other exchanges use the trading guide for the Tracker as well.
 

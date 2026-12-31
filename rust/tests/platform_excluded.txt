@@ -64,9 +64,6 @@ hyperliquid
 hyperliquid_continuation
 hyperliquid_tokenized
 i18n
-ibkr_catalogue
-ibkr_keys
-ibkr_placement
 import_write_units
 index
 index_conditions_settings
@@ -108,6 +105,7 @@ redeploy_web
 reference_jobs
 reference_parity
 reference_safety
+retired_ibkr
 reversal
 rotation
 rules_api

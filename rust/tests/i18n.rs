@@ -7,7 +7,11 @@ fn args(call: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
 
 #[test]
 fn every_recorded_translation_call_is_reproduced() {
-    let calls = common::vectors()["i18n"]["calls"].as_array().unwrap().clone();
+    let mut calls = common::vectors()["i18n"]["calls"].as_array().unwrap().clone();
+    // D-IBKR-REMOVED: 2.x's Interactive Brokers copy, recorded in two locales.
+    let recorded = calls.len();
+    calls.retain(|call| call["key"] != "settings.ibkr.start");
+    assert_eq!(recorded - calls.len(), 2);
     assert!(calls.len() > 80);
     let mut failures = vec![];
     for call in &calls {

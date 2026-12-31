@@ -135,9 +135,7 @@ fn credentials_retry(c: &Connection, bot_id: i64, now_us: i64) -> Result<i64, En
     Ok(if model::key_fenced(c, &model::load_bot(c, bot_id)?)? { now_us + STALE_RECHECK_US } else { now_us })
 }
 
-/// The bot's venue. An IBKR bot's is built for the account it belongs to (`ibkr_account::bot_binding`): one whose key is
-/// bound to another account gets a venue that refuses every call, so its placement, recovery, polls, cancels and
-/// liquidation never reach IBKR (D-IBKR-BOT-ACCOUNT).
+/// The bot's venue.
 pub(crate) fn venue_for<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, bot: &model::Bot) -> Result<(crate::venue::Handle<F::V>, Option<model::CredentialVersion>), EngineError> {
     // A request with no bot carries its key holder's account (`key_holder`).
     let scope = match bot.holder() { Some(account) => Some(crate::venue_ids::Scope::of(primary, account)?), None => crate::venue_ids::Scope::of_bot(primary, bot.id)? };
@@ -148,9 +146,7 @@ pub(crate) fn venue_for<F: VenueFactory>(primary: &Connection, factory: &F, ciph
 fn built<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, bot: &model::Bot, scope: Option<crate::venue_ids::Scope>) -> Result<(crate::venue::Handle<F::V>, Option<model::CredentialVersion>), EngineError> {
     let (credentials,version,sensitive)=model::credentials_with_redaction(primary,cipher,bot)?;
     let exchange = model::exchange_type(primary, bot)?;
-    let venue = if exchange == crate::venue::ibkr::IBKR {
-        factory.for_ibkr(credentials, sensitive, version.clone(), crate::venue::ibkr_account::bot_binding(primary, cipher, bot.id)?)
-    } else if exchange == crate::venue::kucoin::KUCOIN {
+    let venue = if exchange == crate::venue::kucoin::KUCOIN {
         factory.for_kucoin(credentials, sensitive, version.clone())
     } else { factory.for_bot_with_redaction(&exchange, credentials, sensitive) };
     // #710: the scope the caller resolved (`venue_for`: the bot's account, else its key holder's; `venue_for_key`: the account's).
@@ -160,7 +156,7 @@ fn built<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, bo
 }
 
 /// `account`'s trading-key venue, built as a bot's on that venue (`venue_for`): for a request with no bot (an API cancel
-/// by exchange order id). IBKR never reaches here (D-ORDER-IBKR).
+/// by exchange order id).
 pub(crate) fn venue_for_key<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, account: crate::identity::Account) -> Result<crate::venue::Handle<F::V>, EngineError> {
     // With the account's own scope (its venue ids, Bybit's placement time), as the bot that placed there had.
     Ok(built(primary, factory, cipher, &model::Bot::key_holder(account), Some(crate::venue_ids::Scope::of(primary, &account)?))?.0)
@@ -221,7 +217,7 @@ impl Shutdown {
 
 /// Every order still unknown/open, whatever its bot's status (2.x's adopt_handback! polls them all): (tx, bot).
 fn outstanding_orders(c: &Connection) -> Result<Vec<(i64, i64)>, EngineError> {
-    let mut s = c.prepare("SELECT id, bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL ORDER BY id")?;
+    let mut s = c.prepare(&format!("SELECT id, bot_id FROM transactions WHERE status = 0 AND external_status IN (0, 1) AND bot_id IS NOT NULL AND {} ORDER BY id", super::retired::TRACKED))?;
     let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(i64, i64)>, _>>()?;
     Ok(rows)
 }

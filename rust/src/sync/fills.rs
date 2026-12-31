@@ -34,7 +34,7 @@ pub enum Read { Fill(Fill), NotATrade, Unreadable(String) }
 
 const SUPPORTED: [&str; 12] = [BINANCE, BINANCE_US, COINBASE, BITGET, BYBIT, MEXC, GEMINI, BITVAVO, BINGX, BITRUE, HYPERLIQUID, super::ALPACA];
 
-/// The venues A28-1 reads fills of. Not Kraken (its rows name no order), KuCoin or IBKR.
+/// The venues A28-1 reads fills of. Not Kraken (its rows name no order) or KuCoin.
 pub fn supported(venue: &str) -> bool { SUPPORTED.contains(&venue) }
 
 /// How the order key is made once the ticker is known.

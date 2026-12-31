@@ -303,9 +303,8 @@ impl Copies {
             }
             let attempt = tag.clone();
             match cx.db.run(move |c, cipher| merge::auto_one(c, cipher, user, d, s, &attempt, now).map_err(|e| format!("{e:?}"))).await? {
-                Auto::Merged { merged: done, wakes } => {
+                Auto::Merged { wakes, .. } => {
                     merged += 1;
-                    for key in &done.deleted_keys { crate::venue::ibkr::forget(*key); }
                     cx.wakers.wake_engine();
                     for (key, ledger, balances) in wakes {
                         if ledger { cx.wakers.wake(crate::sync::jobs::LEDGER_SYNC, Some(&key.to_string()), None); }

@@ -81,7 +81,18 @@ fn rust_seeds_what_v2_seeds_under_each_environment() {
                 }
             }
             let rows = &rows;
-            let expected = v2.get(table).unwrap_or(&first[table]);
+            // D-IBKR-REMOVED: a fresh install lists no Interactive Brokers (2.x's last exchange, its 15th).
+            let mut expected = v2.get(table).unwrap_or(&first[table]).clone();
+            if table == "exchanges" {
+                let last = serde_json::to_value(expected.pop().unwrap()).unwrap();
+                assert_eq!((&last[0], &last[7]), (&serde_json::json!("integer:15"), &serde_json::json!("text:Exchanges::Ibkr")));
+            }
+            if table == "sqlite_sequence" {
+                for row in &mut expected {
+                    let mut v = serde_json::to_value(&*row).unwrap();
+                    if v[1] == "text:exchanges" { assert_eq!(v[2], "integer:15"); v[2] = serde_json::json!("integer:14"); *row = serde_json::from_value(v).unwrap(); }
+                }
+            }
             if let Some(i) = (0..rows.len().max(expected.len())).find(|&i| rows.get(i) != expected.get(i)) {
                 panic!("{name}: {table} differs first at row {i} of {} (2.x {}):\n  2.x {:?}\n  Rust  {:?}",
                        rows.len(), expected.len(), expected.get(i), rows.get(i));
@@ -123,7 +134,7 @@ fn a_rolled_back_seed_leaves_the_baseline_as_it_was() {
     assert_eq!(dump(&c), before);
 }
 
-/// PLAN-B8 r2.5's floors: the 14 exchanges with a ticker file (EXCHANGES without Alpaca and IBKR) each have one.
+/// PLAN-B8 r2.5's floors: the 14 exchanges with a ticker file (EXCHANGES without Alpaca) each have one.
 const TICKER_FILES: [&str; 14] = ["binance", "binance_us", "kraken", "coinbase", "bitget", "kucoin", "bybit", "mexc", "gemini",
                                   "bitvavo", "hyperliquid", "bingx", "bitrue", "okx"];
 

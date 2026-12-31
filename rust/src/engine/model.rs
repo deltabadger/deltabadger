@@ -639,21 +639,7 @@ impl CredentialVersion {
     pub fn test_stamp(&self) -> Value { self.cache_stamp() }
     /// This version as captured on account `account` (None: a number 1 with no row yet, which no Merge touches).
     pub fn with_account(mut self, account: Option<i64>) -> Self { self.account = account; self }
-    /// #710 7b (branch r1 #6): an IBKR key's `ibkr_realm` is part of its material though stored in plain text: a stamp of a
-    /// row with one covers it (a realm-only change is another credential). None (every other venue's row) leaves the stamp
-    /// as it was.
-    pub fn with_realm(mut self, realm: Option<&str>) -> Self {
-        use sha2::{Digest, Sha256};
-        let Some(realm) = realm else { return self };
-        let mut hash = Sha256::new();
-        hash.update(b"deltabadger.credentials.realm.v1");
-        hash.update(self.digest);
-        hash.update((realm.len() as u64).to_be_bytes());
-        hash.update(realm.as_bytes());
-        self.digest = hash.finalize().into();
-        self
-    }
-    /// PLAN-okx-eea D4: an OKX key's host is part of its stamp as `with_realm`'s realm is: Global leaves the stamp as it was,
+    /// PLAN-okx-eea D4: an OKX key's host is part of its stamp: Global leaves the stamp as it was,
     /// EEA flips it by a fixed mask, so a host-only change (a revalidation that moved the key) is another credential.
     pub fn with_okx_region(self, region: crate::venue::okx::OkxRegion) -> Self {
         self.with_okx_region_moved(crate::venue::okx::OkxRegion::Global, region)
@@ -693,16 +679,13 @@ pub fn stamp_set_current_for(state:&Value,current:&Value)->bool {
     }
 }
 /// The figures' identity of an account without a usable Alpaca key: `[user, NO_ALPACA_IDENTITY, the unreadable key's stamp or
-/// null, the IBKR key's stamp or null]`; with one, `[user, its stamp, the IBKR key's stamp or null]`.
+/// null]`; with one, `[user, its stamp]`.
 pub const NO_ALPACA_IDENTITY:&str="no-alpaca";
 pub fn identity_current_for(state:&str,current:&str)->Freshness {
     let state=serde_json::from_str::<Value>(state).ok();
     let current=serde_json::from_str::<Value>(current).ok();
-    // The IBKR key's stamp (null: none), after the Alpaca part: the same on both, or none on both.
-    let ibkr=|v:&Value|v[if v[1]==NO_ALPACA_IDENTITY {3} else {2}].clone();
-    let same_ibkr=|a:&Value,b:&Value|{ let (x,y)=(ibkr(a),ibkr(b)); (x.is_null()&&y.is_null()) || stamp_current_for(&x,&y).is_fresh() };
     match (state,current) {
-        (Some(a),Some(b)) if a[0]!=b[0] || !same_ibkr(&a,&b)=>Freshness::Stale("credential provenance missing or changed"),
+        (Some(a),Some(b)) if a[0]!=b[0]=>Freshness::Stale("credential provenance missing or changed"),
         // An account without a usable Alpaca key (the figures' `[user, "no-alpaca", …]`) is current for itself alone.
         (Some(a),Some(b)) if a[1]==NO_ALPACA_IDENTITY && b[1]==NO_ALPACA_IDENTITY && a[2]==b[2]=>Freshness::Fresh,
         (Some(a),Some(b))=>stamp_current_for(&a[1],&b[1]),
@@ -754,8 +737,8 @@ pub const CREDENTIALS_CHANGED: &str = "credentials changed; venue result discard
 pub fn credential_version_by_id(c: &Connection, id: i64) -> Result<Option<CredentialVersion>, EngineError> {
     // The key's columns and its OKX host in one snapshot (PLAN-okx-eea D4).
     if c.is_autocommit(){let tx=c.unchecked_transaction()?;let result=credential_version_by_id(&tx,id)?;tx.commit()?;return Ok(result);}
-    let row = crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,{account},k.ibkr_realm,(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE id=?1"),
-        [id], |r| Ok((ciphertext_version(id, &stored_columns(r)?).with_account(r.get(7)?).with_realm(r.get::<_, Option<String>>(8)?.as_deref()), r.get::<_, Option<String>>(9)?))).optional())?;
+    let row = crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,{account},(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE id=?1"),
+        [id], |r| Ok((ciphertext_version(id, &stored_columns(r)?).with_account(r.get(7)?), r.get::<_, Option<String>>(8)?))).optional())?;
     row.map(|(version, ty)| Ok(version.with_okx_region(crate::venue::okx::stored_region(c, id, ty.as_deref())?))).transpose()
 }
 
@@ -865,7 +848,7 @@ pub(crate) fn bot_keys(c: &Connection, bot: &Bot) -> rusqlite::Result<String> {
     if bot.id == 0 { return Ok(match bot.holder { Some(account) => account.keys("k"), None => crate::identity::Account::first(c, bot.user_id, bot.exchange_id)?.keys("k") }); }
     crate::identity::bot_keys(c, bot.id, "k")
 }
-/// `bot.api_key&.pending_activation?`: the bot's trading key, registered but not yet activated (IBKR's). Every job that
+/// `bot.api_key&.pending_activation?`: the bot's trading key, registered but not yet activated by its venue (2.x's status). Every job that
 /// would reach the venue for the bot asks first (Bot::ActionJob, SignalJob, RebalanceJob, BotApi orders).
 pub fn key_pending(c: &Connection, bot: &Bot) -> Result<bool, EngineError> {
     let status: Option<i64> = c.query_row(&format!("SELECT status FROM api_keys k WHERE {} AND key_type = 0 ORDER BY id LIMIT 1", bot_keys(c, bot)?),
@@ -883,8 +866,8 @@ pub fn key_fenced(c: &Connection, bot: &Bot) -> Result<bool, EngineError> {
 pub fn credential_version(c: &Connection, bot: &Bot) -> Result<Option<CredentialVersion>, EngineError> {
     if c.is_autocommit(){let tx=c.unchecked_transaction()?;let result=credential_version(&tx,bot)?;tx.commit()?;return Ok(result);}
     let keys = bot_keys(c, bot)?;
-    let row = crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,id,{account},k.ibkr_realm,(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE {keys} AND key_type=0 ORDER BY id LIMIT 1"),
-        [], |r| Ok((ciphertext_version(r.get(7)?, &stored_columns(r)?).with_account(r.get(8)?).with_realm(r.get::<_, Option<String>>(9)?.as_deref()), r.get::<_, Option<String>>(10)?))).optional())?;
+    let row = crate::identity::with_key_account("k", |account| c.query_row(&format!("SELECT key,secret,passphrase,access_token,rsa_signature_key,rsa_encryption_key,dh_param,id,{account},(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE {keys} AND key_type=0 ORDER BY id LIMIT 1"),
+        [], |r| Ok((ciphertext_version(r.get(7)?, &stored_columns(r)?).with_account(r.get(8)?), r.get::<_, Option<String>>(9)?))).optional())?;
     row.map(|(version, ty)| { let id = version.id; Ok(version.with_okx_region(crate::venue::okx::stored_region(c, id, ty.as_deref())?)) }).transpose()
 }
 pub fn credentials_for(c: &Connection, cipher: &Cipher, bot: &Bot) -> Result<Option<Credentials>, EngineError> {
@@ -901,32 +884,20 @@ pub type CredentialsWithRedaction=(Option<Credentials>,Option<CredentialVersion>
 pub fn credentials_with_redaction(c:&Connection,cipher:&Cipher,bot:&Bot)->Result<CredentialsWithRedaction,EngineError>{
     // The columns and the OKX host in one snapshot: a key replaced between two reads never pairs one's secret with the other's host.
     if c.is_autocommit(){let tx=c.unchecked_transaction()?;let result=credentials_with_redaction(&tx,cipher,bot)?;tx.commit()?;return Ok(result);}
-    type KeyRow = ([Option<String>;7], Option<String>, i64, Option<i64>, Option<String>);
+    type KeyRow = ([Option<String>;7], Option<String>, i64, Option<i64>);
     let keys = bot_keys(c,bot)?;
     // The ciphertext and its owner in one statement (#710 §6.4).
     let row: Option<KeyRow> = crate::identity::with_key_account("k", |account| c.query_row(
-        &format!("SELECT k.key,k.secret,k.passphrase,k.access_token,k.rsa_signature_key,k.rsa_encryption_key,k.dh_param,e.type,k.id,{account},k.ibkr_realm FROM api_keys k JOIN exchanges e ON e.id=k.exchange_id WHERE {keys} AND k.key_type=0 ORDER BY k.id LIMIT 1"),
-        [], |r| Ok((stored_columns(r)?,r.get(7)?,r.get(8)?,r.get(9)?,r.get(10)?))).optional())?;
-    let Some((columns,exchange_type,id,owner,stored_realm)) = row else { return Ok((None,None,Vec::new())) };
+        &format!("SELECT k.key,k.secret,k.passphrase,k.access_token,k.rsa_signature_key,k.rsa_encryption_key,k.dh_param,e.type,k.id,{account} FROM api_keys k JOIN exchanges e ON e.id=k.exchange_id WHERE {keys} AND k.key_type=0 ORDER BY k.id LIMIT 1"),
+        [], |r| Ok((stored_columns(r)?,r.get(7)?,r.get(8)?,r.get(9)?))).optional())?;
+    let Some((columns,exchange_type,id,owner)) = row else { return Ok((None,None,Vec::new())) };
     let okx_region = crate::venue::okx::stored_region(c, id, exchange_type.as_deref())?;
-    let version = ciphertext_version(id,&columns).with_account(owner).with_realm(stored_realm.as_deref()).with_okx_region(okx_region);
+    let version = ciphertext_version(id,&columns).with_account(owner).with_okx_region(okx_region);
     let open = |v: &Option<String>| v.as_ref().map(|v| cipher.decrypt(v).map_err(|_| EngineError::Data(format!("api key unreadable for bot {}", bot.id)))).transpose();
     // ApiKey#passphrase where the venue's client takes it: KuCoin signs with it, Alpaca reads its mode from it. Others never
     // read the field, so an unreadable leftover there does not stop their key.
     let passphrase = if exchange_type.as_deref().and_then(crate::venue::registry::row).is_some_and(|r| r.passphrase) {open(&columns[2])?} else {None};
-    let credentials = match (open(&columns[0])?,open(&columns[1])?) { (Some(key),Some(secret))=>Some(Credentials { redaction_values:vec![],key,secret,passphrase,ibkr:None,okx_region}), _=>None };
-    // Session#initialize's reads: access_token, the two RSA keys and the DH params, and ibkr_realm (stored plain).
-    let credentials = match credentials {
-        Some(mut cr) if exchange_type.as_deref()==Some(crate::venue::ibkr::IBKR) => {
-            if let [Some(access_token),Some(signature_key),Some(encryption_key),Some(dh_param)] = [open(&columns[3])?,open(&columns[4])?,open(&columns[5])?,open(&columns[6])?] {
-                let realm=stored_realm.clone();
-                cr.ibkr=Some(Box::new(crate::venue::signers::ibkr::Material{consumer_key:cr.key.clone(),access_token,access_token_secret:cr.secret.clone(),
-                    signature_key,encryption_key,dh_param,realm:realm.unwrap_or_default()}));
-            }
-            Some(cr)
-        }
-        other => other,
-    };
+    let credentials = match (open(&columns[0])?,open(&columns[1])?) { (Some(key),Some(secret))=>Some(Credentials { redaction_values:vec![],key,secret,passphrase,okx_region}), _=>None };
     let mut sensitive=Vec::new();
     for value in columns.iter().flatten() {
         // An unused unreadable field remains unavailable; its stored envelope is still redacted.
@@ -950,20 +921,20 @@ pub fn withdrawal_key_id(c:&Connection,account:&crate::identity::Account)->rusql
 pub fn withdrawal_credentials(c:&Connection,cipher:&Cipher,account:&crate::identity::Account)->Result<Option<(Credentials,CredentialVersion)>,EngineError>{
     if c.is_autocommit(){let tx=c.unchecked_transaction()?;let result=withdrawal_credentials(&tx,cipher,account)?;tx.commit()?;return Ok(result);}
     let Some(id)=withdrawal_key_id(c,account)? else{return Ok(None)};
-    // The columns, the key's id, its realm and its exchange's type.
-    type Row=([Option<String>;7],i64,Option<String>,Option<String>);
+    // The columns, the key's id and its exchange's type.
+    type Row=([Option<String>;7],i64,Option<String>);
     let row:Option<Row>=c.query_row(
-        "SELECT k.key,k.secret,k.passphrase,k.access_token,k.rsa_signature_key,k.rsa_encryption_key,k.dh_param,k.id,k.ibkr_realm,(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE k.id=?1",
-        [id],|r|Ok((stored_columns(r)?,r.get(7)?,r.get::<_,Option<String>>(8)?,r.get::<_,Option<String>>(9)?))).optional()?;
-    let Some((columns,id,realm,ty))=row else{return Ok(None)};
+        "SELECT k.key,k.secret,k.passphrase,k.access_token,k.rsa_signature_key,k.rsa_encryption_key,k.dh_param,k.id,(SELECT type FROM exchanges WHERE id=k.exchange_id) FROM api_keys k WHERE k.id=?1",
+        [id],|r|Ok((stored_columns(r)?,r.get(7)?,r.get::<_,Option<String>>(8)?))).optional()?;
+    let Some((columns,id,ty))=row else{return Ok(None)};
     let okx_region=crate::venue::okx::stored_region(c,id,ty.as_deref())?;
     let open=|v:&Option<String>|v.as_ref().and_then(|v|cipher.decrypt(v).ok());
     let (Some(key),Some(secret))=(open(&columns[0]),open(&columns[1])) else{return Ok(None)};
     if key.is_empty()||secret.is_empty(){return Ok(None);}
-    let version=ciphertext_version(id,&columns).with_account(account.id).with_realm(realm.as_deref()).with_okx_region(okx_region);
+    let version=ciphertext_version(id,&columns).with_account(account.id).with_okx_region(okx_region);
     // #710 7a rule R1: every withdrawal read and send takes its key here; a key found to open another account is none.
     if !key_reads_its_account(c,&version)? {return Ok(None);}
-    Ok(Some((Credentials{redaction_values:columns.iter().filter_map(open).collect(),key,secret,passphrase:open(&columns[2]),ibkr:None,okx_region},version)))
+    Ok(Some((Credentials{redaction_values:columns.iter().filter_map(open).collect(),key,secret,passphrase:open(&columns[2]),okx_region},version)))
 }
 
 #[derive(Debug, Clone, Copy)]
