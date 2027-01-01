@@ -672,8 +672,8 @@ async fn the_signal_wizard_offers_no_sell_rule() {
         let picked = browser.send(&app, "POST", "/bots/signals/pick_exchange", Some(&[("bots_signal[exchange_id]", &exchange.to_string())]), web::Csrf::Header, STREAM).await;
         assert!(picked.status < 400, "{class}: {} {}", picked.status, picked.body);
         let page = browser.get(&app, "/bots/signals/confirm_settings/new").await;
-        assert!(page.status == 200 && page.body.contains("name=\"amount\"") && page.body.contains("value=\"9"), "{class}: {} {}", page.status, page.body);
-        assert_eq!((page.body.contains("name=\"direction\""), page.body.contains("value=\"7")), (shown, shown), "{class}");
+        assert!(page.status == 200 && page.body.contains("name=\"amount\"") && amount_shown(&page.body, "9"), "{class}: {} {}", page.status, page.body);
+        assert_eq!((page.body.contains("name=\"direction\""), amount_shown(&page.body, "7")), (shown, shown), "{class}");
     }
 }
 
@@ -867,6 +867,9 @@ async fn a_switch_stored_as_a_number_or_a_word_goes_off_too() {
     }
 }
 
+/// Whether an amount field of the wizard's page starts with `digit`. By the field: a page's random tokens start with any.
+fn amount_shown(page: &str, digit: &str) -> bool { page.contains(&format!("<input value=\"{digit}")) }
+
 /// The wizard's last step left open from another exchange: an edit to sell changes nothing in the session.
 #[tokio::test(flavor = "current_thread")]
 async fn the_signal_wizard_takes_no_edit_to_sell() {
@@ -880,7 +883,7 @@ async fn the_signal_wizard_takes_no_edit_to_sell() {
         let answer = browser.send(&app, "PATCH", path, Some(&edit("sell", "8")), web::Csrf::Header, STREAM).await;
         assert_eq!(answer.status, if taken { 200 } else { 422 }, "{class}");
         let page = browser.get(&app, "/bots/signals/confirm_settings/new").await.body;
-        assert_eq!((page.contains("value=\"8"), page.contains("selected=\"selected\" value=\"sell\"")), (taken, taken), "{class}");
+        assert_eq!((amount_shown(&page, "8"), page.contains("selected=\"selected\" value=\"sell\"")), (taken, taken), "{class}");
         assert_eq!(browser.send(&app, "PATCH", path, Some(&edit("buy", "5")), web::Csrf::Header, STREAM).await.status, 200, "{class}");
     }
 }
