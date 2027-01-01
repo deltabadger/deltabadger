@@ -51,6 +51,8 @@ fn account(c: &Connection, user: i64) -> Result<(Option<bool>, bool, Option<Stri
 pub enum Due { Question, Warning }
 
 fn due_on(c: &Connection, user: i64, bot: i64, kind: Kind, settings: &Value, now: DateTime<Utc>) -> Result<Option<Due>, WebError> {
+    let class: Option<String> = c.query_row("SELECT e.type FROM bots b JOIN exchanges e ON e.id = b.exchange_id WHERE b.id = ?1", [bot], |r| r.get(0)).optional()?.flatten();
+    if class.as_deref().is_some_and(crate::venue::registry::buy_only) { return Ok(None); }
     let (enabled, warned, _) = account(c, user)?;
     Ok(match enabled {
         None if sell_capable(c, bot, kind, settings, now)? => Some(Due::Question),

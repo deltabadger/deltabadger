@@ -122,6 +122,7 @@ pub async fn new(State(app):State<App>,Extension(ctx):Extension<Ctx>,Path(segmen
         let tx=c.unchecked_transaction()?;
         let (found,_)=page::find(&tx,&inner,&owner,&segment,false,super::For::Settings,view.locale)?;
         let page::Found::Bot(bot)=found else {return Ok(Err(found))};
+        if bot.buys_only() {return Ok(Err(page::Found::Missing))}
         let selected=match selected(&tx,&held(&tx,id,view.now)?,params.value(),true)? {
             Ok(h)=>h,
             // D-LIQUIDATION-ONE-LINE: a Sell link left on a panel drawn before its position sold out answers with a flash,

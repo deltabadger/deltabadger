@@ -48,7 +48,7 @@
         <div class="{{ lone.class }}" style="background: {{ lone.color }}" data-ticker-symbol="{{ lone.symbol }}" data-ticker-asset-id="{{ lone.asset_id }}">{{ lone.symbol }}</div>
 {% endif %}
 {% endif %}
-{% include "bots/settings/_reverse_toggle.html" %}    </div>
+{% if sells %}{% include "bots/settings/_reverse_toggle.html" %}{% endif %}    </div>
 
 {% if lone.is_none() %}
   <div class="asset-allocations">

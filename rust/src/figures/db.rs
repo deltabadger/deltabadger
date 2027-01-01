@@ -34,6 +34,10 @@ pub struct Bot {
     /// Its whole content is one index group (PLAN index-as-ingredient slice 4a): titled as the index bot it was.
     pub lone: bool,
 }
+impl Bot {
+    /// Its exchange only buys (`registry::buy_only`): no sale and no redeploy is offered.
+    pub fn buys_only(&self) -> bool { self.exchange_type.as_deref().is_some_and(crate::venue::registry::buy_only) }
+}
 
 /// 2.x's Integer/Float/String#to_i for the allocations keys and legacy base_asset_ids.
 /// An integer we cannot represent is refused, never silently replaced with zero.

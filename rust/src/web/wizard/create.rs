@@ -220,11 +220,13 @@ fn equal_allocations(ids: &[i64]) -> Map<String, Value> {
 }
 
 /// Bot::LimitOrderable#parse_params, as the wizard's quote step runs it: `limit_ordered: limit_orders_locked? || …`, so a
-/// Hyperliquid bot's settings carry `limit_ordered: true` (every other venue's the form's false, which `build` defaults).
+/// Hyperliquid bot's settings carry `limit_ordered: true` (every other venue's the form's false, which `build` defaults). A
+/// venue that only buys takes no limit orders: one picked before it leaves nothing behind.
 pub fn lock_limit_orders(c: &Connection, config: &mut Value) -> Result<(), WebError> {
     let Some(exchange) = super::exchange_id(Some(config)) else { return Ok(()) };
     let venue: Option<String> = c.query_row("SELECT type FROM exchanges WHERE id = ?1", [exchange], |r| r.get(0)).optional()?;
-    if venue.as_deref() == Some("Exchanges::Hyperliquid") && config["settings"].is_object() { config["settings"]["limit_ordered"] = json!(true); }
+    let locked = if venue.as_deref() == Some("Exchanges::Hyperliquid") { true } else if venue.as_deref().is_some_and(crate::venue::registry::buy_only) { false } else { return Ok(()) };
+    if config["settings"].is_object() { config["settings"]["limit_ordered"] = json!(locked); }
     Ok(())
 }
 

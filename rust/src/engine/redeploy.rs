@@ -24,8 +24,9 @@ fn skip(c: &Connection, id: i64, ticker: &Ticker, reason: &str, clock: &dyn Cloc
 
 /// D-6C-9: Redeployable#redeploy_offer, for the engine, the panel and MCP alike. A negative difference (an offset above the
 /// banked total) is clamped to 0 and logged, never rewritten; an offer under the composition's smallest quote minimum (0 when
-/// no member states one) is 0.
+/// no member states one) is 0; and 0 where this build only buys, which refuses a redeploy.
 pub fn offer(c: &Connection, s: &Subject, m: &Metrics) -> Result<Dec, FiguresError> {
+    if s.bot.buys_only() { return Ok(Dec::zero()); }
     let (banked, spent) = super::accounting::index_redeploy_totals(&s.orders)?;
     let offset = c.query_row("SELECT redeploy_declined_offset FROM bots WHERE id=?1", [s.bot.id], |r| r.get::<_, rusqlite::types::Value>(0))?;
     let offset = Dec::from_sql((&offset).into())?.unwrap_or_else(Dec::zero);

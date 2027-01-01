@@ -183,7 +183,7 @@ fn rule_inner(c: &Connection, ctx: &Ctx, owner: i64, id: i64, op: RuleOp, params
             let Some(current) = found.clone() else { return Ok(Answer::NotFound) };
             let Some(fields) = params.value().get("bot_signal").and_then(Value::as_object).filter(|f| !f.is_empty()).cloned() else { return Ok(Answer::BadRequest) };
             let mut sets: Vec<(&str, rusqlite::types::Value)> = vec![];
-            let mut sell = current.sell;
+            let (mut sell, mut on) = (current.sell, current.enabled);
             let mut percentage = current.percentage;
             let mut amount = Some(current.amount.clone());
             let mut amount_text = None;
@@ -217,8 +217,11 @@ fn rule_inner(c: &Connection, ctx: &Ctx, owner: i64, id: i64, op: RuleOp, params
             if amount_text.is_some() && new_amount != current.amount { sets.push(("amount", new_amount.to_s_f().into())); }
             if let Some(value) = fields.get("enabled").filter(|v| !v.is_array() && !v.is_object()) {
                 let Some(enabled) = boolean(value) else { return Err(WebError::Config(format!("bot_signals {}: enabled may not be null", current.id))) };
+                on = enabled;
                 if enabled != current.enabled { sets.push(("enabled", enabled.into())); }
             } else { settings_answer = false; }
+            // A page drawn before the bot moved to an exchange that only buys: no sell rule is made or switched on there.
+            if bot.buys_only() && sell && (on || !current.sell) { return Ok(Answer::RecordInvalid); }
             changed = !sets.is_empty();
             if changed {
                 let columns = sets.iter().enumerate().map(|(i, (column, _))| format!("{column} = ?{}", i + 1)).collect::<Vec<_>>().join(", ");
@@ -231,7 +234,8 @@ fn rule_inner(c: &Connection, ctx: &Ctx, owner: i64, id: i64, op: RuleOp, params
         }
         RuleOp::Destroy(_) => {
             let Some(current) = found.clone() else { return Ok(Answer::NotFound) };
-            if bot.signals.len() <= 1 {
+            let hidden = current.sell && bot.buys_only();
+            if bot.signals.len() <= 1 || !hidden && bot.shown_rules().count() <= 1 {
                 return Ok(Answer::Done(action_view::response(alert(i18n::text(ctx.locale, "errors.bots.signal_minimum", &[]))?, true)));
             }
             tx.execute("DELETE FROM bot_signals WHERE id = ?1", [current.id])?;
@@ -448,6 +452,9 @@ fn settings_core(tx: &Connection, ctx: &Ctx, owner: i64, bot: &Bot, fields: &Map
     draft.candidate.settings.clone_from(&draft.raw_settings);
     draft.callback_zone = zone.map(str::to_string);
     draft.parse_signal(fields, ctx.now)?;
+    if let Some((e, _)) = &new_exchange { draft.candidate.exchange.class = tx.query_row("SELECT coalesce(type, '') FROM exchanges WHERE id = ?1", [e], |r| r.get(0))?; }
+    draft.switch_off_unsupported(fields);
+    let buys_only = draft.candidate.buys_only();
     draft.validate_signal(tx, ctx.locale)?;
     errors.extend(draft.errors.iter().cloned());
     let effects = draft.save_effects(tx, ctx.now)?;
@@ -458,6 +465,8 @@ fn settings_core(tx: &Connection, ctx: &Ctx, owner: i64, bot: &Bot, fields: &Map
         if let Some(label) = label.as_ref().filter(|_| label_changed) { tx.execute("UPDATE bots SET label = ?1 WHERE id = ?2", (label, id))?; }
         if let Some((e, _)) = &new_exchange {
             tx.execute("UPDATE bots SET exchange_id = ?1 WHERE id = ?2", (e, id))?;
+            // Its page shows no sell rule there, and the engine refuses one that is on.
+            if buys_only { tx.execute("UPDATE bot_signals SET enabled = 0, updated_at = ?1 WHERE bot_id = ?2 AND direction = 1 AND enabled = 1", (&now, id))?; }
         }
         // #710: on the posted account, or its new exchange's number 1; what it placed keeps its own account, and its waiting
         // orders there are cancelled in the bot (engine::polling::left_orders).

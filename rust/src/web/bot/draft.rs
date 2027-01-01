@@ -55,6 +55,8 @@ pub struct Draft {
     /// which BotApi's create answers in.
     pub added: Vec<FieldError>,
     parse_errors: Vec<FieldError>,
+    /// What this save switches on although its exchange only buys.
+    unsupported: Vec<String>,
     exchange_missing: bool,
     /// #710: the account a posted `account_id` names (the bot page's switch menu, with 2+ accounts on an exchange); the
     /// candidate's exchange is its exchange. None: the posted exchange's number 1, or the bot's own account.
@@ -136,7 +138,7 @@ impl Draft {
 
     pub fn from_bot(bot: Bot) -> Self {
         Self { raw_settings: bot.settings.clone(), raw_transient: bot.transient.clone(), baseline: bot.settings.clone(), candidate: bot.clone(), original: bot,
-            submitted_label: None, submitted_exchange_id: None, parsed: Map::new(), errors: vec![], sliders: None, submitted: Map::new(), callback_zone: None, added: vec![], parse_errors: vec![], exchange_missing: false, account: None, switch: None, error_codes: vec![], notice: None }
+            unsupported: vec![], submitted_label: None, submitted_exchange_id: None, parsed: Map::new(), errors: vec![], sliders: None, submitted: Map::new(), callback_zone: None, added: vec![], parse_errors: vec![], exchange_missing: false, account: None, switch: None, error_codes: vec![], notice: None }
     }
 
     /// This draft's candidate as an unsaved change of `stored`: dirty tracking reads the stored row.
@@ -232,6 +234,7 @@ impl Draft {
             self.account = switch.to().filter(|_| !self.exchange_missing);
             self.switch = Some(switch);
         }
+        self.switch_off_unsupported(fields);
         self.refresh(c)?;
         // D-IDX-SUBJECT-DEFAULT: a rule an index bot's save switches on with no subject posted is given the default one.
         if self.candidate.kind == Kind::Index {
@@ -247,6 +250,37 @@ impl Draft {
             }
         }
         Ok(())
+    }
+
+    /// On an exchange that only buys, whatever its pages do not show and the engine refuses is switched off by the save, so
+    /// nothing unseen keeps the bot from starting. What this save switches on itself is refused (`refuse_unsupported`). A bot
+    /// that sells is not turned around: `validate` refuses its move.
+    pub(super) fn switch_off_unsupported(&mut self, fields: &Map<String, Value>) {
+        if !self.candidate.buys_only() { return; }
+        let mut off = vec!["limit_ordered".to_string(), "rebalance_enabled".into()];
+        for (rule, prefix) in TRIGGERS {
+            let (action, mode) = (format!("{prefix}_action"), format!("{prefix}_mode"));
+            if self.candidate.text(&action) == Some("start_selling") {
+                if fields.contains_key(&mode) { self.unsupported.push(mode); continue; }
+                self.candidate.settings.insert(action, json!("pause"));
+                off.push(format!("{prefix}ed"));
+            }
+            if rule != Rule::Price && !self.candidate.candle_rules() { off.extend([format!("{prefix}ed"), format!("sell_{prefix}ed")]); }
+        }
+        for key in off {
+            // As the engine's refusals read a switch: 2.x may have stored 1 or "true".
+            if !self.candidate.setting(&key).is_some_and(crate::engine::eligibility::set) { continue; }
+            // The price rule itself runs there: one posted on stays on, without its turn to selling.
+            if !fields.contains_key(&key) { self.candidate.settings.insert(key, json!(false)); }
+            else if key != "price_limited" { self.unsupported.push(key); }
+        }
+    }
+
+    fn refuse_unsupported(&mut self, locale: &str) {
+        for key in std::mem::take(&mut self.unsupported) {
+            let reason = format!("{key} on {}", crate::engine::eligibility::ONLY_BUYS);
+            self.add("base", i18n::text(locale, "engine.write_refused", &[("reason", i18n::Arg::Text(&reason))]));
+        }
     }
 
     /// PLAN index-as-ingredient slice 4a: the index form's flat fields on a basket stored as one index group, read as an index
@@ -649,6 +683,8 @@ impl Draft {
         // every callback, retaining each field's first position and all duplicate messages.
         if starting && self.candidate.exchange.retired() { self.add("base", i18n::text(locale, "errors.exchange_retired", &[])); }
         if self.candidate.label.trim().is_empty() { self.error(locale, "label", "blank", None); }
+        self.refuse_unsupported(locale);
+        if self.selling_moves_to_buy_only() { self.add("base", i18n::text(locale, "errors.bots.index_switch.buy_first", &[])); }
         if starting && self.original.status == BotStatus::Archived { self.add("status", i18n::text(locale, "errors.bots.archived", &[])); }
         // #507: Bot#trading_key_ready runs in the start validation context, before subclass fields.
         if starting {
@@ -922,6 +958,7 @@ impl Draft {
         crate::engine::accounting::validate_stored_amounts(&Value::Object(self.candidate.settings.clone()), &Value::Object(self.candidate.transient.clone()))?;
         self.errors = self.parse_errors.clone();
         self.error_codes.clear();
+        self.refuse_unsupported(locale);
         if support(Kind::Signal, Rule::Cap, false, "pause") == Support::Implemented { self.cap(c, false, locale)?; }
         for selling in [false, true] {
             for (rule, _) in crate::engine::conditions::TRIGGERS {
@@ -1162,10 +1199,15 @@ impl Draft {
         Ok(())
     }
 
+    /// A bot that sells, moved to an exchange that only buys: refused, and drawn as stored, with the switch back to buying.
+    fn selling_moves_to_buy_only(&self) -> bool {
+        self.candidate.selling() && self.candidate.buys_only() && self.candidate.exchange.id != self.original.exchange.id
+    }
+
     /// `@bot.exchange.nil? || @bot.quote_asset.nil? || @bot.interval_duration.nil?` on the candidate:
     /// a reference 2.x cannot draw, so a refused update shows the bot as stored.
     pub fn undrawable(&self) -> bool {
-        self.exchange_missing || self.candidate.quote_asset.is_none() || self.candidate.interval().is_none()
+        self.exchange_missing || self.candidate.quote_asset.is_none() || self.candidate.interval().is_none() || self.selling_moves_to_buy_only()
     }
 
     pub fn check(&self) -> start::Check {
