@@ -342,3 +342,12 @@ pub fn absent_scopes() -> serde_json::Value {
     let absent = |name: &str| serde_json::json!({"account": format!("<div id=\"global-pnl-{name}\"></div>")});
     serde_json::json!({"active": absent("active"), "inactive": absent("inactive"), "archived": absent("archived")})
 }
+
+/// The operator's (or the page's) word on bot `id`'s unresolved order, carried out against `venue`: `order_id`, or not placed.
+pub async fn settle<V: deltabadger::venue::Venue>(c: &rusqlite::Connection, venue: V, id: i64, order_id: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> deltabadger::engine::placement::Settled {
+    use deltabadger::engine::{model, placement::{self, Answer, Settled}};
+    let bot = model::load_bot(c, id).unwrap();
+    let Some(raw) = bot.rust_placement() else { return Settled::Gone };
+    let answer = Answer { cl_ord_id: raw["cl_ord_id"].as_str().unwrap().into(), account_id: placement::placed_account(c, &bot, &raw).unwrap(), order_id: order_id.map(Into::into) };
+    placement::settle_answered(c, id, &answer, |_| Ok(venue), true, &deltabadger::engine::FixedClock(now)).await.unwrap()
+}

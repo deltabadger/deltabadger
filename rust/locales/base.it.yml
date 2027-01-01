@@ -817,6 +817,12 @@ it:
             signal_expired: 'Segnale scartato — è rimasto troppo a lungo in coda'
             signal_ignored: "Segnale ignorato — il bot è stato fermato o la regola disattivata prima dell'esecuzione"
             signal_placement_resolved: "Ordine non confermato sbloccato manualmente"
+            order_confirmed_placed: "L'ordine non confermato è stato trovato su %{exchange} e aggiunto"
+            order_confirmed_not_placed: "Ordine non confermato segnato come non inserito"
+            order_answer_unread: "Impossibile leggere l'ordine su %{exchange}. Controlla l'ID o riprova più tardi"
+            order_answer_unreached: "Impossibile verificare questo ordine su %{exchange}. Non è stato modificato nulla. Riprova tra qualche minuto"
+            order_answer_mismatch: "L'ordine con questo ID su %{exchange} non è quello inviato da questo bot. Non è cambiato nulla"
+            order_answer_stale: "Questo ordine era già stato risolto. La tua risposta non ha cambiato nulla"
         transactions:
             bought: 'Acquistato %{amount} %{base} per %{quote_amount} %{quote}'
             sold: 'Venduto %{amount} %{base} per %{quote_amount} %{quote}'

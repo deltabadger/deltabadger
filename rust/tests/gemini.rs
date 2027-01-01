@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use common::seed::{self, BotSpec};
 use deltabadger::engine::amount::{self, Origin, Sizing};
 use deltabadger::engine::model;
-use deltabadger::engine::placement::{self, OperatorResolution, Recovery, Sent};
+use deltabadger::engine::placement::{self, Recovery, Sent, Settled};
 use deltabadger::engine::tick::{self, Attempts, TickOutcome};
 use deltabadger::engine::venue_rules::{GEMINI, KRAKEN};
 use deltabadger::engine::FixedClock;
@@ -290,11 +290,13 @@ async fn after_a_crash_between_preparation_and_send_the_intent_reads_back_whole_
         assert!(matches!(placement::recover_since(&o.primary, &venue(&o, &t), &bot(&o, id), &at, t0()).await.unwrap(), Recovery::Pending), "+{days}d: absence is never concluded");
     }
     assert_eq!(t.requests().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), [gemini::ORDER_STATUS, gemini::ORDER_STATUS], "no price is read, nothing is sent");
-    // The operator says it was placed: the row is the intent's own plan, read back, at the crossed price.
-    placement::resolve_by_operator(&o.primary, id, OperatorResolution::Placed("99".into()), t0() + Duration::days(31)).unwrap();
+    // The operator says it was placed: the row is the order read back, at the crossed price.
+    let raw = bot(&o, id).rust_placement().unwrap();
+    let t = ScriptedTransport::from_script(&json!({ "POST /v1/order/status": [ok(json!({ "order_id": "99", "client_order_id": raw["cl_ord_id"], "symbol": "btceur", "type": "exchange limit", "side": "buy",
+        "price": "64640.11", "avg_execution_price": "0", "original_amount": "0.00092821", "executed_amount": "0", "remaining_amount": "0.00092821", "is_live": true, "is_cancelled": false }))] }));
+    assert!(matches!(common::settle(&o.primary, venue(&o, &t), id, Some("99"), t0() + Duration::days(31)).await, Settled::Placed(_)));
     let (price, amount): (f64, f64) = o.primary.query_row("SELECT price, amount FROM transactions WHERE external_id = '99'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-    assert_eq!(price, 64640.11);
-    assert!((amount - 60.0 / 64640.11).abs() < 1e-12);
+    assert_eq!((price, amount), (64640.11, 0.00092821), "the size as Gemini states it, as recovery records one it finds");
 }
 
 #[tokio::test(flavor = "current_thread")]

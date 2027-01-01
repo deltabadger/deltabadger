@@ -120,6 +120,23 @@ pub fn api_error(body: &Value) -> String {
 /// Exchanges::Kucoin's `result.data.values_at('code', 'msg').compact.join(' ')`.
 fn code_and_msg(body: &Value) -> String { [&body["code"], &body["msg"]].into_iter().filter(|v| !v.is_null()).map(to_s).collect::<Vec<_>>().join(" ") }
 
+/// A client order lookup that found nothing: ABSENCE_UNPROVEN when KuCoin answered it (with no such order, or another one),
+/// else the failure's own error. Neither is ever absence.
+pub(crate) fn missed(answer: Result<Value, VenueError>) -> VenueError {
+    /// The unified account's "parameter does not exist" for an unknown order.
+    const UTA_UNKNOWN: &str = "110103";
+    let answered = match &answer {
+        Ok(body) => matches!(code(body).ok().as_deref(), Some(OK | UTA_UNKNOWN)) || not_found(&[api_error(body)]),
+        Err(VenueError::Rejected(m) | VenueError::Unauthorized(m) | VenueError::Coded { errors: m, .. }) => not_found(m),
+        Err(_) => false,
+    };
+    match answer {
+        _ if answered => VenueError::Ambiguous(ABSENCE_UNPROVEN.into()),
+        Ok(body) => VenueError::Rejected(vec![api_error(&body)]),
+        Err(e) => e,
+    }
+}
+
 /// Exchanges::Kucoin#order_not_found?.
 pub fn not_found(messages: &[String]) -> bool {
     let joined = messages.join(" ").to_lowercase();
@@ -157,7 +174,7 @@ pub fn parse_order(order_id: &str, o: &Value, pairs: &Pairs) -> Result<OrderStat
     let zero_fill_at = (status == OrderStatus::Unknown && !limit && o["isActive"] == Value::Bool(false) && o["cancelExist"] == Value::Bool(false)
                         && zero(&deal_size) && zero(&deal_funds))
         .then(|| o["createdAt"].as_i64().and_then(DateTime::from_timestamp_millis)).flatten();
-    Ok(OrderState { zero_fill_at, txid: order_id.into(), status, price: (!price.is_zero()).then_some(price), amount: optional(&o["size"])?, quote_amount: optional(&o["funds"])?,
+    Ok(OrderState { own_id: super::own_id(&o["id"]), client_id: super::reference(&o["clientOid"]), zero_fill_at, txid: order_id.into(), status, price: (!price.is_zero()).then_some(price), amount: optional(&o["size"])?, quote_amount: optional(&o["funds"])?,
                     amount_exec, quote_amount_exec: Some(deal_funds.unwrap_or_else(BigDec::zero)), limit, sell, pair: Some(symbol.into()), asset_class: None })
 }
 
@@ -289,7 +306,7 @@ pub fn parse_hf_order(o: &Value, want: &HfOrder, pairs: &Pairs) -> Result<OrderS
     let zero_fill_at = (status == OrderStatus::Unknown && !want.limit).then(|| o["createdAt"].as_i64().and_then(DateTime::from_timestamp_millis)).flatten();
     let mut price = if size.is_positive() { funds.div(&size).ok_or_else(unreadable)? } else { optional(&o["price"])?.unwrap_or_else(BigDec::zero) };
     if price.is_positive() { if let Some(p) = pairs.by_symbol.get(&want.symbol) { price = price.round(p.price_decimals); } }
-    Ok(OrderState { zero_fill_at, txid: want.id.clone(), status, price: (!price.is_zero()).then_some(price), amount: optional(&o["size"])?, quote_amount: optional(&o["funds"])?,
+    Ok(OrderState { own_id: super::own_id(&o["id"]), client_id: super::reference(&o["clientOid"]), zero_fill_at, txid: want.id.clone(), status, price: (!price.is_zero()).then_some(price), amount: optional(&o["size"])?, quote_amount: optional(&o["funds"])?,
                     amount_exec: size, quote_amount_exec: Some(funds), limit: want.limit, sell: want.sell, pair: Some(want.symbol.clone()), asset_class: None })
 }
 
@@ -588,7 +605,7 @@ impl<T: Transport> KucoinVenue<T> {
         let r = HttpRequest { method: "GET", base: self.base.clone(), path: format!("{HF_ORDERS}/client-order/{cl_ord_id}"), query: vec![("symbol", symbol.into())], body: None, not_after: None };
         let found = match self.call(&r, false, http::MAX_BODY).await {
             Ok(b) if code(&b).ok().as_deref() == Some(OK) && b["data"]["clientOid"].as_str() == Some(cl_ord_id) && b["data"]["symbol"].as_str() == Some(symbol) => b["data"].clone(),
-            _ => return Err(VenueError::Ambiguous(ABSENCE_UNPROVEN.into())),
+            other => return Err(missed(other)),
         };
         let want = HfOrder { id: found["id"].as_str().filter(|s| !s.is_empty()).ok_or_else(unreadable)?.into(), symbol: symbol.into(),
                              sell: found["side"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("sell")), limit: limit_type(field(&found, "type")?).map_err(|_| unreadable())? };
@@ -600,15 +617,16 @@ impl<T: Transport> KucoinVenue<T> {
     async fn classic_by_client_id(&self, cl_ord_id: &str, symbol: &str, since: DateTime<Utc>) -> Result<Option<OrderState>, VenueError> {
         let mine = |o: &Value| o["clientOid"].as_str() == Some(cl_ord_id) && o["symbol"].as_str() == Some(symbol);
         let found = |o: &Value| -> Result<OrderState, VenueError> { parse_order(o["id"].as_str().filter(|s| !s.is_empty()).ok_or_else(unreadable)?, o, &self.pairs) };
-        if let Ok(body) = self.get(format!("/api/v1/order/client-order/{cl_ord_id}"), vec![], http::MAX_BODY).await {
-            if code(&body).ok().as_deref() == Some(OK) && mine(&body["data"]) { return found(&body["data"]).map(Some); }
+        let exact = self.get(format!("/api/v1/order/client-order/{cl_ord_id}"), vec![], http::MAX_BODY).await;
+        if let Ok(body) = &exact {
+            if code(body).ok().as_deref() == Some(OK) && mine(&body["data"]) { return found(&body["data"]).map(Some); }
         }
         let mut hit = None;
         let query = [("status", "done".to_string()), ("symbol", symbol.to_string())];
         self.windows("/api/v1/orders", &query, since.timestamp_millis(), self.transport.now().timestamp_millis(), false, |o| {
             if hit.is_none() && mine(o) { hit = Some(o.clone()); }
         }).await?;
-        match hit { Some(o) => found(&o).map(Some), None => Err(VenueError::Ambiguous(ABSENCE_UNPROVEN.into())) }
+        match hit { Some(o) => found(&o).map(Some), None => Err(missed(exact)) }
     }
 
     /// Exchanges::Kucoin#order_data_from_fills: the summed sizes and funds, the price funds / size at the tick, closed.
@@ -619,7 +637,7 @@ impl<T: Transport> KucoinVenue<T> {
         let symbol = first["symbol"].as_str().ok_or_else(unreadable)?;
         let mut price = if amount.is_positive() { quote.div(&amount) } else { None };
         if let (Some(p), Some(pair)) = (&mut price, self.pairs.by_symbol.get(symbol)) { *p = p.round(pair.price_decimals); }
-        Ok(OrderState { zero_fill_at: None, txid: order_id.into(), status: OrderStatus::Closed, price, amount: None, quote_amount: None, amount_exec: amount,
+        Ok(OrderState { client_id: None, own_id: None, zero_fill_at: None, txid: order_id.into(), status: OrderStatus::Closed, price, amount: None, quote_amount: None, amount_exec: amount,
                         quote_amount_exec: Some(quote), limit: limit_type(&Value::String(to_s(&first["type"])))?,
                         sell: to_s(&first["side"]).eq_ignore_ascii_case("sell"), pair: Some(symbol.into()), asset_class: None })
     }

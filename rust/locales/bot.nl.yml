@@ -154,6 +154,15 @@ nl:
                     continue: 'Verdergaan met het oorspronkelijke schema'
                     info_html: 'U hebt nog <b>%{time}</b> over tot de uitvoering van het volgende order. U kunt het overslaan, en het volgende order onmiddellijk uitvoeren, of doorgaan met de oorspronkelijke aftelling.'
                     skip: Overslaan
+        unknown_order:
+            buy: "%{exchange} heeft de kooporder voor %{base} van %{time} nooit bevestigd. De bot wacht tot je aangeeft wat er is gebeurd."
+            sell: "%{exchange} heeft de verkooporder voor %{base} van %{time} nooit bevestigd. De bot wacht tot je aangeeft wat er is gebeurd."
+            order_id: "Order-ID bij %{exchange}"
+            placed: "Hij is geplaatst"
+            not_placed: "Hij is niet geplaatst"
+            confirm: "Controleer eerst je orders bij %{exchange}. Ga alleen door als deze order er niet bij staat."
+            checking: "Je antwoord wordt verwerkt…"
+            invalid: "Vul het order-ID in zoals %{exchange} het toont."
         signal:
             trade: "Handelen"
             spending: "besteden"

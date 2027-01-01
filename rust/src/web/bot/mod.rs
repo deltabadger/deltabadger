@@ -29,6 +29,7 @@ pub mod signal;
 pub mod signal_write;
 pub mod start;
 pub mod status;
+pub mod unknown_order;
 pub mod wash;
 
 use super::format::Num;

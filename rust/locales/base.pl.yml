@@ -821,6 +821,12 @@ pl:
             signal_expired: "Sygnał odrzucony — zbyt długo czekał w kolejce"
             signal_ignored: "Sygnał zignorowany — zanim zdążył zadziałać, bot został zatrzymany albo reguła wyłączona"
             signal_placement_resolved: "Niepotwierdzone zlecenie odblokowane ręcznie"
+            order_confirmed_placed: "Niepotwierdzone zlecenie znalezione na %{exchange} i dodane"
+            order_confirmed_not_placed: "Niepotwierdzone zlecenie oznaczone jako niezłożone"
+            order_answer_unread: "Nie udało się odczytać tego zlecenia na %{exchange}. Sprawdź ID lub spróbuj później"
+            order_answer_unreached: "Nie udało się sprawdzić tego zlecenia na %{exchange}. Nic nie zostało zmienione. Spróbuj ponownie za kilka minut"
+            order_answer_mismatch: "Zlecenie o tym ID na %{exchange} nie jest tym, które wysłał ten bot. Nic się nie zmieniło"
+            order_answer_stale: "To zlecenie było już wyjaśnione. Twoja odpowiedź niczego nie zmieniła"
         transactions:
             bought: 'Kupiono %{amount} %{base} za %{quote_amount} %{quote}'
             sold: 'Sprzedano %{amount} %{base} za %{quote_amount} %{quote}'

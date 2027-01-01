@@ -164,7 +164,7 @@ pub fn parse_order(order_id: &str, o: &Value) -> Result<OrderState, VenueError> 
     if amount_exec.is_positive() && average.is_none() { return Err(unreadable()); }
     let quote_amount_exec = match &average { Some(p) => &amount_exec * p, None => BigDec::zero() };
     let price = average.or(if limit { optional(&o["px"])? } else { None });
-    Ok(OrderState { zero_fill_at: None, txid: order_id.into(), status, price, amount, quote_amount, amount_exec,
+    Ok(OrderState { own_id: super::own_id(&o["ordId"]), client_id: super::reference(&o["clOrdId"]), zero_fill_at: None, txid: order_id.into(), status, price, amount, quote_amount, amount_exec,
                     quote_amount_exec: Some(quote_amount_exec), limit, sell, pair: Some(inst.into()), asset_class: None })
 }
 
@@ -241,6 +241,18 @@ pub fn matches_intent(row: &Value, state: &OrderState, intent: &Value) -> bool {
     let unit_ok = limit || row["tgtCcy"].as_str() == Some(if intent["quote_type"].as_bool() == Some(true) { "quote_ccy" } else { "base_ccy" });
     let price_ok = !limit || same(dec(&row["px"]), dec(&intent["wire_price"]).or_else(|| dec(&intent["price"])));
     row["tdMode"].as_str() == Some("cash") && type_ok && side_ok && currency_ok && state.limit == limit && unit_ok && price_ok && same(dec(&row["sz"]), dec(&intent["volume"]))
+}
+
+/// `matches_intent`, and created within the intent's send window [at − 60 s, deadline + 60 s] (OKX drops an order past its
+/// `expTime`, the deadline): else `row` is another order, `Rejected` with NOT_OURS.
+fn sent_by(row: &Value, state: &OrderState, intent: &Value, wire_id: &str) -> Result<(), VenueError> {
+    let time = |k: &str| intent[k].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|t| t.with_timezone(&Utc));
+    let (Some(at), Some(deadline)) = (time("at"), time("deadline")) else { return Err(unreadable()) };
+    if !matches_intent(row, state, intent) { return Err(VenueError::Rejected(vec![format!("{NOT_OURS}: another order for {wire_id}")])); }
+    let slack = Duration::seconds(60);
+    let created = candles::to_i(&row["cTime"]).and_then(DateTime::from_timestamp_millis).ok_or_else(unreadable)?;
+    if created < at - slack || created > deadline + slack { return Err(VenueError::Rejected(vec![format!("{NOT_OURS}: an order created at {created} for {wire_id}")])); }
+    Ok(())
 }
 
 /// How a placement answer reads (`add_order`), apart from the transport.
@@ -357,7 +369,7 @@ impl<T: Transport> OkxVenue<T> {
     /// Recovery's lookup by client order id, validated against what the intent sent: our clOrdId and pair, a numeric ordId,
     /// the order type, and a creation time within the send window (OKX answers the latest order of a reused id). A mismatch
     /// is `Rejected`: it proves nothing and the intent stays.
-    async fn by_client_id(&self, cl_ord_id: &str, symbol: &str, intent: Option<&Value>, window: Option<(DateTime<Utc>, DateTime<Utc>)>) -> Result<Option<OrderState>, VenueError> {
+    async fn by_client_id(&self, cl_ord_id: &str, symbol: &str, intent: Option<&Value>) -> Result<Option<OrderState>, VenueError> {
         let wire_id = client_order_id(cl_ord_id)?;
         let Some(row) = self.order_row(symbol, ("clOrdId", wire_id.clone())).await? else { return Ok(None) };
         let id = text(&row["ordId"]);
@@ -365,13 +377,7 @@ impl<T: Transport> OkxVenue<T> {
             return Err(VenueError::Rejected(vec![format!("{NOT_OURS}: client order id {wire_id}")]));
         }
         let state = parse_order(&format!("{symbol}-{id}"), &row)?;
-        if let Some(intent) = intent {
-            if !matches_intent(&row, &state, intent) { return Err(VenueError::Rejected(vec![format!("{NOT_OURS}: another order for {wire_id}")])); }
-        }
-        if let Some((from, to)) = window {
-            let created = candles::to_i(&row["cTime"]).and_then(DateTime::from_timestamp_millis).ok_or_else(unreadable)?;
-            if created < from || created > to { return Err(VenueError::Rejected(vec![format!("{NOT_OURS}: an order created at {created} for {wire_id}")])); }
-        }
+        if let Some(intent) = intent { sent_by(&row, &state, intent, &wire_id)?; }
         Ok(Some(state))
     }
 }
@@ -442,16 +448,25 @@ impl<T: Transport> super::Venue for OkxVenue<T> {
     }
 
     async fn order_by_client_id(&self, cl_ord_id: &str, symbol: &str, _since: DateTime<Utc>) -> Result<Option<OrderState>, VenueError> {
-        self.by_client_id(cl_ord_id, symbol, None, None).await
+        self.by_client_id(cl_ord_id, symbol, None).await
     }
 
-    /// `order_by_client_id` checked against the recorded intent (`matches_intent`) and its send window [at − 60 s, deadline +
-    /// 60 s]: OKX drops an order past its `expTime`, the deadline.
+    /// `order_by_client_id` checked against the recorded intent (`sent_by`).
     async fn recovery_with(&self, intent: &Value, cl_ord_id: &str, symbol: &str, _since: DateTime<Utc>) -> Result<Option<OrderState>, VenueError> {
-        let time = |k: &str| intent[k].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|t| t.with_timezone(&Utc));
-        let (Some(at), Some(deadline)) = (time("at"), time("deadline")) else { return Err(unreadable()) };
-        let slack = Duration::seconds(60);
-        self.by_client_id(cl_ord_id, symbol, Some(intent), Some((at - slack, deadline + slack))).await
+        self.by_client_id(cl_ord_id, symbol, Some(intent)).await
+    }
+
+    /// By its ordId, then held to what recovery checks: a client id can be used again, so it alone never names the order.
+    async fn named_order(&self, intent: &Value, r: &super::OrderRef) -> Result<Option<OrderState>, VenueError> {
+        let wire_id = client_order_id(intent["cl_ord_id"].as_str().ok_or_else(unreadable)?)?;
+        let (inst, id) = split_order_id(&r.external_id).ok_or_else(unreadable)?;
+        let Some(row) = self.order_row(inst, ("ordId", id.into())).await? else { return Ok(None) };
+        if text(&row["ordId"]) != id || row["instId"].as_str() != Some(inst) || row["clOrdId"].as_str() != Some(wire_id.as_str()) {
+            return Err(VenueError::Rejected(vec![format!("{NOT_OURS}: {}", r.external_id)]));
+        }
+        let state = parse_order(&r.external_id, &row)?;
+        sent_by(&row, &state, intent, &wire_id)?;
+        Ok(Some(state))
     }
 
     /// OKX's fill history is read by the ledger; polling has no fill fallback (an unfound order waits).

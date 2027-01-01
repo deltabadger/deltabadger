@@ -154,21 +154,41 @@ fn main() {
             }
         }
         Some("resolve-placement") => {
+            const USAGE: &str = "usage: deltabadger resolve-placement <bot_id> <client_order_id> --placed <order_id> | --not-placed";
             let args: Vec<String> = std::env::args().skip(2).collect();
-            let bot_id: i64 = args.first().and_then(|a| a.parse().ok()).unwrap_or_else(|| fail("usage: deltabadger resolve-placement <bot_id> --placed <txid> | --not-placed"));
-            let resolution = match (args.get(1).map(String::as_str), args.get(2)) {
-                (Some("--placed"), Some(txid)) => deltabadger::engine::placement::OperatorResolution::Placed(txid.clone()),
-                (Some("--not-placed"), None) => deltabadger::engine::placement::OperatorResolution::NotPlaced,
-                _ => fail("usage: deltabadger resolve-placement <bot_id> --placed <txid> | --not-placed"),
+            let bot_id: i64 = args.first().and_then(|a| a.parse().ok()).unwrap_or_else(|| fail(USAGE));
+            // Without the client order id nothing is settled: the bot's unresolved order is named, to check and answer for.
+            let (named, order_id) = match args[1..].iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                ["--placed", id] => (None, Some(id.to_string())),
+                ["--not-placed"] => (None, None),
+                [order, "--placed", id] => (Some(order.to_string()), Some(id.to_string())),
+                [order, "--not-placed"] => (Some(order.to_string()), None),
+                _ => fail(USAGE),
             };
-            refuse_url_overrides(&env);
-            let storage = env("STORAGE_DIR").unwrap_or_else(|| "storage".into());
-            let paths = Paths::from_env(&env, storage.as_ref());
-            let _lock = lease::lock(&paths, chrono::Utc::now()).unwrap_or_else(|e| fail(&format!("{e:?}")));
-            let o = store::open(&paths).unwrap_or_else(|e| refuse_store(e, &paths, &env));
-            deltabadger::engine::placement::resolve_by_operator(&o.primary, bot_id, resolution, chrono::Utc::now())
-                .unwrap_or_else(|e| fail(&format!("{e:?}")));
-            println!("resolved");
+            let (_lock, o, cipher) = open_install(&env, false);
+            let bot = deltabadger::engine::model::load_bot(&o.primary, bot_id).unwrap_or_else(|e| fail(&format!("{e:?}")));
+            let Some(placed) = bot.rust_placement() else { fail(&format!("bot {bot_id} has no unresolved order")) };
+            let account_id = deltabadger::engine::placement::placed_account(&o.primary, &bot, &placed).unwrap_or_else(|e| fail(&format!("{e:?}")));
+            let Some(cl_ord_id) = named else {
+                fail(&format!("bot {bot_id}'s unresolved order is {} ({} {}, sent {}). Check it on the exchange, then run: deltabadger resolve-placement {bot_id} {} --placed <order_id> | --not-placed",
+                    placed["cl_ord_id"].as_str().unwrap_or_default(), placed["side"].as_str().unwrap_or("buy"), placed["symbol"].as_str().unwrap_or_default(), placed["at"].as_str().unwrap_or_default(),
+                    placed["cl_ord_id"].as_str().unwrap_or_default()))
+            };
+            let not_placed = order_id.is_none();
+            let answer = deltabadger::engine::placement::Answer { cl_ord_id, account_id, order_id };
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a tokio runtime");
+            use deltabadger::engine::placement::Settled;
+            match rt.block_on(async { deltabadger::engine::run::settle_answer(&o.primary, &LiveFactory::for_install(&o.primary, &cipher), &cipher, bot_id, &answer, true, &SystemClock).await }) {
+                Ok(Settled::Placed(_)) if not_placed => println!("resolved: the exchange has the order after all, and it is recorded"),
+                Ok(Settled::Placed(_) | Settled::NotPlaced) => println!("resolved"),
+                Ok(Settled::NotPlacedUnchecked) => println!("resolved as not placed; the exchange could not be checked"),
+                Ok(Settled::Unreached) => fail("the exchange could not be checked; nothing was changed"),
+                Ok(Settled::Unread) => fail("that order could not be read from the exchange (no such id, or no answer); nothing was changed"),
+                Ok(Settled::Mismatch) => fail("that order is not the one this bot sent (reference, pair, side or size), or it is recorded already; nothing was changed"),
+                Ok(Settled::Gone) => fail("that is not the bot's unresolved order; nothing was changed"),
+                Ok(Settled::TooEarly) => fail("the order is too recent to answer for (22 minutes at most); nothing was changed"),
+                Err(e) => fail(&format!("{e:?}")),
+            }
         }
         Some("reconcile-order") => {
             const USAGE: &str = "usage: deltabadger reconcile-order <transaction_id> --evidence <file>";
@@ -207,7 +227,7 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         }
         _ => println!(
-            "deltabadger {}\nusage: deltabadger check | run | handback | serve | sync ledger|balances [<api_key_id>] | reset-password <email> [--stdin | --generate] | encryption-report [--published] | encryption-reset [--confirm clear-credentials] [--published] | encryption-derived-keys | repair-binance-history --dry-run|--apply|--inventory | binance-backfill <api_key_id> <SYMBOL>... | resolve-withdrawal <rule_id> --sent <id> | --not-sent | resolve-placement <bot_id> --placed <order_id> | --not-placed | reconcile-order <transaction_id> --evidence <file> | decide run <dir> | decide plan <src> <tickers.json> <out> <now>",
+            "deltabadger {}\nusage: deltabadger check | run | handback | serve | sync ledger|balances [<api_key_id>] | reset-password <email> [--stdin | --generate] | encryption-report [--published] | encryption-reset [--confirm clear-credentials] [--published] | encryption-derived-keys | repair-binance-history --dry-run|--apply|--inventory | binance-backfill <api_key_id> <SYMBOL>... | resolve-withdrawal <rule_id> --sent <id> | --not-sent | resolve-placement <bot_id> <client_order_id> --placed <order_id> | --not-placed | reconcile-order <transaction_id> --evidence <file> | decide run <dir> | decide plan <src> <tickers.json> <out> <now>",
             deltabadger::VERSION
         ),
     }
@@ -855,7 +875,7 @@ fn hand_back(env: &dyn Fn(&str) -> Option<String>) -> i32 {
         Err(EngineError::Unresolved(ids)) => {
             deltabadger::eline!("deltabadger: handback refused: the venue could not yet account for the order of bot(s) {ids:?}.\n\
                        Look each order up on the venue's own site by its client order id (bots.transient_data.rust_placement.cl_ord_id),\n\
-                       then run `deltabadger resolve-placement <bot_id> --placed <order_id>` or `--not-placed`, and run handback again.");
+                       then run `deltabadger resolve-placement <bot_id> <client_order_id> --placed <order_id>` or `--not-placed`, and run handback again.");
         }
         Err(EngineError::Ineligible(reasons)) => deltabadger::eline!("deltabadger: handback refused: {}", reasons.join("\n")),
         Err(e) => deltabadger::eline!("deltabadger: handback failed: {e:?}"),

@@ -47,6 +47,8 @@ pub struct Engine<F: VenueFactory> {
     prices: PriceCache,
     /// Set by the first `step`: an Alpaca absence is trusted only a full margin (20 min) after it (placement::recover_since).
     process_start: Option<DateTime<Utc>>,
+    /// The unresolved order (its client order id) each bot's open pages were told to ask about: told once (`ask_owners`).
+    asked: HashMap<i64, String>,
     /// Notified to make the loop step now (a stop request; the web UI after it starts or stops a bot).
     wake: Arc<Notify>,
     stop: Arc<AtomicBool>,
@@ -108,7 +110,7 @@ impl<F: VenueFactory> Engine<F> {
                                                the requests are retried before any is taken, the keys at the next start")); true }
         };
         Self { sweep_pending, primary, factory, cipher, lock, started: false, attempts: HashMap::new(), run_keys: HashMap::new(), retry_at: HashMap::new(), closed_until: HashMap::new(), condition_at: HashMap::new(), cache_insert_step:None, polls: HashMap::new(), reconcile_at: HashMap::new(),
-               prices: PriceCache::default(), process_start: None, wake: Arc::new(Notify::new()), stop: Arc::new(AtomicBool::new(false)),
+               prices: PriceCache::default(), process_start: None, asked: HashMap::new(), wake: Arc::new(Notify::new()), stop: Arc::new(AtomicBool::new(false)),
                stopped: Arc::new(tokio::sync::watch::Sender::new(false)), writers_guarded: false, stale_logged: HashMap::new(), defer_refused: HashSet::new(),
                events: EngineEvents::default(), settle_scan_at: 0, rebalance_at: None, owed_buys: Default::default(), resyncs: Resyncs::default(),
                rebalanced: HashSet::new(), stepped: HashMap::new() }
@@ -160,6 +162,16 @@ fn built<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, bo
 pub(crate) fn venue_for_key<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, account: crate::identity::Account) -> Result<crate::venue::Handle<F::V>, EngineError> {
     // With the account's own scope (its venue ids, Bybit's placement time), as the bot that placed there had.
     Ok(built(primary, factory, cipher, &model::Bot::key_holder(account), Some(crate::venue_ids::Scope::of(primary, &account)?))?.0)
+}
+
+/// `placement::settle_answered` with the key of the account the answered order was placed on: the engine's (`run_answers`)
+/// and `deltabadger resolve-placement`'s.
+pub async fn settle_answer<F: VenueFactory>(primary: &Connection, factory: &F, cipher: &Cipher, bot_id: i64, answer: &placement::Answer, operator: bool, clock: &dyn Clock) -> Result<placement::Settled, EngineError> {
+    let venue = |bot: &model::Bot| match answer.account_id.map(|id| crate::identity::Account::by_id(primary, id)).transpose()?.flatten() {
+        Some(account) => venue_for_key(primary, factory, cipher, account),
+        None => Ok(venue_for(primary, factory, cipher, bot)?.0),
+    };
+    placement::settle_answered(primary, bot_id, answer, venue, operator, clock).await
 }
 
 /// A stop request for the loop: the tick in hand finishes, nothing new starts, and `run` returns `EngineError::Stopped`.
@@ -316,10 +328,14 @@ async fn reconcile_intent<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &d
         }
         placement::Recovery::Recorded(tx) => {
             e.events.send(EngineEvent::OrderRecorded { bot_id: id, transaction_id: tx });
+            e.events.send(EngineEvent::OrderAnswered { bot_id: id });
             e.reconcile_at.remove(&id);
             e.polls.insert(tx, model::Produced::new((id, clock.now().timestamp_micros() + POLL_AFTER_US, Attempts::default()),producer.clone()));
         }
-        placement::Recovery::NotPlaced | placement::Recovery::NoIntent => { e.reconcile_at.remove(&id); }
+        placement::Recovery::NotPlaced | placement::Recovery::NoIntent => {
+            e.events.send(EngineEvent::OrderAnswered { bot_id: id });
+            e.reconcile_at.remove(&id);
+        }
     }
     Ok(())
 }
@@ -375,6 +391,7 @@ pub async fn step<F: VenueFactory>(e: &mut Engine<F>, clock: &dyn Clock) -> Resu
     e.stepped.clear();
     run_reversals(e, clock).await?;
     run_commands(e, clock).await?;
+    run_answers(e, clock).await?;
     run_api_orders(e, clock).await?;
     run_cancel_rereads(e, clock)?;
     run_polls(e, clock, &mut wake).await;
@@ -400,6 +417,7 @@ pub async fn step<F: VenueFactory>(e: &mut Engine<F>, clock: &dyn Clock) -> Resu
         }
     }
     run_rebalance_requests(e, &report.unreadable, clock).await?;
+    ask_owners(e, clock, &mut wake)?;
     // Every terminal sell fill this pass committed, once per bot (polling::apply_in noted it in the fill's transaction).
     for bot_id in polling::settled_sales(&e.primary)? { e.events.send(EngineEvent::SaleSettled { bot_id }); }
     // Polls queued during this pass (a placement, a recovered intent) must pull the wake in too.
@@ -1303,6 +1321,7 @@ async fn step_bot<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &dyn Clock
         let waiting = waiting_rows(&e.primary, id)?;
         let info_before = info_marker(&e.primary, id)?;
         let selling_before = bot.selling();
+        let unresolved = bot.rust_placement().is_some();
         // A17-4 item 2: judged before the tick, so the wake goes out whichever refusal the tick then returns.
         let ranking_wake = super::index::ranking_wake(&e.primary, &bot, clock.now(), &mut e.resyncs.ranking_sent)?;
         let ticked = tick::tick_recovering_for_run(&e.primary, &venue, &mut bot, clock, attempts, &mut recovered, &cx).await;
@@ -1318,6 +1337,7 @@ async fn step_bot<F: VenueFactory>(e: &mut Engine<F>, id: i64, clock: &dyn Clock
             run_reversals(e, clock).await?;
         }
         e.events.send(EngineEvent::OrderUpdated { bot_id: id });
+        if unresolved && model::load_bot(&e.primary, id).is_ok_and(|now| now.rust_placement().is_none()) { e.events.send(EngineEvent::OrderAnswered { bot_id: id }); }
         let committed = after_tick(e, id, &tick_start, last_tx, recovered, clock,&retry_producer);
         // The sweep's writes (polling::sweep), those committed before an error of it included.
         for tx in written_since(&e.primary, &waiting).unwrap_or_default() { e.events.send(EngineEvent::OrderWritten { bot_id: id, transaction_id: tx }); } // allow-swallow: what the page hears is display only; the tick's own outcome follows
@@ -1430,6 +1450,74 @@ pub async fn reconcile_idle_intents<F: VenueFactory>(e: &mut Engine<F>, clock: &
     Ok(())
 }
 
+
+/// A bot's open page gets the question about its unresolved order when it becomes due (placement::asked_from), once per
+/// order: a page is not redrawn while its owner types.
+fn ask_owners<F: VenueFactory>(e: &mut Engine<F>, clock: &dyn Clock, wake: &mut i64) -> Result<(), EngineError> {
+    let mut s = e.primary.prepare("SELECT id FROM bots WHERE json_type(transient_data, '$.rust_placement') = 'object' ORDER BY id")?;
+    let ids = s.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+    drop(s);
+    e.asked.retain(|id, _| ids.contains(id));
+    for id in ids {
+        // A bot this build cannot read is logged and skipped by the pass itself.
+        let Ok(Some((order, from))) = model::load_bot(&e.primary, id).and_then(|bot| placement::asked_from(&e.primary, &bot)) else { continue };
+        if clock.now() < from { *wake = (*wake).min(from.timestamp_micros()); continue; }
+        if e.asked.get(&id) == Some(&order) { continue; }
+        e.asked.insert(id, order);
+        // The signal marker gives way to the question.
+        for event in [EngineEvent::SignalMarkerChanged { bot_id: id }, EngineEvent::OrderAnswered { bot_id: id }] { e.events.send(event); }
+    }
+    Ok(())
+}
+
+/// Every owner's answer about an unresolved order (placement::queue_answer), between sends: one that settles nothing leaves
+/// its order as it was and says why in the bot's activity.
+pub async fn run_answers<F: VenueFactory>(e: &mut Engine<F>, clock: &dyn Clock) -> Result<(), EngineError> {
+    use placement::Settled;
+    let mut s = e.primary.prepare("SELECT id FROM bots WHERE json_type(transient_data, '$.rust_placement.answer') = 'object' ORDER BY id")?;
+    let ids = s.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?;
+    drop(s);
+    for id in ids {
+        if e.stopping() { break; }
+        let bot = match model::load_bot(&e.primary, id) {
+            Ok(bot) => bot,
+            Err(err) => { super::log(&format!("[engine] bot {id}: its answer could not be read: {err:?}")); continue }
+        };
+        let Some(answer) = placement::queued_answer(&bot) else {
+            super::log(&format!("[engine] bot {id}: its stored answer about its unresolved order says nothing; the owner is asked again"));
+            placement::forget_answer(&e.primary, id)?;
+            e.events.send(EngineEvent::OrderAnswered { bot_id: id });
+            continue;
+        };
+        let settled = match settle_answer(&e.primary, &e.factory, &e.cipher, id, &answer, false, clock).await {
+            Err(err @ (EngineError::Lease(_) | EngineError::Store(_))) => return Err(err),
+            Err(err) => { super::log(&format!("[engine] bot {id}: its order could not be settled as answered: {err:?}")); if answer.order_id.is_some() { Settled::Unread } else { Settled::Unreached } }
+            Ok(settled) => settled,
+        };
+        let refused = match settled {
+            Settled::Placed(tx) => {
+                let producer = model::load_bot(&e.primary, id).and_then(|bot| e.venue_for(&bot)).ok().and_then(|(_, producer)| producer);
+                e.polls.insert(tx, model::Produced::new((id, clock.now().timestamp_micros() + POLL_AFTER_US, Attempts::default()), producer));
+                e.events.send(EngineEvent::OrderRecorded { bot_id: id, transaction_id: tx });
+                None
+            }
+            Settled::NotPlaced | Settled::NotPlacedUnchecked => None,
+            Settled::Unreached => Some("order_answer_unreached"),
+            Settled::Unread | Settled::TooEarly => Some("order_answer_unread"),
+            Settled::Mismatch => Some("order_answer_mismatch"),
+            Settled::Gone => Some("order_answer_stale"),
+        };
+        match refused.map(|event| placement::drop_answer(&e.primary, id, &answer, event, clock.now())) {
+            Some(Err(err @ (EngineError::Lease(_) | EngineError::Store(_)))) => return Err(err),
+            Some(Err(err)) => super::log(&format!("[engine] bot {id}: its answer could not be put aside: {err:?}; retried at the next pass")),
+            Some(Ok(())) => {}
+            None => { e.reconcile_at.remove(&id); }
+        }
+        // The figures, the page's status and lines, the signal marker and the notice, in that order.
+        for event in [EngineEvent::OrderUpdated { bot_id: id }, EngineEvent::StatusChanged { bot_id: id }, EngineEvent::SignalMarkerChanged { bot_id: id }, EngineEvent::OrderAnswered { bot_id: id }] { e.events.send(event); }
+    }
+    Ok(())
+}
 
 /// A one-shot request is taken under the claim's lock. A surviving taken request belongs to a
 /// previous process: discard it, leaving any durable placement to the normal recovery loop.
