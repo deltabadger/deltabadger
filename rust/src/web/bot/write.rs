@@ -808,7 +808,12 @@ pub fn reverse(c: &Connection, cipher: &crate::crypto::Cipher, owner: i64, id: i
     if found.flatten().as_deref() != Some(class) { return Ok(Reversal::Missing); }
     let bot = model::load_bot(&tx, id)?;
     if engine_holds(&tx, &bot)? { return Ok(Reversal::InProgress); }
-    flip_in(&tx, &bot, now, Target::Rotate)?;
+    let turned = flip_in(&tx, &bot, now, Target::Rotate)?;
+    // The guard judges a stopped bot only when it starts; its page would not show what to turn back.
+    if turned.selling() && crate::venue::registry::buy_only(&model::exchange_type(&tx, &bot)?) {
+        tx.rollback()?;
+        return Ok(Reversal::Refused(format!("direction selling on {}", eligibility::ONLY_BUYS)));
+    }
     if let Err(refusal) = eligibility::guard(&tx, cipher, Some(id)) {
         tx.rollback()?;
         return Ok(Reversal::Refused(refusal.reason()));

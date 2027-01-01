@@ -253,7 +253,7 @@ pub(super) fn render(c: &Connection, s: &Subject, m: &Metrics, missing: &[String
     let in_flight = crate::engine::composition::in_flight(c, &engine_bot, now.utc()).map_err(|e| FiguresError::Data(format!("{e:?}")))?;
     // D-LIQUIDATION-ONE-LINE: an operation in flight no longer drops the links; bot--selling makes them inert from the
     // page's selling state, and the door refusal stays the backstop.
-    let may_sell = !matches!(status, 3 | 7);
+    let may_sell = !matches!(status, 3 | 7) && !s.bot.buys_only();
     let members: HashSet<i64> = c.prepare("SELECT asset_id FROM bot_index_assets WHERE bot_id=?1 AND in_index=1")?.query_map([s.bot.id], |r| r.get(0))?.collect::<Result<_,_>>()?;
     let mut rows = vec![];
     for (key, data) in &m.asset_values {

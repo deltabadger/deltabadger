@@ -524,7 +524,7 @@ fn details(c:&Connection,user:i64,id:i64,now:At)->Result<Read,WebError>{
                 }
             }
         }
-        if !held.is_empty(){lines.push(format!("Holdings (sellable with liquidate_exited_asset): {}",held.join(", ")));}
+        if !held.is_empty(){let sell=if s.bot.buys_only(){""}else{" (sellable with liquidate_exited_asset)"};lines.push(format!("Holdings{sell}: {}",held.join(", ")));}
         if !exited.is_empty(){lines.push(format!("Exited holdings: {}",exited.join(", ")));}
         (holdings,exited_holdings)=(json!(held),json!(exited));
         let offer=crate::engine::redeploy::offer(c,s,m).map_err(fail_fig)?;

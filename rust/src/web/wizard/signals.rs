@@ -21,7 +21,7 @@ use askama::Template;
 use axum::extract::{Extension, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 const ASSETS: &str = "/bots/signals/pick_buyable_asset";
@@ -184,11 +184,18 @@ pub async fn exchange_create(State(app): State<App>, Extension(ctx): Extension<C
     let Some(exchange) = field(&ctx, EXCHANGE_FIELD) else { return Ok(layout::bad_request()) };
     if crate::v2::blank(&exchange) { return exchange_render(&app, &ctx, StatusCode::UNPROCESSABLE_ENTITY).await }
     let (view, user, id) = (ctx.clone(), ctx.user().map_or(0, |u| u.id), super::to_i(&json!(exchange)));
-    let Some(picked) = app.db(move |c| Ok(super::picked(c, &view, user, id)?)).await? else { return Ok(layout::missing()) };
+    let Some((picked, buys_only)) = app.db(move |c| Ok(super::picked(c, &view, user, id)?.map(|p| Ok::<_, WebError>((p, buys_only(c, Some(id))?))).transpose()?)).await? else { return Ok(layout::missing()) };
     {
         let mut data = ctx.session.lock();
         config_mut(&mut data.bot_config).insert("exchange_id".into(), json!(exchange));
         if let Some(config) = data.bot_config.as_mut() { super::keep_pick(config, picked); }
+        // A sell rule made for another exchange does not come along; with no rule left the last step begins with the default one.
+        if let Some(config) = data.bot_config.as_mut().and_then(Value::as_object_mut).filter(|_| buys_only) {
+            if let Some(rules) = config.get_mut("signals").and_then(Value::as_array_mut) {
+                rules.retain(|rule| rule["direction"] != "sell");
+                if rules.is_empty() { config.remove("signals"); }
+            }
+        }
     }
     Ok(redirect(&ctx, KEY_NEW))
 }
@@ -221,6 +228,12 @@ struct Rule { sell: bool, percentage: bool, amount: Option<BigDec>, enabled: boo
 impl Rule {
     /// BotSignal's validations: amount present and above 0, and at most 100 for a percentage.
     fn valid(&self) -> bool { self.amount.as_ref().is_some_and(|a| a.is_positive() && (!self.percentage || *a <= BigDec::from_i64(100))) }
+}
+
+/// Whether the exchange picked only buys (`registry::buy_only`).
+fn buys_only(c: &Connection, exchange: Option<i64>) -> Result<bool, WebError> {
+    let class: Option<String> = c.query_row("SELECT type FROM exchanges WHERE id IS ?1", [exchange], |r| r.get(0)).optional()?.flatten();
+    Ok(class.as_deref().is_some_and(crate::venue::registry::buy_only))
 }
 
 /// The default rule: buy for 100 of the quote.
@@ -262,7 +275,7 @@ struct RuleView { sell: bool, percentage: bool, enabled: bool, amount: Option<St
 
 #[derive(Template)]
 #[template(path = "wizard/signals/_settings.html")]
-struct Settings<'a> { v: &'a Ctx, csrf: &'a str, base: Pill, quote: Pill, quote_symbol: String, rules: Vec<RuleView>, several: bool, add_url: String }
+struct Settings<'a> { v: &'a Ctx, csrf: &'a str, base: Pill, quote: Pill, quote_symbol: String, rules: Vec<RuleView>, several: bool, sells: bool, add_url: String }
 
 /// bots/signals/_settings of the bot not saved yet: its pair and the rules of the session.
 fn settings(c: &Connection, ctx: &Ctx, csrf: &str, config: Option<&Value>, rules: &[Rule]) -> Result<String, WebError> {
@@ -282,7 +295,7 @@ fn settings(c: &Connection, ctx: &Ctx, csrf: &str, config: Option<&Value>, rules
     }).collect();
     let quote_pill = Pill { class: "ticker", pill: String::new(), symbol: quote.as_ref().and_then(|a| a.symbol.clone()), id: quote.as_ref().map(|a| a.id) };
     Ok(Settings { v: ctx, csrf, base: pill(&base)?, quote: quote_pill, quote_symbol, rules: views,
-                  several: rules.len() > 1, add_url: ctx.path(&format!("{CONFIRM}/add_signal")) }.render()?)
+                  several: rules.len() > 1, sells: !buys_only(c, exchange_id(config))?, add_url: ctx.path(&format!("{CONFIRM}/add_signal")) }.render()?)
 }
 
 #[derive(Template)]

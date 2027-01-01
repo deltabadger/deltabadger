@@ -177,7 +177,7 @@ fn buy_only_work(c: &Connection, bot: &Bot, r: &mut Vec<Reason>) -> Result<(), E
     }
     Ok(())
 }
-const ONLY_BUYS: &str = "an exchange this build only buys on";
+pub(crate) const ONLY_BUYS: &str = "an exchange this build only buys on";
 fn only_buys(setting: &str) -> Reason { why(Kind::Feature(Feature::Setting(setting.into())), format!("{setting} on {ONLY_BUYS}")) }
 fn buy_only(c: &Connection, bot: &Bot) -> Result<bool, EngineError> {
     let exchange: Option<String> = c.query_row("SELECT type FROM exchanges WHERE id = ?1", [bot.exchange_id], |r| r.get(0)).optional()?;

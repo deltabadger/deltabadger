@@ -894,6 +894,12 @@ impl Bot {
         match self.kind { Kind::Basket => "bots_dca_multi_asset", Kind::Index => "bots_dca_index", Kind::Signal => "bots_signal" }
     }
 
+    /// Its exchange only buys (`registry::buy_only`): what sells, waits on a price or rebalances is not shown.
+    pub fn buys_only(&self) -> bool { crate::venue::registry::buy_only(&self.exchange.class) }
+
+    /// Whether the rules that read candles (all but the price rule) run on its exchange. An exchange without a row keeps its page.
+    pub fn candle_rules(&self) -> bool { crate::venue::registry::row(&self.exchange.class).is_none_or(|r| r.condition_candles) }
+
     pub fn working(&self) -> bool {
         BOT_WORKING.contains(&self.status)
     }

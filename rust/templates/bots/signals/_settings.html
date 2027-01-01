@@ -29,11 +29,11 @@
       <div class="toggle-group__info">
         <div class="toggle-group__info__label">
           <div class="conversational conversational--small" data-controller="form--select-toggle">
-            <div class="sinput sinput--select {% if working %}sinput--disabled{% endif %}">
+            {% if sells %}<div class="sinput sinput--select {% if working %}sinput--disabled{% endif %}">
               {% if rule.sell %}{{ v.t("bot.sell")|safe }}{% else %}{{ v.t("bot.buy")|safe }}{% endif %}
               <select data-action="change-&gt;form--submit#submit"{% if working %} disabled="disabled"{% endif %} name="bot_signal[direction]" id="bot_signal_direction"><option{% if !rule.sell %} selected="selected"{% endif %} value="buy">{{ v.t("bot.buy")|safe }}</option>
 <option{% if rule.sell %} selected="selected"{% endif %} value="sell">{{ v.t("bot.sell")|safe }}</option></select>
-            </div>
+            </div>{% else %}<span>{{ v.t("bot.buy")|safe }}</span>{% endif %}
             <span>{{ v.t("bot.signal.for")|safe }}</span>
             <div class="ticker-input ticker-input--autoscale" data-controller="form--select-display">
 {% if hide_money && working && !rule.percentage %}

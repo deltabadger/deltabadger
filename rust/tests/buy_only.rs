@@ -500,3 +500,307 @@ async fn alpacas_pairs_are_not_written_from_a_brokers_listing() {
     assert!(list(&b, &[("202", "AAPL", None)]).await.is_err());
     assert_eq!(pair(&b, b.aapl), ("101".into(), true));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The pages: what the engine refuses on a buy-only exchange is not shown there, and is on Alpaca.
+
+const BOTH: [(&str, bool); 2] = [("Exchanges::TestBroker", false), ("Exchanges::Alpaca", true)];
+const STREAM: &[(&str, &str)] = &[("origin", "http://localhost:3000"), ("accept", "text/vnd.turbo-stream.html, text/html")];
+
+/// An install whose stock exchange is `class`, and its owner's browser; `wizard` is the wizard's state in the session.
+fn site(class: &str, wizard: Option<Value>) -> (Broker, App, web::Browser) {
+    use deltabadger::web::{csrf, figure::loading::Source, session};
+    let b = broker();
+    let c = b.c();
+    c.execute("UPDATE exchanges SET type = ?1", [class]).unwrap();
+    c.execute("UPDATE users SET confirmed_at = created_at, setup_completed = 1, wash_sale_enabled = 0", []).unwrap();
+    let app = b.app().with_figure_source(Source::Script(json!({}))).unwrap();
+    let hash: String = c.query_row("SELECT encrypted_password FROM users WHERE id = ?1", [b.s.user_id], |r| r.get(0)).unwrap();
+    let token = csrf::new_token();
+    let data = session::SessionData { user: Some((b.s.user_id, hash.chars().take(29).collect())), csrf: Some(token.clone()), bot_config: wizard, ..Default::default() };
+    let browser = web::Browser { cookie: Some(session::seal(&app.keys.session, &data, app.now())), page: Some(format!("<meta name=\"csrf-token\" content=\"{}\">", csrf::masked(&token))) };
+    (b, app, browser)
+}
+fn stopped() -> BotSpec { BotSpec { status: 2, ..weekly() } }
+fn pair_bot(b: &Broker, spec: BotSpec) -> i64 { seed::insert_bot(b.c(), &b.s, &spec.weights(&[(b.aapl, 0.5), (b.msft, 0.5)])) }
+fn index(b: &Broker) -> i64 {
+    seed::insert_index(b.c(), "nasdaq-100", &["AAPL.US", "MSFT.US"], &json!({ "AAPL.US": 5e12, "MSFT.US": 3e12 }));
+    let id = seed::index_bot(b.c(), &b.s, "nasdaq-100", 2, 0.0, false);
+    b.c().execute("UPDATE bots SET status = 2 WHERE id = ?1", [id]).unwrap();
+    id
+}
+fn group(b: &Broker) -> i64 {
+    let id = index(b);
+    b.c().execute("UPDATE bots SET status = 3 WHERE id = ?1", [id]).unwrap();
+    seed::insert_bot(b.c(), &b.s, &stopped().with("allocations", json!({}))
+        .with("index_groups", json!([{ "index_type": "category", "index_category_id": "nasdaq-100", "num_coins": 2, "allocation_flattening": 0.0, "weight": 1.0 }])))
+}
+fn signals(b: &Broker) -> i64 {
+    let (id, _) = b.signal_bot(0);
+    b.c().execute("UPDATE bots SET status = 2 WHERE id = ?1", [id]).unwrap();
+    b.c().execute("INSERT INTO bot_signals (bot_id, direction, amount_type, amount, enabled, token, created_at, updated_at) VALUES (?1, 1, 0, '7', 0, 'sells', ?2, ?2)", params![id, T]).unwrap();
+    id
+}
+/// The page of each of these bots: `control` is on it on Alpaca and not on the test broker; `kept` is on both.
+async fn only_on_alpaca(control: &str, kept: &str, bots: &[fn(&Broker) -> i64]) {
+    for (class, shown) in BOTH {
+        for (n, make) in bots.iter().enumerate() {
+            let (b, app, mut browser) = site(class, None);
+            let id = make(&b);
+            let page = browser.get(&app, &format!("/bots/{id}")).await;
+            assert_eq!(page.status, 200, "{class} bot {n}: {}", page.body.chars().take(600).collect::<String>());
+            assert!(page.body.contains(kept), "{class} bot {n}: {kept} is there");
+            assert_eq!(page.body.contains(control), shown, "{class} bot {n}: {control}");
+        }
+    }
+}
+const AMOUNT: &str = "[quote_amount]";
+fn one(b: &Broker) -> i64 { b.bot(stopped()) }
+fn two(b: &Broker) -> i64 { pair_bot(b, stopped()) }
+fn running(b: &Broker) -> i64 { b.bot(weekly()) }
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_page_has_no_switch_to_selling() { only_on_alpaca("class=\"reverse-toggle", AMOUNT, &[one, two, group, running]).await }
+#[tokio::test(flavor = "current_thread")]
+async fn the_page_has_no_limit_orders() { only_on_alpaca("[limit_ordered]", AMOUNT, &[one, two, group, index]).await }
+#[tokio::test(flavor = "current_thread")]
+async fn the_page_has_no_rebalancing() { only_on_alpaca("[rebalance_enabled]", AMOUNT, &[two, group, index]).await }
+#[tokio::test(flavor = "current_thread")]
+async fn no_rule_of_the_page_turns_to_selling() { only_on_alpaca("value=\"flip\"", "[price_limited]", &[one, two, group]).await }
+#[tokio::test(flavor = "current_thread")]
+async fn the_page_has_no_rule_that_needs_candles() {
+    for rule in ["[price_drop_limited]", "[moving_average_limited]", "[indicator_limited]"] { only_on_alpaca(rule, "[price_limited]", &[one, two, group, index]).await; }
+}
+#[tokio::test(flavor = "current_thread")]
+async fn a_signal_bots_page_has_no_sell_rule() {
+    only_on_alpaca("/hook/sells", "/hook/tok-", &[signals]).await;
+    only_on_alpaca("bot_signal[direction]", "bot_signal[amount]", &[signals]).await;
+    only_on_alpaca("[sell_price_limited]", "[price_limited]", &[signals]).await;
+}
+
+/// The answer to a save redraws the same forms.
+#[tokio::test(flavor = "current_thread")]
+async fn a_redraw_does_not_bring_them_back() {
+    for (class, shown) in BOTH {
+        let (b, app, mut browser) = site(class, None);
+        let id = two(&b);
+        let answer = browser.send(&app, "PATCH", &format!("/bots/{id}"), Some(&[("bots_dca_multi_asset[quote_amount]", "70")]), web::Csrf::Header, STREAM).await;
+        assert!(answer.status == 200 && answer.body.contains(AMOUNT), "{class}: {} {}", answer.status, answer.body);
+        for control in ["reverse-toggle", "[limit_ordered]", "[rebalance_enabled]", "value=\"flip\"", "[indicator_limited]"] { assert_eq!(answer.body.contains(control), shown, "{class}: {control}"); }
+        let id = signals(&b);
+        let answer = browser.send(&app, "POST", &format!("/bots/{id}/bot_signals"), Some(&[]), web::Csrf::Header, STREAM).await;
+        assert!(answer.status == 200 && answer.body.contains("bot_signal[amount]"), "{class}: {} {}", answer.status, answer.body);
+        for control in ["/hook/sells", "bot_signal[direction]", "[sell_price_limited]"] { assert_eq!(answer.body.contains(control), shown, "{class}: {control}"); }
+    }
+}
+
+/// A stopped AAPL and MSFT bot that holds AAPL and a share it dropped, and has money from a past sale.
+fn holder(b: &Broker) -> i64 {
+    let c = b.c();
+    let id = pair_bot(b, stopped());
+    deltabadger::engine::basket::refresh_composition(c, &model::load_bot(c, id).unwrap(), at("2026-09-01T09:00:00Z")).unwrap().unwrap();
+    let (nvda, _) = seed::add_alpaca_stock(c, &b.s, "NVDA");
+    let tx = |asset: i64, symbol: &str, n: &str, time: &str| seed::insert_stock_tx(c, &b.s, id, asset, symbol, &TxSpec { status: 0, external_status: Some(2), external_id: Some(n.into()), order_type: 0,
+        amount: Some("1"), quote_amount: Some("200"), price: Some("200"), quote_amount_exec: Some("200"), amount_exec: Some("1"), created_at: time.into() });
+    tx(b.aapl, "AAPL", "H1", "2026-08-25 14:00:01");
+    tx(nvda, "NVDA", "H2", "2026-08-25 14:00:02");
+    tx(nvda, "NVDA", "H3", "2026-08-25 14:00:03");
+    let sold = tx(nvda, "NVDA", "H4", "2026-08-25 14:00:04");
+    c.execute("UPDATE transactions SET side = 1, transaction_type = 'LIQUIDATION' WHERE id = ?1", [sold]).unwrap();
+    id
+}
+
+#[test]
+fn the_figures_have_no_sell_link_and_no_offer_to_reinvest() {
+    for (class, shown) in BOTH {
+        let (b, ..) = site(class, None);
+        let id = holder(&b);
+        let trade = |p: i64| json!({ "latestTrade": { "p": p } });
+        let market = deltabadger::figures::scripted::Scripted::new(&json!({ "GET data.alpaca.markets/v2/stocks/snapshots": { "body": { "AAPL": trade(200), "MSFT": trade(400), "NVDA": trade(200) } } }), None);
+        let panel = deltabadger::web::figure::metrics_panel(b.c(), id, &market, deltabadger::figures::at::At::from_sql("2026-09-01 14:00:00").unwrap(), "en", "").unwrap();
+        assert!(panel.contains("AAPL") && panel.contains("NVDA"), "{class}: {panel}");
+        for control in ["/liquidation/new", "redeploy-prompt"] { assert_eq!(panel.contains(control), shown, "{class}: {control}: {panel}"); }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn no_dialog_sells_or_offers_to_reinvest() {
+    for (class, shown) in BOTH {
+        let (b, app, mut browser) = site(class, None);
+        let id = holder(&b);
+        let sale = browser.get(&app, &format!("/bots/{id}/liquidation/new?symbol=AAPL")).await;
+        assert_eq!((sale.status == 200, sale.body.contains(&format!("/bots/{id}/liquidation?"))), (shown, shown), "{class}: {}", sale.status);
+        let split = browser.get(&app, &format!("/bots/split/new?ids%5B%5D={id}")).await;
+        assert_eq!((split.status, split.body.contains(&format!("/bots/{id}/redeploy"))), (200, shown), "{class}: {}", split.body);
+    }
+}
+
+/// The wash-sale question is for a bot that can sell.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bot_that_cannot_sell_asks_no_wash_sale_question() {
+    for (class, shown) in BOTH {
+        let (b, app, mut browser) = site(class, None);
+        b.c().execute("UPDATE users SET wash_sale_enabled = NULL", []).unwrap();
+        let id = holder(&b);
+        let page = browser.get(&app, &format!("/bots/{id}")).await;
+        assert_eq!((page.status, page.body.contains("wash_sale_prompt/new")), (200, shown), "{class}");
+    }
+}
+
+/// get_bot_details names the tools that sell or reinvest only where the bot can.
+#[test]
+fn the_api_names_no_tool_the_bot_cannot_use() {
+    for (class, shown) in BOTH {
+        let (b, app, _) = site(class, None);
+        let id = holder(&b);
+        let deltabadger::web::mcp::tools::Called::Done(answer) = deltabadger::web::mcp::reads::plan(b.c(), &app, b.s.user_id, "get_bot_details", &json!({ "bot_id": id })).unwrap() else { panic!("details ask no exchange") };
+        let text = answer.to_string();
+        assert!(text.contains("Holdings") && text.contains("AAPL"), "{class}: {text}");
+        for tool in ["liquidate_exited_asset", "answer_redeploy_offer"] { assert_eq!(text.contains(tool), shown, "{class}: {tool}: {text}"); }
+    }
+}
+
+/// The signal wizard: no direction to pick, and a sell rule made for another exchange does not come along.
+#[tokio::test(flavor = "current_thread")]
+async fn the_signal_wizard_offers_no_sell_rule() {
+    for (class, shown) in BOTH {
+        let (seeded, ..) = site(class, None); // the same ids in every install
+        let (exchange, aapl, quote) = (seeded.s.exchange_id, seeded.aapl, seeded.s.quote);
+        let config = json!({ "exchange_id": exchange.to_string(), "settings": { "base_asset_id": aapl, "quote_asset_id": quote },
+                             "signals": [{ "direction": "sell", "amount": 7, "enabled": true }, { "direction": "buy", "amount": 9, "enabled": true }] });
+        let (_b, app, mut browser) = site(class, Some(config));
+        let picked = browser.send(&app, "POST", "/bots/signals/pick_exchange", Some(&[("bots_signal[exchange_id]", &exchange.to_string())]), web::Csrf::Header, STREAM).await;
+        assert!(picked.status < 400, "{class}: {} {}", picked.status, picked.body);
+        let page = browser.get(&app, "/bots/signals/confirm_settings/new").await;
+        assert!(page.status == 200 && page.body.contains("name=\"amount\"") && page.body.contains("value=\"9"), "{class}: {} {}", page.status, page.body);
+        assert_eq!((page.body.contains("name=\"direction\""), page.body.contains("value=\"7")), (shown, shown), "{class}");
+    }
+}
+
+/// Adds the test broker beside Alpaca, with its own pairs and key.
+fn second_exchange(b: &Broker) -> i64 {
+    let c = b.c();
+    for (table, place) in [("exchanges", "type = 'Exchanges::TestBroker', name = 'Test Broker'"), ("tickers", "exchange_id = (SELECT max(id) FROM exchanges)"), ("api_keys", "exchange_id = (SELECT max(id) FROM exchanges)")] {
+        c.execute_batch(&format!("CREATE TEMP TABLE copy AS SELECT * FROM {table}; UPDATE copy SET id = id + 1000, {place}; INSERT INTO {table} SELECT * FROM copy; DROP TABLE copy;")).unwrap();
+    }
+    c.query_row("SELECT max(id) FROM exchanges", [], |r| r.get(0)).unwrap()
+}
+/// A stopped bot with every one of them on.
+fn everything() -> BotSpec {
+    let mut spec = stopped().with("limit_ordered", json!(true)).with("limit_order_pcnt_distance", json!(0.01)).with("rebalance_enabled", json!(true)).with("rebalance_threshold", json!(0.05))
+        .with("price_limited", json!(true)).with("price_limit", json!(150)).with("price_limit_action", json!("start_selling"));
+    for rule in ["price_drop_limited", "moving_average_limited", "indicator_limited"] { spec = spec.with(rule, json!(true)).with(&format!("sell_{rule}"), json!(true)); }
+    spec
+}
+async fn switch(app: &App, browser: &mut web::Browser, key: &str, id: i64, exchange: i64, also: &[(&str, &str)]) -> web::Answer {
+    let exchange = exchange.to_string();
+    let mut form = vec![(format!("{key}[exchange_id]"), exchange)];
+    form.extend(also.iter().map(|(k, v)| (format!("{key}[{k}]"), v.to_string())));
+    let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    browser.send(app, "PATCH", &format!("/bots/{id}"), Some(&form), web::Csrf::Header, STREAM).await
+}
+
+/// A bot moved to a buy-only exchange takes none of them along: it can start there. Moved back, they are off and shown.
+#[tokio::test(flavor = "current_thread")]
+async fn a_move_to_a_buy_only_exchange_switches_them_off() {
+    let (b, app, mut browser) = site("Exchanges::Alpaca", None);
+    let id = pair_bot(&b, everything());
+    let to = second_exchange(&b);
+    let answer = switch(&app, &mut browser, "bots_dca_multi_asset", id, to, &[]).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let bot = model::load_bot(b.c(), id).unwrap();
+    assert_eq!(bot.exchange_id, to);
+    b.c().execute("UPDATE bots SET status = 1 WHERE id = ?1", [id]).unwrap();
+    assert_eq!(b.reasons(id), Vec::<String>::new());
+    b.c().execute("UPDATE bots SET status = 2 WHERE id = ?1", [id]).unwrap();
+    assert!(!answer.body.contains("[limit_ordered]"), "redrawn without them");
+    let back = switch(&app, &mut browser, "bots_dca_multi_asset", id, b.s.exchange_id, &[]).await;
+    assert!(back.status == 200 && back.body.contains("[limit_ordered]") && back.body.contains("value=\"flip\""), "{}", back.body);
+    assert_eq!(model::load_bot(b.c(), id).unwrap().settings["limit_ordered"], json!(false));
+}
+
+/// A bot that sells is not turned into one that buys: the move is refused, and the page it stays on has the switch.
+#[tokio::test(flavor = "current_thread")]
+async fn a_selling_bot_does_not_move_to_a_buy_only_exchange() {
+    let (b, app, mut browser) = site("Exchanges::Alpaca", None);
+    let id = b.bot(stopped().with("direction", json!("selling")).with("sell_denomination", json!("quote")).with("sell_quote_amount", json!(10)).with("sell_interval", json!("week")));
+    let to = second_exchange(&b);
+    let answer = switch(&app, &mut browser, "bots_dca_multi_asset", id, to, &[]).await;
+    assert!(answer.status == 422 && answer.body.contains("Switch the bot back to buying first."), "{} {}", answer.status, answer.body);
+    assert_eq!(model::load_bot(b.c(), id).unwrap().exchange_id, b.s.exchange_id);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_signal_bot_moved_to_a_buy_only_exchange_keeps_no_sell_rule_on() {
+    let (b, app, mut browser) = site("Exchanges::Alpaca", None);
+    let id = signals(&b);
+    b.c().execute("UPDATE bot_signals SET enabled = 1", []).unwrap();
+    let to = second_exchange(&b);
+    let answer = switch(&app, &mut browser, "bots_signal", id, to, &[]).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let on: Vec<(i64, bool)> = b.c().prepare("SELECT direction, enabled FROM bot_signals WHERE bot_id = ?1 ORDER BY direction").unwrap().query_map([id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+    assert_eq!(on, [(0, true), (1, false)]);
+    b.c().execute("UPDATE bots SET status = 1 WHERE id = ?1", [id]).unwrap();
+    assert_eq!(b.reasons(id), Vec::<String>::new());
+}
+
+/// What a page drawn before the move still posts: a stopped bot is not set to sell where nothing would show it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stale_page_cannot_set_a_buy_only_bot_to_sell() {
+    for (class, taken) in BOTH {
+        let (b, app, mut browser) = site(class, None);
+        let id = one(&b);
+        browser.send(&app, "POST", &format!("/bots/{id}/reverse"), Some(&[]), web::Csrf::Header, STREAM).await;
+        assert_eq!(model::load_bot(b.c(), id).unwrap().selling(), taken, "{class}");
+        let id = signals(&b);
+        let rule: i64 = b.c().query_row("SELECT id FROM bot_signals WHERE bot_id = ?1 AND direction = 0", [id], |r| r.get(0)).unwrap();
+        browser.send(&app, "PATCH", &format!("/bots/{id}/bot_signals/{rule}"), Some(&[("bot_signal[direction]", "sell")]), web::Csrf::Header, STREAM).await;
+        assert_eq!(b.c().query_row("SELECT direction FROM bot_signals WHERE id = ?1", [rule], |r| r.get::<_, i64>(0)).unwrap() == 1, taken, "{class}");
+    }
+}
+
+/// An index bot and the API move the same way.
+#[tokio::test(flavor = "current_thread")]
+async fn an_index_bot_and_an_api_move_switch_them_off_too() {
+    for api in [false, true] {
+        let (b, app, mut browser) = site("Exchanges::Alpaca", None);
+        let id = index(&b);
+        b.c().execute("UPDATE bots SET settings = json_set(settings, '$.limit_ordered', json('true'), '$.limit_order_pcnt_distance', 0.01, '$.rebalance_enabled', json('true'), '$.rebalance_threshold', 0.05) WHERE id = ?1", [id]).unwrap();
+        let to = second_exchange(&b);
+        if api {
+            let res = bot_api::write_result(bot_api::bot_write(b.c(), &app, b.s.user_id, id, Write::Settings, &ActionParams::from_mcp(json!({ "exchange_id": to })).unwrap()).unwrap());
+            assert_eq!(res.code, None, "{}", res.message);
+        } else {
+            let answer = switch(&app, &mut browser, "bots_dca_index", id, to, &[]).await;
+            assert_eq!(answer.status, 200, "{}", answer.body);
+        }
+        let bot = model::load_bot(b.c(), id).unwrap();
+        assert_eq!((bot.exchange_id, &bot.settings["limit_ordered"], &bot.settings["rebalance_enabled"]), (to, &json!(false), &json!(false)), "api {api}");
+    }
+}
+
+/// A save that switches one of them on itself is refused and nothing of it is kept, on a stopped bot too.
+#[tokio::test(flavor = "current_thread")]
+async fn a_save_that_switches_one_on_is_refused() {
+    for (class, taken) in BOTH {
+        let (b, app, mut browser) = site(class, None);
+        let id = two(&b);
+        for (field, value) in [("limit_ordered", "1"), ("rebalance_enabled", "1"), ("indicator_limited", "1"), ("price_limit_mode", "flip")] {
+            let answer = browser.send(&app, "PATCH", &format!("/bots/{id}"), Some(&[(&format!("bots_dca_multi_asset[{field}]"), value)]), web::Csrf::Header, STREAM).await;
+            assert_eq!(answer.status, if taken { 200 } else { 422 }, "{class} {field}: {}", answer.body);
+        }
+        let settings = model::load_bot(b.c(), id).unwrap().settings;
+        assert_eq!((settings["limit_ordered"] == true, settings["price_limit_action"] == "start_selling"), (taken, taken), "{class}");
+    }
+}
+
+/// A wizard that passed an exchange with limit orders only leaves no limit orders on a buy-only one.
+#[test]
+fn a_wizard_leaves_no_limit_orders_from_another_exchange() {
+    for (class, kept) in BOTH {
+        let (b, ..) = site(class, None);
+        let mut config = json!({ "exchange_id": b.s.exchange_id, "settings": { "limit_ordered": true } });
+        deltabadger::web::wizard::create::lock_limit_orders(b.c(), &mut config).unwrap();
+        assert_eq!(config["settings"]["limit_ordered"], json!(kept), "{class}");
+    }
+}

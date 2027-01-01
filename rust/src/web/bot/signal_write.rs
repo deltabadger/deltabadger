@@ -211,6 +211,8 @@ fn rule_inner(c: &Connection, ctx: &Ctx, owner: i64, id: i64, op: RuleOp, params
                 amount = BigDec::parse(&text).ok();
                 amount_text = Some(text);
             }
+            // A page drawn before the bot moved to an exchange that only buys: no sell rule is made there.
+            if sell && !current.sell && bot.buys_only() { return Ok(Answer::RecordInvalid); }
             // validates :amount, presence, numericality > 0, and <= 100 for a percentage.
             let Some(new_amount) = amount.filter(|a| a.is_positive() && (!percentage || *a <= BigDec::from_i64(100))) else { return Ok(Answer::RecordInvalid) };
             if null_amount_type { return Err(WebError::Config(format!("bot_signals {}: amount_type may not be null", current.id))); }
@@ -448,6 +450,9 @@ fn settings_core(tx: &Connection, ctx: &Ctx, owner: i64, bot: &Bot, fields: &Map
     draft.candidate.settings.clone_from(&draft.raw_settings);
     draft.callback_zone = zone.map(str::to_string);
     draft.parse_signal(fields, ctx.now)?;
+    if let Some((e, _)) = &new_exchange { draft.candidate.exchange.class = tx.query_row("SELECT coalesce(type, '') FROM exchanges WHERE id = ?1", [e], |r| r.get(0))?; }
+    draft.switch_off_unsupported(fields);
+    let buys_only = draft.candidate.buys_only();
     draft.validate_signal(tx, ctx.locale)?;
     errors.extend(draft.errors.iter().cloned());
     let effects = draft.save_effects(tx, ctx.now)?;
@@ -458,6 +463,8 @@ fn settings_core(tx: &Connection, ctx: &Ctx, owner: i64, bot: &Bot, fields: &Map
         if let Some(label) = label.as_ref().filter(|_| label_changed) { tx.execute("UPDATE bots SET label = ?1 WHERE id = ?2", (label, id))?; }
         if let Some((e, _)) = &new_exchange {
             tx.execute("UPDATE bots SET exchange_id = ?1 WHERE id = ?2", (e, id))?;
+            // Its page shows no sell rule there, and the engine refuses one that is on.
+            if buys_only { tx.execute("UPDATE bot_signals SET enabled = 0, updated_at = ?1 WHERE bot_id = ?2 AND direction = 1 AND enabled = 1", (&now, id))?; }
         }
         // #710: on the posted account, or its new exchange's number 1; what it placed keeps its own account, and its waiting
         // orders there are cancelled in the bot (engine::polling::left_orders).

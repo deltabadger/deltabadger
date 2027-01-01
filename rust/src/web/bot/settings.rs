@@ -423,6 +423,7 @@ impl Forms<'_> {
         let flips = crate::engine::conditions::TRIGGERS.iter().find(|(_, prefix)| *prefix == rule)
             .is_none_or(|(r, _)| crate::engine::conditions::support(self.bot.kind, *r, self.selling(), flip) != crate::engine::conditions::Support::Inapplicable);
         let side = self.side();
+        let flips = flips && !self.bot.buys_only();
         let options = tokens.iter().filter(|token| flips || **token != "flip").map(|token| (i18n::text(self.ctx.locale, &format!("bot.settings.trigger_mode.{token}_{side}"), &[]), token.to_string())).collect();
         let keys = self.k(rule);
         let current = if matches!(self.bot.text(&format!("{keys}_action")), Some("start_selling" | "start_buying")) { "flip" }
@@ -513,6 +514,7 @@ impl Forms<'_> {
 
     /// The rest of a basket's conditions, after its price rule (`out`).
     fn other_conditions<'a>(&self, subjects: impl Fn(&str) -> &'a [(String, String)], mut out: String) -> String {
+        if !self.bot.candle_rules() { return out; }
         let (bot, locale) = (self.bot, self.ctx.locale);
         let k = |name: &str| self.k(name);
         let side = self.side();
@@ -664,6 +666,8 @@ struct Slider {
 #[derive(Template)]
 #[template(path = "bots/settings/_main_basket.html")]
 struct BasketMain<'a> {
+    /// Its exchange sells (Bot::buys_only): the direction control is drawn.
+    sells: bool,
     v: &'a Ctx,
     csrf: &'a str,
     path: &'a str,
@@ -704,6 +708,8 @@ pub(super) struct Coin {
 #[derive(Template)]
 #[template(path = "bots/settings/_main_index.html")]
 struct IndexMain<'a> {
+    /// As BasketMain's.
+    sells: bool,
     v: &'a Ctx,
     csrf: &'a str,
     path: &'a str,
@@ -866,6 +872,7 @@ pub(super) fn sliders(c: &Connection, locale: &str, view: &Bot) -> Result<Slider
 fn index_main(c: &Connection, forms: &Forms, view: &Bot, sentence: Sentence, lone_extras: String) -> Result<String, WebError> {
     let Sliders { frozen, num_coins, max_coins, num_coins_progress, flattening, flattening_progress, coins, fewer_note } = sliders(c, forms.ctx.locale, view)?;
     Ok(IndexMain {
+        sells: !view.buys_only(),
         v: forms.ctx, csrf: forms.csrf, path: &forms.path, locked: view.working(), frozen, quote: sentence.quote, quote_asset_id: sentence.quote_asset_id, amount_field: sentence.amount_field, interval_words: sentence.interval_words, interval_select: sentence.interval_select,
         field: view.param_key().to_string(), field_id: view.param_key().to_string(), labelled: sentence.grouped, lone_extras,
         sell: sentence.sell, grouped: sentence.grouped, reverse_confirm: sentence.reverse_confirm,
@@ -1022,6 +1029,7 @@ pub fn column(c: &Connection, forms: &Forms) -> Result<String, WebError> {
                 let composition_locked = bot.working() || bot.rebalance_pending();
                 let ingredients = if grouped { bot.ingredient_count() } else { bot.base_assets.len() };
                 out.push_str(&BasketMain {
+                    sells: !bot.buys_only(),
                     v: ctx, csrf: forms.csrf, path: &forms.path, locked: bot.working(), composition_locked,
                     weights_locked: composition_locked || bot.market_cap_weighted(), quote, quote_asset_id, amount_field, interval_words, interval_select, lone,
                     reverse_confirm: bot.has_regular_waiting_orders.then(|| i18n::text(ctx.locale, "bot.reverse_confirm", &[])), sell,
@@ -1040,7 +1048,8 @@ pub fn column(c: &Connection, forms: &Forms) -> Result<String, WebError> {
             }
             // Smart Intervals splits a buy, or a sale of N base; a sale for N quote has no split.
             if !bot.sells_quote_amount() { out.push_str(&format!("    {}\n", forms.smart_intervals())); }
-            out.push_str(&format!("  {}\n  {}\n", forms.limit_orders(), forms.starting_time()?));
+            if !bot.buys_only() { out.push_str(&format!("  {}\n", forms.limit_orders())); }
+            out.push_str(&format!("  {}\n", forms.starting_time()?));
             // BotHelper#base_select_options and #ticker_select_options.
             let mut members: Vec<(String, String)> = bot.composition_tickers().iter().map(|ticker| (ticker.base_symbol.clone().unwrap_or_default(), ticker.id.to_string())).collect();
             members.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1049,13 +1058,15 @@ pub fn column(c: &Connection, forms: &Forms) -> Result<String, WebError> {
             out.push_str(&if bot.grouped() { grouped_conditions(c, forms, &members)? } else { forms.conditions(&members, &pairs) });
             // While selling the cap counts base, which only a one-asset basket has a single one of.
             if !bot.selling() || bot.one_asset() { out.push_str(&format!("    {}\n", forms.amount_limit(c)?)); }
-            if !bot.one_asset() && !bot.selling() { out.push_str(&format!("    {}\n", forms.rebalance())); }
+            if !bot.one_asset() && !bot.selling() && !bot.buys_only() { out.push_str(&format!("    {}\n", forms.rebalance())); }
         }
         Kind::Index => {
             out.push_str(&index_main(c, forms, bot, Sentence { quote, quote_asset_id, amount_field, interval_words, interval_select, sell: 0, grouped: false, reverse_confirm: None }, String::new())?);
-            out.push_str(&format!("\n  {}\n  {}\n  {}\n", forms.smart_intervals(), forms.limit_orders(), forms.starting_time()?));
+            out.push_str(&format!("\n  {}\n", forms.smart_intervals()));
+            if !bot.buys_only() { out.push_str(&format!("  {}\n", forms.limit_orders())); }
+            out.push_str(&format!("  {}\n", forms.starting_time()?));
             out.push_str(&index_rules(c, forms)?);
-            out.push_str(&format!("  {}\n", forms.rebalance()));
+            if !bot.buys_only() { out.push_str(&format!("  {}\n", forms.rebalance())); }
         }
     }
     out.push_str("</div>");
@@ -1133,7 +1144,7 @@ pub fn signal_rules(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, hide_balan
     let pair: Vec<(String, String)> = bot.tickers.first().map(|t| (t.base_symbol.clone().unwrap_or_default(), t.id.to_string())).into_iter().collect();
     let mut out = String::from("<div id=\"signal-conditions\" class=\"column gap-1\">\n");
     for (selling, heading) in [(false, "engine.signal_buy_calls"), (true, "engine.signal_sell_calls")] {
-        if support(Kind::Signal, Rule::Price, selling, "pause") != Support::Implemented { continue; }
+        if support(Kind::Signal, Rule::Price, selling, "pause") != Support::Implemented || selling && bot.buys_only() { continue; }
         out.push_str(&format!("  <p class=\"text-inactive\">{}</p>\n", escape(&i18n::text(ctx.locale, heading, &[]))));
         out.push_str(&forms(selling).conditions(&pair, &pair));
         if !selling && support(Kind::Signal, Rule::Cap, false, "pause") == Support::Implemented { out.push_str(&format!("    {}\n", forms(false).amount_limit(c)?)); }

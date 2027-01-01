@@ -19,7 +19,7 @@
         {{ interval_select|safe }}
       </div>
       {% if sell != 2 %}{{ v.t("bot.dca_index.into")|safe }}{% endif %}
-        {% if sell != 2 %}{{ index_name }}{% endif %}{% if let Some(retired) = retired %} <span class="text-danger">{{ retired }}</span>{% endif %}{% if grouped %}
+        {% if sell != 2 %}{{ index_name }}{% endif %}{% if let Some(retired) = retired %} <span class="text-danger">{{ retired }}</span>{% endif %}{% if grouped && sells %}
 {% include "bots/settings/_reverse_toggle.html" %}{% endif %}
     </div>
 
