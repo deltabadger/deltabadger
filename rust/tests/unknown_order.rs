@@ -134,7 +134,7 @@ async fn a_stale_page_cannot_settle_a_newer_buy() {
     for (cl_ord_id, account_id) in [(old[0].1.clone(), account), (newer.clone(), Some(account.unwrap_or(0) + 1))] {
         for order_id in [None, Some("OTX-1".to_string())] {
             let answer = Answer { cl_ord_id: cl_ord_id.clone(), account_id, order_id };
-            let got = run::settle_answer(r.c(), &r.e.factory, &seed::cipher(), r.id, &answer, &FixedClock(now())).await.unwrap();
+            let got = run::settle_answer(r.c(), &r.e.factory, &seed::cipher(), r.id, &answer, false, &FixedClock(now())).await.unwrap();
             assert_eq!(got, Settled::Gone, "{answer:?}");
         }
     }
@@ -193,13 +193,14 @@ async fn an_order_the_exchange_does_not_know_settles_nothing() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn not_placed_sends_no_request() {
+async fn not_placed_looks_the_order_up_once_and_sends_nothing() {
     let mut r = Rig::new(OLD);
+    r.t.reply(BY_REFERENCE, 404, not_found()["body"].clone());
     let shown = r.shown().await;
     r.post(&shown, ("not_placed", "1")).await;
     assert!(intent(r.c(), r.id).is_some(), "the web only files it");
     r.engine().await;
-    assert!(r.t.requests().is_empty(), "{:?}", r.t.requests());
+    assert_eq!(r.t.requests().iter().map(|q| (q.method, q.path.as_str())).collect::<Vec<_>>(), [("GET", "/v2/orders:by_client_order_id")]);
     assert_eq!((intent(r.c(), r.id), count(r.c(), "SELECT count(*) FROM transactions"), events(r.c())), (None, 0, vec!["order_confirmed_not_placed".to_string()]));
 }
 
@@ -246,13 +247,14 @@ async fn the_open_page_follows_and_every_language_asks() {
         assert!(html[1].contains("Alpaca") && html[1].contains("BTC") && html[1].contains("2026/09/01") && !html[1].contains("ranslation missing") && !html[1].contains("%{"), "{locale}: {}", html[1]);
         assert!(!html[1].contains("authenticity_token"), "a broadcast has no session");
         assert!(seen.insert(html[1].clone()), "{locale} has its own words");
-        for event in ["order_confirmed_placed", "order_confirmed_not_placed", "order_answer_unread", "order_answer_mismatch", "order_answer_stale"] {
+        for event in ["order_confirmed_placed", "order_confirmed_not_placed", "order_answer_unread", "order_answer_unreached", "order_answer_mismatch", "order_answer_stale"] {
             let line = deltabadger::web::i18n::text(locale, &format!("bot_activity.events.{event}"), &[("exchange", deltabadger::web::i18n::Arg::Text("Alpaca"))]);
             assert!(!line.contains("ranslation missing") && !line.contains("%{"), "{locale}.{event}: {line}");
         }
     }
     r.c().execute("UPDATE users SET locale = 'en'", []).unwrap();
     let shown = r.shown().await;
+    r.t.reply(BY_REFERENCE, 404, not_found()["body"].clone());
     r.post(&shown, ("not_placed", "1")).await;
     r.engine().await;
     assert_eq!(heard(&r).len(), 1, "settled: only the removal");
@@ -270,7 +272,153 @@ async fn a_signal_bots_marker_gives_way_to_the_question_and_goes_with_the_answer
     let page = r.page().await;
     assert!(page.contains("id=\"unknown_order\"") && !page.contains("/signal_resolution"), "{page}");
     let answer = Answer { cl_ord_id: raw["cl_ord_id"].as_str().unwrap().into(), account_id: raw["account_id"].as_i64(), order_id: None };
-    assert_eq!(run::settle_answer(r.c(), &r.e.factory, &seed::cipher(), r.id, &answer, &FixedClock(now())).await.unwrap(), Settled::NotPlaced);
+    r.t.reply(BY_REFERENCE, 404, not_found()["body"].clone());
+    assert_eq!(run::settle_answer(r.c(), &r.e.factory, &seed::cipher(), r.id, &answer, false, &FixedClock(now())).await.unwrap(), Settled::NotPlaced);
     let transient = model::load_bot(r.c(), r.id).unwrap().transient;
     assert!(transient["signal_placement_unresolved"].is_null() && transient["rust_placement"].is_null() && transient["rust_defer_until"].is_null(), "{transient}");
+}
+
+const BY_REFERENCE: &str = "GET /v2/orders:by_client_order_id";
+impl Rig {
+    /// Alpaca's answer to a lookup by our own reference: the bot's order.
+    fn reference_finds_it(&self) {
+        let raw = intent(self.c(), self.id).unwrap();
+        self.t.reply(BY_REFERENCE, 200, json!({ "id": "OTX-1", "client_order_id": raw["cl_ord_id"], "status": "filled", "symbol": "BTC/USD", "asset_class": "crypto", "type": "market", "side": "buy",
+                                                "notional": "60", "qty": null, "filled_qty": "0.0009375", "filled_avg_price": "64000", "limit_price": null }));
+    }
+    async fn step(&mut self, at: DateTime<Utc>) -> i64 { run::step(&mut self.e, &FixedClock(at)).await.unwrap() }
+    async fn command(&self, order_id: Option<&str>) -> Settled { common::settle(self.c(), common::scripted::venue(&self.t), self.id, order_id, now()).await }
+}
+
+/// The engine has just started: "not placed" was filed while it was down, and the exchange has the order.
+#[tokio::test(flavor = "current_thread")]
+async fn an_order_the_exchange_has_wins_over_not_placed_right_after_a_restart() {
+    let mut r = Rig::new(OLD);
+    let shown = r.shown().await;
+    r.post(&shown, ("not_placed", "1")).await;
+    r.reference_finds_it();
+    r.step(now()).await;
+    let row: (String, String) = r.c().query_row("SELECT external_id, CAST(amount_exec AS TEXT) FROM transactions", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(row, ("OTX-1".into(), "0.0009375".into()));
+    assert_eq!((intent(r.c(), r.id), events(r.c())), (None, vec!["order_confirmed_placed".to_string()]));
+    assert!(r.t.requests().iter().all(|q| q.method == "GET"));
+    // The operator's command is held to the same.
+    let r = Rig::new(OLD);
+    r.reference_finds_it();
+    assert!(matches!(r.command(None).await, Settled::Placed(_)));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn not_placed_waits_for_an_exchange_that_cannot_be_asked_unless_the_operator_says_it() {
+    for status in [None, Some(500), Some(429)] {
+        let mut r = Rig::new(OLD);
+        match status { None => r.t.network(BY_REFERENCE, "post_send", "read timeout"), Some(s) => r.t.reply(BY_REFERENCE, s, json!({ "message": "busy" })) };
+        let shown = r.shown().await;
+        let mut lines = deltabadger::web::bot::live::Lines::starting(r.c()).unwrap();
+        r.post(&shown, ("not_placed", "1")).await;
+        r.engine().await;
+        assert_eq!(events(r.c()), ["order_answer_unreached"], "{status:?}");
+        assert_eq!(r.shown().await, shown, "{status:?}: asked again");
+        let told = lines.announce(r.c(), &r.app, &EngineEvent::OrderAnswered { bot_id: r.id }).unwrap().into_iter().map(|(_, html)| html).collect::<String>().replace("&#39;", "'");
+        assert!(told.contains("Couldn't check this order on Alpaca. Nothing was changed. Try again in a few minutes"), "the open page says why: {told}");
+        assert_eq!(r.command(None).await, Settled::NotPlacedUnchecked, "{status:?}");
+        assert_eq!(intent(r.c(), r.id), None);
+    }
+    // No venue can be built at all (its key is gone): the same two outcomes.
+    for (operator, want) in [(false, Settled::Unreached), (true, Settled::NotPlacedUnchecked)] {
+        let r = Rig::new(OLD);
+        let raw = intent(r.c(), r.id).unwrap();
+        let a = Answer { cl_ord_id: raw["cl_ord_id"].as_str().unwrap().into(), account_id: raw["account_id"].as_i64(), order_id: None };
+        let none = |_: &model::Bot| Err::<AlpacaVenue<ScriptedTransport>, _>(deltabadger::engine::EngineError::Data("no key".into()));
+        assert_eq!(placement::settle_answered(r.c(), r.id, &a, none, operator, &FixedClock(now())).await.unwrap(), want);
+    }
+}
+
+/// What is recorded is the exchange's own id, never the one that was typed.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_stating_another_order_id_is_not_recorded() {
+    for own in [json!({ "id": "OTX-9" }), json!({ "id": null })] {
+        let mut r = Rig::new(OLD);
+        let shown = r.shown().await;
+        r.exchange_has(own);
+        r.post(&shown, ("order_id", "OTX-1")).await;
+        r.engine().await;
+        assert_eq!((count(r.c(), "SELECT count(*) FROM transactions"), events(r.c())), (0, vec!["order_answer_unread".to_string()]));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn alpacas_short_name_of_a_crypto_pair_is_the_same_pair() {
+    for (symbol, class, placed) in [("BTCUSD", "crypto", true), ("ETHUSD", "crypto", false), ("BTCUSD", "us_equity", false)] {
+        let r = Rig::new(OLD);
+        r.exchange_has(json!({ "symbol": symbol, "asset_class": class }));
+        let got = r.command(Some("OTX-1")).await;
+        assert_eq!((matches!(got, Settled::Placed(_)), got == Settled::Mismatch), (placed, !placed), "{symbol} {class}: {got:?}");
+    }
+}
+
+/// The page was opened before its order could be asked about: it hears the question once, whatever kind of bot it is.
+#[tokio::test(flavor = "current_thread")]
+async fn an_open_page_gets_the_question_once_when_it_becomes_due() {
+    for kind in ["stopped", "working", "signal"] {
+        let mut r = Rig::new(Duration::seconds(0));
+        r.t.reply(BY_REFERENCE, 500, json!({ "message": "busy" }));
+        match kind {
+            "working" => { r.c().execute("UPDATE bots SET status = 1", []).unwrap(); }
+            "signal" => { r.c().execute("UPDATE bots SET type = 'Bots::Signal', status = 1, settings = ?1, transient_data = json_set(transient_data, '$.rust_placement.source', 'signal')",
+                                        [json!({ "base_asset_id": r.s.btc, "quote_asset_id": r.s.quote }).to_string()]).unwrap(); }
+            _ => {}
+        }
+        let mut heard = r.e.subscribe_to(EngineEvent::is_live);
+        let mut asked = || { let mut n = 0; while let Ok(event) = heard.try_recv() { n += usize::from(matches!(event, EngineEvent::OrderAnswered { .. })); } n };
+        let due = now() + Duration::seconds(1260);
+        let wake = r.step(due - Duration::seconds(5)).await;
+        assert_eq!(asked(), 0, "{kind}: too early");
+        assert!(wake <= due.timestamp_micros(), "{kind}: the engine wakes for it");
+        r.step(due).await;
+        assert_eq!(asked(), 1, "{kind}");
+        r.step(due + Duration::seconds(31)).await;
+        assert_eq!(asked(), 0, "{kind}: a page is not redrawn while its owner types");
+    }
+}
+
+/// Another user's bot this build cannot read neither blocks the answer nor is named in it.
+#[tokio::test(flavor = "current_thread")]
+async fn another_users_unreadable_bot_does_not_block_the_answer() {
+    let mut r = Rig::new(OLD);
+    let shown = r.shown().await;
+    r.c().execute("INSERT INTO users (email, encrypted_password, time_zone, confirmed_at, setup_completed, created_at, updated_at) \
+                   SELECT 'other@example.com', encrypted_password, time_zone, created_at, 1, created_at, updated_at FROM users WHERE id = ?1", [r.s.user_id]).unwrap();
+    let other = r.c().last_insert_rowid();
+    let theirs = seed::insert_bot(r.c(), &r.s, &BotSpec::weekly(60.0, "2026-09-01 10:00:00"));
+    r.c().execute("UPDATE bots SET user_id = ?1, transient_data = '{\"last_action_job_at\": \"never\"}' WHERE id = ?2", [other, theirs]).unwrap();
+    assert!(!deltabadger::engine::eligibility::check_install(r.c()).unwrap().unreadable.is_empty(), "their bot is unreadable");
+    r.post(&shown, ("not_placed", "1")).await;
+    let page = r.page().await;
+    assert!(page.contains("Your answer is being processed…") && !page.contains(&format!("bot {theirs}")), "{page}");
+    assert!(intent(r.c(), r.id).unwrap()["answer"].is_object());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stored_answer_that_does_not_say_not_placed_settles_nothing() {
+    for (what, stored) in [("missing", "{\"account_id\":null}"), ("a number", "{\"account_id\":null,\"order_id\":7}"), ("no account", "{\"order_id\":null}"), ("an unreadable account", "{\"account_id\":\"x\",\"order_id\":null}")] {
+        let mut r = Rig::new(OLD);
+        r.c().execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rust_placement.account_id', null, '$.rust_placement.answer', json(?1))", [stored]).unwrap();
+        r.t.reply(BY_REFERENCE, 404, not_found()["body"].clone());
+        r.engine().await;
+        assert!(intent(r.c(), r.id).is_some_and(|raw| raw.get("answer").is_none()), "{what}: unresolved, and asked again");
+        assert!(r.t.requests().is_empty(), "{what}");
+    }
+}
+
+/// The named order states no reference, so ours is looked up; only an answer to that lookup can say it is another order.
+#[tokio::test(flavor = "current_thread")]
+async fn a_reference_that_could_not_be_looked_up_is_no_mismatch() {
+    for (status, body, want) in [(500, json!({ "message": "busy" }), Settled::Unread), (404, not_found()["body"].clone(), Settled::Mismatch)] {
+        let r = Rig::new(OLD);
+        r.exchange_has(json!({ "client_order_id": null }));
+        r.t.reply(BY_REFERENCE, status, body);
+        assert_eq!(r.command(Some("OTX-1")).await, want, "{status}");
+        assert!(intent(r.c(), r.id).is_some());
+    }
 }

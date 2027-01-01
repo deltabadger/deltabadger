@@ -827,7 +827,8 @@ da:
             signal_placement_resolved: "Ubekræftet ordre frigivet manuelt"
             order_confirmed_placed: "Den ubekræftede ordre blev fundet hos %{exchange} og tilføjet"
             order_confirmed_not_placed: "Ubekræftet ordre markeret som ikke afgivet"
-            order_answer_unread: "Ordren blev ikke fundet hos %{exchange}. Tjek ordre-ID'et, og prøv igen"
+            order_answer_unread: "Ordren kunne ikke læses hos %{exchange}. Tjek ordre-ID'et, eller prøv igen senere"
+            order_answer_unreached: "Denne ordre kunne ikke tjekkes hos %{exchange}. Intet er ændret. Prøv igen om et par minutter"
             order_answer_mismatch: "Ordren med det ID hos %{exchange} er ikke den, botten sendte. Intet blev ændret"
             order_answer_stale: "Ordren var allerede afklaret. Dit svar ændrede ikke noget"
         # TODO: translate transactions (English placeholders)

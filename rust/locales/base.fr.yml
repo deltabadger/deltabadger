@@ -820,7 +820,8 @@ fr:
             signal_placement_resolved: "Ordre non confirmé levé manuellement"
             order_confirmed_placed: "L'ordre non confirmé a été retrouvé sur %{exchange} et ajouté"
             order_confirmed_not_placed: "Ordre non confirmé marqué comme non passé"
-            order_answer_unread: "Cet ordre est introuvable sur %{exchange}. Vérifiez son ID et réessayez"
+            order_answer_unread: "Impossible de lire cet ordre sur %{exchange}. Vérifiez son ID ou réessayez plus tard"
+            order_answer_unreached: "Impossible de vérifier cet ordre sur %{exchange}. Rien n'a été modifié. Réessayez dans quelques minutes"
             order_answer_mismatch: "L'ordre portant cet ID sur %{exchange} n'est pas celui que ce bot a envoyé. Rien n'a été modifié"
             order_answer_stale: "Cet ordre était déjà réglé. Votre réponse n'a rien changé"
         transactions:

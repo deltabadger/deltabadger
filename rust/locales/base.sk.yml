@@ -835,7 +835,8 @@ sk:
             signal_placement_resolved: "Nepotvrdený príkaz ručne uvoľnený"
             order_confirmed_placed: "Nepotvrdený príkaz sa našiel na %{exchange} a bol pridaný"
             order_confirmed_not_placed: "Nepotvrdený príkaz označený ako nezadaný"
-            order_answer_unread: "Tento príkaz sa na %{exchange} nenašiel. Skontrolujte ID a skúste to znova"
+            order_answer_unread: "Tento príkaz sa na %{exchange} nepodarilo načítať. Skontrolujte ID alebo to skúste neskôr"
+            order_answer_unreached: "Tento príkaz sa na %{exchange} nepodarilo overiť. Nič sa nezmenilo. Skúste to znova o pár minút"
             order_answer_mismatch: "Príkaz s týmto ID na %{exchange} nie je ten, ktorý odoslal tento bot. Nič sa nezmenilo"
             order_answer_stale: "Tento príkaz už bol vyriešený. Vaša odpoveď nič nezmenila"
         # TODO: translate transactions (English placeholders)

@@ -1049,14 +1049,9 @@ pub async fn recover_since<V: Venue>(c: &Connection, venue: &V, bot: &Bot, clock
                       else { intent.at.max(process_start).checked_add_signed(Duration::try_seconds(rules.absence_margin_secs).ok_or_else(super::schedule::time_range_error)?).ok_or_else(super::schedule::time_range_error)? };
     let started = clock.now(); // only a scan that starts after the cutoff can prove absence
     match venue.recovery_result(&raw, &intent.cl_ord_id, &intent.symbol, intent.at.checked_sub_signed(Duration::hours(1)).ok_or_else(super::schedule::time_range_error)?).await.value {
-        // An answer on the other side is not this intent's order: incomplete, so the intent stays.
-        Ok(Some(state)) if state.sell != (intent.plan.side == Side::Sell) => {
-            log_once(&intent.cl_ord_id, &format!("[engine] bot {}: the venue answered for its unresolved {} order with a {} order; it stays unresolved", bot.id, intent.plan.side.as_str(), if state.sell { "sell" } else { "buy" }));
-            Ok(Recovery::Pending)
-        }
-        // D-KUCOIN-HF-ORDERS: an HF or UTA intent's order is also of its type; a market answer for a limit intent is another order.
-        Ok(Some(state)) if state.limit != intent.plan.limit && bot.rust_placement().is_some_and(|raw| crate::venue::kucoin::routed_mode(&raw["kucoin_account_mode"])) => {
-            log_once(&intent.cl_ord_id, &format!("[engine] bot {}: the venue answered for its unresolved {} order with an order of another type; it stays unresolved", bot.id, if intent.plan.limit { "limit" } else { "market" }));
+        // Another order is no answer about this one: incomplete, so the intent stays.
+        Ok(Some(state)) if another_order(&state, &intent, &raw).is_some() => {
+            log_once(&intent.cl_ord_id, &format!("[engine] bot {}: the venue answered for its unresolved {} order with an order {}; it stays unresolved", bot.id, intent.plan.side.as_str(), another_order(&state, &intent, &raw).unwrap_or_default()));
             Ok(Recovery::Pending)
         }
         Ok(Some(state)) => {
@@ -1131,8 +1126,12 @@ pub struct Answer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Settled {
     Placed(i64), NotPlaced,
-    /// The exchange could not be asked, or did not answer for the id.
+    /// The named order could not be read: no such id, or the exchange could not be asked or did not answer.
     Unread,
+    /// "Not placed" could not be checked with the exchange first, so it settled nothing.
+    Unreached,
+    /// The operator's "not placed" went through although the exchange could not be checked.
+    NotPlacedUnchecked,
     /// The order is not this one: another reference, pair, side or size, or it is recorded already.
     Mismatch,
     /// The bot's unresolved order is no longer the one the answer is about.
@@ -1150,14 +1149,20 @@ fn answerable_from(c: &Connection, bot: &Bot, raw: &Value) -> Result<DateTime<Ut
     at.checked_add_signed(Duration::seconds(margin.max(DEADLINE_SECONDS + ABSENCE_AFTER_SECONDS) + 60)).ok_or_else(super::schedule::time_range_error)
 }
 
-/// `bot`'s unresolved order `raw` when the owner is asked about it: a REGULAR one (a rebalance, a liquidation and a redeploy
-/// have their own resume) old enough to answer for, which one without a readable time never is. True: their answer waits
-/// for the engine.
-pub fn asked(c: &Connection, bot: &Bot, now: DateTime<Utc>) -> Result<Option<(Answer, bool)>, EngineError> {
+/// When the owner is first asked about `bot`'s unresolved order, and its client order id. None: never (`asked`).
+pub fn asked_from(c: &Connection, bot: &Bot) -> Result<Option<(String, DateTime<Utc>)>, EngineError> {
     let Some(raw) = bot.rust_placement() else { return Ok(None) };
-    if intent_kind(&raw) != Some(TxKind::Regular) || !matches!(crate::codec::optional_time(raw.get("at")), Ok(Some(_))) || now < answerable_from(c, bot, &raw)? { return Ok(None); }
     let Some(cl_ord_id) = raw["cl_ord_id"].as_str() else { return Ok(None) };
-    Ok(Some((Answer { cl_ord_id: cl_ord_id.into(), account_id: placed_account(c, bot, &raw)?, order_id: None }, raw["answer"].is_object())))
+    if intent_kind(&raw) != Some(TxKind::Regular) || !matches!(crate::codec::optional_time(raw.get("at")), Ok(Some(_))) { return Ok(None); }
+    Ok(Some((cl_ord_id.into(), answerable_from(c, bot, &raw)?)))
+}
+
+/// `bot`'s unresolved order `raw` when the owner is asked about it: a REGULAR one (a rebalance, a liquidation and a redeploy
+/// have their own resume) with a readable time, old enough to answer for. True: their answer waits for the engine.
+pub fn asked(c: &Connection, bot: &Bot, now: DateTime<Utc>) -> Result<Option<(Answer, bool)>, EngineError> {
+    let (Some(raw), Some((cl_ord_id, from))) = (bot.rust_placement(), asked_from(c, bot)?) else { return Ok(None) };
+    if now < from { return Ok(None); }
+    Ok(Some((Answer { cl_ord_id, account_id: placed_account(c, bot, &raw)?, order_id: None }, raw["answer"].is_object())))
 }
 
 /// Files `a` inside the intent it is about, for the engine to carry out between sends (run::run_answers): it leaves with the
@@ -1176,11 +1181,19 @@ pub fn queue_answer(tx: &rusqlite::Transaction<'_>, bot_id: i64, a: &Answer, now
     }
 }
 
-/// The answer waiting with `bot`'s unresolved order.
+/// The answer waiting with `bot`'s unresolved order. Only what `queue_answer` writes is one: "not placed" is its explicit
+/// null, and a missing or malformed field says nothing.
 pub fn queued_answer(bot: &Bot) -> Option<Answer> {
     let raw = bot.rust_placement()?;
     let a = raw.get("answer").filter(|a| a.is_object())?;
-    Some(Answer { cl_ord_id: raw["cl_ord_id"].as_str()?.into(), account_id: a["account_id"].as_i64(), order_id: a["order_id"].as_str().map(str::to_string) })
+    let account_id = match a.get("account_id")? { Value::Null => None, v => Some(v.as_i64()?) };
+    let order_id = match a.get("order_id")? { Value::Null => None, v => Some(v.as_str()?.to_string()) };
+    Some(Answer { cl_ord_id: raw["cl_ord_id"].as_str()?.into(), account_id, order_id })
+}
+
+/// Takes a stored answer off its order, which stays unresolved.
+pub fn forget_answer(c: &Connection, bot_id: i64) -> Result<(), EngineError> {
+    model::locked(c, |c| Ok(c.execute("UPDATE bots SET transient_data = json_remove(transient_data, '$.rust_placement.answer') WHERE id = ?1", [bot_id]).map(|_| ())?))
 }
 
 /// An answer that settled nothing leaves its order, which stays unresolved, and says why (`event`).
@@ -1216,7 +1229,8 @@ fn answered(c: &Connection, bot_id: i64, a: &Answer, now: DateTime<Utc>) -> Resu
 }
 
 /// `typed` as rows of `exchange_type` keep an order id on pair `symbol` (Hyperliquid: on `base`); None when it cannot be
-/// one there. It goes into a request path, so only an id's own characters pass.
+/// one there. It goes into a request path, so only an id's own characters pass, and an id with a dash too many is refused
+/// where the adapter sends one part of it: the rest would stay in the row and name no order.
 fn typed_order_id(exchange_type: &str, symbol: &str, base: &str, typed: &str) -> Option<String> {
     use crate::venue::{binance::{BINANCE, BINANCE_US}, bingx::BINGX, bitget::BITGET, bitrue::BITRUE, bitvavo::BITVAVO, hyperliquid::HYPERLIQUID, mexc::MEXC, okx::OKX};
     let prefix = match exchange_type {
@@ -1224,9 +1238,10 @@ fn typed_order_id(exchange_type: &str, symbol: &str, base: &str, typed: &str) ->
         HYPERLIQUID => format!("{base}-"),
         _ => String::new(),
     };
+    let one_part = !prefix.is_empty() && exchange_type != BITVAVO;
     let id = typed.trim();
     let id = id.strip_prefix(prefix.as_str()).unwrap_or(id);
-    if !(1..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return None; }
+    if !(1..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') || (one_part && id.contains('-')) { return None; }
     // "12x" and "012" would be read as order 12 by the adapters that send a number, and recorded under another name.
     let digits = id.bytes().all(|b| b.is_ascii_digit());
     if (digits && id.starts_with('0')) || (!digits && matches!(exchange_type, BINANCE | BINANCE_US | HYPERLIQUID | OKX)) { return None; }
@@ -1241,10 +1256,24 @@ fn same_reference(a: &str, b: &str) -> bool {
     digits(a) == digits(b)
 }
 
-/// Whether `state` is the order `intent` sent: its pair, its side, and the size that went out, in the unit it went out in.
+/// Whether `state` names the pair `intent` was sent for. Alpaca names a crypto pair with or without its slash.
+fn same_pair(c: &Connection, state: &OrderState, intent: &Intent, exchange_id: i64, rules: &super::venue_rules::VenueRules) -> Result<bool, EngineError> {
+    if rules.exchange_type == super::venue_rules::ALPACA.exchange_type {
+        return Ok(model::alpaca_order_ticker(c, exchange_id, state.pair.as_deref(), state.asset_class.as_deref())?.is_some_and(|t| t.id == intent.plan.ticker.id));
+    }
+    Ok(state.pair.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&intent.symbol)))
+}
+
+/// An order of the other side, or (D-KUCOIN-HF-ORDERS, an HF or UTA intent) of the other type, is not `intent`'s, whatever
+/// reference it carries.
+fn another_order(state: &OrderState, intent: &Intent, raw: &Value) -> Option<&'static str> {
+    if state.sell != (intent.plan.side == Side::Sell) { return Some("of the other side"); }
+    (state.limit != intent.plan.limit && crate::venue::kucoin::routed_mode(&raw["kucoin_account_mode"])).then_some("of another type")
+}
+
+/// Whether `state` is the size `intent` sent in the unit it went out in.
 /// Where the exchange no longer states the ordered size, what was executed must fit in it.
 fn matches_sent(state: &OrderState, intent: &Intent, rules: &super::venue_rules::VenueRules) -> bool {
-    if !state.pair.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&intent.symbol)) || state.sell != (intent.plan.side == Side::Sell) { return false; }
     let Ok(order) = intent.plan.to_order(intent.cl_ord_id.clone(), intent.deadline, rules) else { return false };
     let Ok(sent) = BigDec::parse(&order.volume) else { return false };
     let (stated, executed) = if order.quote_volume {
@@ -1254,37 +1283,81 @@ fn matches_sent(state: &OrderState, intent: &Intent, rules: &super::venue_rules:
     match stated.as_ref().filter(|s| s.is_positive()) { Some(stated) => *stated == sent, None => executed.is_some_and(|e| *e <= sent) }
 }
 
-/// Asks the venue for order `id` and accepts it only when it is the one `intent` sent: it carries our client order id (or,
-/// where the answer names none, the venue finds that very order by it), and `matches_sent`.
-async fn read_named<V: Venue>(venue: &crate::venue::Handle<V>, raw: &Value, intent: &Intent, id: String) -> Result<Result<OrderState, Settled>, EngineError> {
-    let order = crate::venue::OrderRef { external_id: id, record: crate::venue::kucoin::record_of(raw) };
-    let found = match venue.order_result(&order, |_, _, _| Ok(true)).await.value { Ok((found, _)) => found, Err(_) => return Ok(Err(Settled::Unread)) };
-    let Some(state) = found.into_iter().find(|s| s.txid == order.external_id) else { return Ok(Err(Settled::Unread)) };
-    let ours = match &state.client_id {
-        Some(theirs) => same_reference(theirs, &intent.cl_ord_id),
-        None => {
-            let since = intent.at.checked_sub_signed(Duration::hours(1)).ok_or_else(super::schedule::time_range_error)?;
-            matches!(venue.recovery_result(raw, &intent.cl_ord_id, &intent.symbol, since).await.value, Ok(Some(s)) if s.txid == state.txid)
-        }
-    };
-    Ok(if ours && matches_sent(&state, intent, venue.rules()) { Ok(state) } else { Err(Settled::Mismatch) })
+/// What the exchange says of our own reference.
+enum Known { Order(Box<OrderState>), Absent, Unanswered }
+
+/// Recovery's lookup of `intent` by our client order id. It is asked whatever key the bot holds now: an order carrying our
+/// reference is ours, and an exchange that finds none decides nothing by itself.
+async fn by_reference<V: Venue>(venue: &crate::venue::Handle<V>, raw: &Value, intent: &Intent) -> Result<Known, EngineError> {
+    let since = intent.at.checked_sub_signed(Duration::hours(1)).ok_or_else(super::schedule::time_range_error)?;
+    Ok(match venue.recovery_result(raw, &intent.cl_ord_id, &intent.symbol, since).await.value {
+        Ok(Some(state)) if another_order(&state, intent, raw).is_none() => Known::Order(Box::new(state)),
+        Ok(None) => Known::Absent,
+        Err(VenueError::Ambiguous(m)) if crate::venue::found_none(&m) => Known::Absent,
+        Ok(Some(_)) | Err(_) => Known::Unanswered,
+    })
 }
 
-/// Carries out `a`: the one path of the bot page's answer and of `deltabadger resolve-placement`. Nothing is ever sent but
-/// reads, and only for "it was placed" is `venue` built and asked at all. The order the answer is about is checked before
-/// the read and again under the write lock, so an answer settles its own order once, and no other.
-pub async fn settle_answered<V: Venue>(c: &Connection, bot_id: i64, a: &Answer, venue: impl FnOnce(&Bot) -> Result<V, EngineError>, clock: &dyn Clock) -> Result<Settled, EngineError> {
+/// Asks the venue for order `id` and accepts it only when it is the one `intent` sent: the exchange's own id is the one
+/// asked for, it carries our client order id (or, where the answer names none, the venue finds that very order by it), and
+/// its pair, side and size are what went out.
+async fn read_named<V: Venue>(c: &Connection, bot: &Bot, venue: &crate::venue::Handle<V>, raw: &Value, intent: &Intent, id: String) -> Result<Result<OrderState, Settled>, EngineError> {
+    let order = crate::venue::OrderRef { external_id: id, record: crate::venue::kucoin::record_of(raw) };
+    let state = match venue.named_order(raw, &order).await {
+        Ok(Some(state)) => state,
+        Err(VenueError::Rejected(m)) if m.iter().any(|m| m.starts_with(crate::venue::okx::NOT_OURS)) => return Ok(Err(Settled::Mismatch)),
+        Ok(None) | Err(_) => return Ok(Err(Settled::Unread)),
+    };
+    // Our rows put the pair before the id on some exchanges (typed_order_id); the rest is the exchange's own.
+    let own = state.own_id.as_deref().and_then(|own| typed_order_id(venue.rules().exchange_type, &intent.symbol, &intent.plan.ticker.base_code, own));
+    if own.as_deref() != Some(order.external_id.as_str()) {
+        return Ok(Err(Settled::Unread));
+    }
+    let ours = match &state.client_id {
+        Some(theirs) => same_reference(theirs, &intent.cl_ord_id),
+        None => match by_reference(venue, raw, intent).await? {
+            Known::Order(found) => found.txid == state.txid,
+            Known::Absent => false,
+            Known::Unanswered => return Ok(Err(Settled::Unread)),
+        },
+    };
+    let same = ours && another_order(&state, intent, raw).is_none() && matches_sent(&state, intent, venue.rules()) && same_pair(c, &state, intent, bot.exchange_id, venue.rules())?;
+    Ok(if same { Ok(state) } else { Err(Settled::Mismatch) })
+}
+
+/// Carries out `a`: the one path of the bot page's answer and of `deltabadger resolve-placement` (`operator`). Nothing is
+/// ever sent but reads. "Not placed" asks the exchange for our reference first: an order it has is recorded, whatever was
+/// answered, and an exchange that cannot be asked settles nothing, except for the operator. The order the answer is about is
+/// checked before the read and again under the write lock, so an answer settles its own order once, and no other.
+pub async fn settle_answered<V: Venue>(c: &Connection, bot_id: i64, a: &Answer, venue: impl FnOnce(&Bot) -> Result<V, EngineError>, operator: bool, clock: &dyn Clock) -> Result<Settled, EngineError> {
     let (bot, raw) = match answered(c, bot_id, a, clock.now())? { Ok(found) => found, Err(why) => return Ok(why) };
-    let found = match &a.order_id {
+    let mut intent = Intent::from_json(c, &bot, &raw, None)?;
+    let named = match &a.order_id {
         None => None,
-        Some(typed) => {
-            let mut intent = Intent::from_json(c, &bot, &raw, None)?;
-            let Some(id) = typed_order_id(&model::exchange_type(c, &bot)?, &intent.symbol, &intent.plan.ticker.base_code, typed) else { return Ok(Settled::Unread) };
-            let venue = crate::venue::Handle::for_bot(venue(&bot)?, c, &bot)?;
+        Some(typed) => match typed_order_id(&model::exchange_type(c, &bot)?, &intent.symbol, &intent.plan.ticker.base_code, typed) { Some(id) => Some(id), None => return Ok(Settled::Unread) },
+    };
+    let mut unchecked = false;
+    let found = match (venue(&bot).and_then(|v| crate::venue::Handle::for_bot(v, c, &bot)), named) {
+        (Err(err @ (EngineError::Lease(_) | EngineError::Store(_))), _) | (Err(err), Some(_)) => return Err(err),
+        (Err(err), None) => {
+            super::log(&format!("[engine] bot {bot_id}: its exchange could not be asked about its unresolved order: {err:?}"));
+            unchecked = true;
+            None
+        }
+        (Ok(venue), named) => {
             intent.credential_version = venue.producer();
-            match read_named(&venue, &raw, &intent, id).await? { Ok(state) => Some((state, intent.credential_version)), Err(why) => return Ok(why) }
+            match named {
+                Some(id) => match read_named(c, &bot, &venue, &raw, &intent, id).await? { Ok(state) => Some(state), Err(why) => return Ok(why) },
+                None => match by_reference(&venue, &raw, &intent).await? {
+                    Known::Order(state) => Some(*state),
+                    Known::Absent => None,
+                    Known::Unanswered => { unchecked = true; None }
+                },
+            }
         }
     };
+    if unchecked && !operator { return Ok(Settled::Unreached); }
+    let found = found.map(|state| (state, intent.credential_version));
     let now = clock.now();
     let tx = model::immediate(c)?;
     let (bot, raw) = match answered(&tx, bot_id, a, now)? { Ok(found) => found, Err(why) => return Ok(why) };
@@ -1306,7 +1379,7 @@ pub async fn settle_answered<V: Venue>(c: &Connection, bot_id: i64, a: &Answer, 
                 TxKind::Regular => { if intent.run.is_none() || intent_owned(&tx, &intent)? { defer_to_next_checkpoint(&tx, &bot, now)?; } }
                 TxKind::Rebalance | TxKind::Liquidation | TxKind::Redeploy => {}
             }
-            (Settled::NotPlaced, "order_confirmed_not_placed")
+            (if unchecked { Settled::NotPlacedUnchecked } else { Settled::NotPlaced }, "order_confirmed_not_placed")
         }
     };
     model::log_activity(&tx, bot_id, event, Level::Info, json!({ "cl_ord_id": a.cl_ord_id, "order_id": a.order_id, "venue": venue_name(&tx, &bot)? }), now)?;
@@ -1428,6 +1501,12 @@ mod tests {
             ("Exchanges::Hyperliquid", "91490942", Some("BTC-91490942")), ("Exchanges::Bitvavo", "1be6d0df-d5dc-4b53-a250-3376f3b393e6", Some("BTC-USDT-1be6d0df-d5dc-4b53-a250-3376f3b393e6")),
             ("Exchanges::Binance", "28457x", None), ("Exchanges::Okx", "028457", None), ("Exchanges::Coinbase", "../accounts", None), ("Exchanges::Coinbase", "a?b", None), ("Exchanges::Coinbase", "", None),
         ] { assert_eq!(typed_order_id(venue, "BTC-USDT", "BTC", typed).as_deref(), stored, "{venue} {typed}"); }
+        // These send one part of the row's id: a part more would be dropped on the way and kept in the row.
+        for venue in ["Binance", "BinanceUs", "Mexc", "Bitrue", "Bingx", "Bitget", "Okx", "Hyperliquid"] {
+            let venue = format!("Exchanges::{venue}");
+            assert!(typed_order_id(&venue, "BTC-USDT", "BTC", "28457").is_some(), "{venue}");
+            for typed in ["28457-9", "9-28457", "28457-", "-28457", "BTC-USDT-28457-9"] { assert_eq!(typed_order_id(&venue, "BTC-USDT", "BTC", typed), None, "{venue} {typed}"); }
+        }
     }
 
     #[test]

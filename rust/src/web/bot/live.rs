@@ -156,7 +156,7 @@ impl Lines {
 
     pub fn announce(&mut self, c: &Connection, app: &App, event: &EngineEvent) -> Result<Vec<(String, String)>, WebError> {
         let floor = match self.floor { Some(floor) => floor, None => *self.floor.insert(c.query_row("SELECT COALESCE(max(id), 0) FROM bot_activity_logs", [], |r| r.get(0))?) };
-        let (EngineEvent::StatusChanged { bot_id } | EngineEvent::TickEnded { bot_id } | EngineEvent::OrderRecorded { bot_id, .. } | EngineEvent::OrderWritten { bot_id, .. }) = event else { return Ok(vec![]) };
+        let (EngineEvent::StatusChanged { bot_id } | EngineEvent::TickEnded { bot_id } | EngineEvent::OrderAnswered { bot_id } | EngineEvent::OrderRecorded { bot_id, .. } | EngineEvent::OrderWritten { bot_id, .. }) = event else { return Ok(vec![]) };
         let mark = *self.marks.get(bot_id).unwrap_or(&floor);
         let owner: Option<i64> = OptionalExtension::optional(c.query_row("SELECT user_id FROM bots WHERE id = ?1", [bot_id], |r| r.get(0)))?;
         let Some(owner) = owner.and_then(|id| User::find(c, id).transpose()).transpose()? else { return Ok(vec![]) };

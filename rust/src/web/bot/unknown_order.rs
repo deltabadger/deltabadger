@@ -65,7 +65,7 @@ pub async fn answer(State(app): State<App>, Extension(ctx): Extension<Ctx>, Path
         let Some(venue) = venue else { return Ok((String::new(), Filed::Missing)) };
         if blank { return Ok((venue, Filed::Blank)); }
         if !placement::queue_answer(&tx, id, &given, now)? { return Ok((venue, Filed::Stale)); }
-        if let Err(refusal) = eligibility::guard(&tx, &inner.cipher, Some(id)) { return Ok((venue, Filed::Refused(refusal.reason()))); }
+        if let Err(refusal) = eligibility::guard_user(&tx, &inner.cipher, user) { return Ok((venue, Filed::Refused(refusal.reason()))); }
         tx.commit()?;
         Ok((venue, Filed::Queued))
     }).await;

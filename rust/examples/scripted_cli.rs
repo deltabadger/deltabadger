@@ -126,12 +126,16 @@ fn main() {
                     placed["cl_ord_id"].as_str().unwrap_or_default(), placed["side"].as_str().unwrap_or("buy"), placed["symbol"].as_str().unwrap_or_default(), placed["at"].as_str().unwrap_or_default(),
                     placed["cl_ord_id"].as_str().unwrap_or_default()))
             };
+            let not_placed = order_id.is_none();
             let answer = deltabadger::engine::placement::Answer { cl_ord_id, account_id, order_id };
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a tokio runtime");
             use deltabadger::engine::placement::Settled;
-            match rt.block_on(async { deltabadger::engine::run::settle_answer(&o.primary, &LiveFactory::new(), &cipher, bot_id, &answer, &SystemClock).await }) {
+            match rt.block_on(async { deltabadger::engine::run::settle_answer(&o.primary, &LiveFactory::new(), &cipher, bot_id, &answer, true, &SystemClock).await }) {
+                Ok(Settled::Placed(_)) if not_placed => println!("resolved: the exchange has the order after all, and it is recorded"),
                 Ok(Settled::Placed(_) | Settled::NotPlaced) => println!("resolved"),
-                Ok(Settled::Unread) => fail("the exchange did not answer for that order id; nothing was changed"),
+                Ok(Settled::NotPlacedUnchecked) => println!("resolved as not placed; the exchange could not be checked"),
+                Ok(Settled::Unreached) => fail("the exchange could not be checked; nothing was changed"),
+                Ok(Settled::Unread) => fail("that order could not be read from the exchange (no such id, or no answer); nothing was changed"),
                 Ok(Settled::Mismatch) => fail("that order is not the one this bot sent (reference, pair, side or size), or it is recorded already; nothing was changed"),
                 Ok(Settled::Gone) => fail("that is not the bot's unresolved order; nothing was changed"),
                 Ok(Settled::TooEarly) => fail("the order is too recent to answer for (22 minutes at most); nothing was changed"),

@@ -349,5 +349,5 @@ pub async fn settle<V: deltabadger::venue::Venue>(c: &rusqlite::Connection, venu
     let bot = model::load_bot(c, id).unwrap();
     let Some(raw) = bot.rust_placement() else { return Settled::Gone };
     let answer = Answer { cl_ord_id: raw["cl_ord_id"].as_str().unwrap().into(), account_id: placement::placed_account(c, &bot, &raw).unwrap(), order_id: order_id.map(Into::into) };
-    placement::settle_answered(c, id, &answer, |_| Ok(venue), &deltabadger::engine::FixedClock(now)).await.unwrap()
+    placement::settle_answered(c, id, &answer, |_| Ok(venue), true, &deltabadger::engine::FixedClock(now)).await.unwrap()
 }

@@ -206,7 +206,7 @@ async fn an_intent_naming_another_venues_ticker_is_unreadable() {
     o.primary.execute("UPDATE bots SET transient_data = json_set(transient_data, '$.rust_placement.ticker_id', 999999) WHERE id = ?1", [bot.id]).unwrap();
     let raw = reload(&o, &bot).rust_placement().unwrap();
     let answer = placement::Answer { cl_ord_id: raw["cl_ord_id"].as_str().unwrap().into(), account_id: raw["account_id"].as_i64(), order_id: None };
-    match placement::settle_answered(&o.primary, bot.id, &answer, |_| Ok(FakeVenue::new()), &FixedClock(t0() + Duration::minutes(3))).await {
+    match placement::settle_answered(&o.primary, bot.id, &answer, |_| Ok(FakeVenue::new()), true, &FixedClock(t0() + Duration::minutes(3))).await {
         Err(deltabadger::engine::EngineError::Data(m)) => assert!(m.contains("rust_placement"), "{m}"),
         other => panic!("{other:?}"),
     }

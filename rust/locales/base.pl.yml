@@ -823,7 +823,8 @@ pl:
             signal_placement_resolved: "Niepotwierdzone zlecenie odblokowane ręcznie"
             order_confirmed_placed: "Niepotwierdzone zlecenie znalezione na %{exchange} i dodane"
             order_confirmed_not_placed: "Niepotwierdzone zlecenie oznaczone jako niezłożone"
-            order_answer_unread: "Nie znaleziono tego zlecenia na %{exchange}. Sprawdź ID i spróbuj ponownie"
+            order_answer_unread: "Nie udało się odczytać tego zlecenia na %{exchange}. Sprawdź ID lub spróbuj później"
+            order_answer_unreached: "Nie udało się sprawdzić tego zlecenia na %{exchange}. Nic nie zostało zmienione. Spróbuj ponownie za kilka minut"
             order_answer_mismatch: "Zlecenie o tym ID na %{exchange} nie jest tym, które wysłał ten bot. Nic się nie zmieniło"
             order_answer_stale: "To zlecenie było już wyjaśnione. Twoja odpowiedź niczego nie zmieniła"
         transactions:

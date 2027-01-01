@@ -998,6 +998,7 @@ async fn an_unknown_rebalance_sell_keeps_its_claim_until_recovery_settles_it() {
         send(&o, &t, id, &intent).await;
         let held = (lock_row(&o, s.btc), claim_keys(&o, id));
         if operator {
+            t.reply("GET /v2/orders:by_client_order_id", 404, not_found()["body"].clone());
             assert_eq!(common::settle(&o.primary, venue(&t), id, None, at(T0) + Duration::hours(1)).await, placement::Settled::NotPlaced);
         } else {
             t.reply("GET /v2/orders:by_client_order_id", 404, not_found()["body"].clone());

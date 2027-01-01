@@ -511,9 +511,12 @@ async fn a_lookup_finds_an_open_order_by_its_client_oid_and_never_concludes_abse
     let (_, v) = venue(json!({ format!("GET /api/v1/order/client-order/{CL}"): env(raw_order("O1", "other", true, false, "0", "0")), "GET /api/v1/orders": [done_page(json!([]))] }));
     assert_eq!(v.order_by_client_id(CL, "BTC-EUR", since).await, Err(VenueError::Ambiguous(ABSENCE_UNPROVEN.into())));
     // Neither finds it: never Ok(None).
-    for exact in [not_found(), r200(json!({ "code": "200000", "data": null })), json!({ "network": "post_send", "message": "read timeout" })] {
+    for exact in [not_found(), r200(json!({ "code": "200000", "data": null })), json!({ "network": "post_send", "message": "read timeout" }), json!({ "status": 429, "body": { "code": "429000", "msg": "Too many requests" } })] {
         let (t, v) = venue(json!({ format!("GET /api/v1/order/client-order/{CL}"): [exact.clone()], "GET /api/v1/orders": [done_page(json!([raw_order("O9", "other", false, false, "1", "1")]))] }));
-        assert_eq!(v.order_by_client_id(CL, "BTC-EUR", since).await, Err(VenueError::Ambiguous(ABSENCE_UNPROVEN.into())), "{exact}");
+        // Only an answer says the order was not found; a lookup that failed keeps its own error.
+        let answered = exact["network"].is_null() && exact["status"] != 429;
+        let got = v.order_by_client_id(CL, "BTC-EUR", since).await.unwrap_err();
+        assert_eq!(got == VenueError::Ambiguous(ABSENCE_UNPROVEN.into()), answered, "{exact}: {got:?}");
         let scan = t.requests().into_iter().find(|r| r.path == "/api/v1/orders").expect("the done scan runs");
         let q = query_of(&scan);
         for (k, want) in [("status", "done"), ("symbol", "BTC-EUR"), ("currentPage", "1"), ("pageSize", "500")] {
@@ -575,10 +578,11 @@ async fn an_order_neither_lookup_finds_halts_the_bot_until_the_operator_resolves
         assert_eq!(posts(&t), 0);
         assert!(reload(&o, &bot).rust_placement().is_some(), "kept across ticks and a restart");
         let placed = resolution.is_some();
-        let t = ScriptedTransport::from_script(&json!({ "GET /api/v1/orders/6716f0a2c1b6d10007a3b1c5": env(raw_order("6716f0a2c1b6d10007a3b1c5", &intent.cl_ord_id, true, false, "0", "0")) }));
+        let t = ScriptedTransport::from_script(&json!({ "GET /api/v1/orders/6716f0a2c1b6d10007a3b1c5": env(raw_order("6716f0a2c1b6d10007a3b1c5", &intent.cl_ord_id, true, false, "0", "0")),
+            format!("GET /api/v1/order/client-order/{}", intent.cl_ord_id): [not_found()], "GET /api/v1/orders": [done_page(json!([]))] }));
         let settled = common::settle(&o.primary, kv(&t), bot.id, resolution, t0() + Duration::days(41)).await;
         assert!(if placed { matches!(settled, Settled::Placed(_)) } else { settled == Settled::NotPlaced }, "{settled:?}");
-        assert_eq!(t.requests().len(), usize::from(placed), "not placed asks nothing");
+        assert!(t.requests().iter().all(|r| r.method == "GET"), "nothing is sent");
         assert!(reload(&o, &bot).rust_placement().is_none());
         assert_eq!(count(&o, "SELECT count(*) FROM transactions WHERE external_id = '6716f0a2c1b6d10007a3b1c5'"), i64::from(placed));
         assert_eq!(count(&o, "SELECT count(*) FROM bot_activity_logs WHERE event LIKE 'order_confirmed_%'"), 1, "one record of the operator's decision");
