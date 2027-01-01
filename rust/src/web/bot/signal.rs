@@ -184,7 +184,7 @@ pub fn column(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, hide_money: bool
     let color = colors::pill_color(base.and_then(|asset| asset.color.as_deref()))
         .ok_or_else(|| WebError::Config(format!("bot {}: its base's colour is not a colour", bot.id)))?;
     let path = ctx.path(&format!("/bots/{}", bot.id));
-    let rules = bot.signals.iter().filter(|rule| !(rule.sell && bot.buys_only())).map(|rule| RuleView {
+    let rules = bot.shown_rules().map(|rule| RuleView {
         id: rule.id, path: format!("{path}/bot_signals/{}", rule.id), token: rule.token.clone(), sell: rule.sell, percentage: rule.percentage, enabled: rule.enabled,
         amount: amount_text(&rule.amount),
         triggered: match rule.last_triggered_at {
@@ -198,7 +198,7 @@ pub fn column(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, hide_money: bool
                      symbol: base.and_then(|a| a.symbol.clone()), asset_id: base.map(|a| a.id) },
         quote: Pill { class: "ticker", color: String::new(), symbol: quote.and_then(|a| a.symbol.clone()), asset_id: quote.map(|a| a.id) },
         quote_symbol: bot.quote_symbol().unwrap_or("").to_string(),
-        unresolved: unresolved(ctx, csrf, bot), rules, several: bot.signals.len() > 1, sells: !bot.buys_only(), working: bot.working(), hide_money, base_url,
+        unresolved: unresolved(ctx, csrf, bot), rules, several: bot.shown_rules().count() > 1, sells: !bot.buys_only(), working: bot.working(), hide_money, base_url,
         api_hint: i18n::text(ctx.locale, "bot.signal.api_hint", &[("id", Arg::Text(&bot.id.to_string()))]),
         conditions: super::settings::signal_rules(c, ctx, csrf, bot, hide_money)?,
     }.render()?)

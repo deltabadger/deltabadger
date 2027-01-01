@@ -727,6 +727,8 @@ async fn a_selling_bot_does_not_move_to_a_buy_only_exchange() {
     let to = second_exchange(&b);
     let answer = switch(&app, &mut browser, "bots_dca_multi_asset", id, to, &[]).await;
     assert!(answer.status == 422 && answer.body.contains("Switch the bot back to buying first."), "{} {}", answer.status, answer.body);
+    assert!(answer.body.contains("class=\"reverse-toggle") && answer.body.contains("[limit_ordered]"), "drawn as it is stored, with the switch: {}", answer.body);
+    assert!(answer.body.contains(&format!("value=\"{to}\"")), "and the other exchange is still one to move to");
     assert_eq!(model::load_bot(b.c(), id).unwrap().exchange_id, b.s.exchange_id);
 }
 
@@ -802,5 +804,83 @@ fn a_wizard_leaves_no_limit_orders_from_another_exchange() {
         let mut config = json!({ "exchange_id": b.s.exchange_id, "settings": { "limit_ordered": true } });
         deltabadger::web::wizard::create::lock_limit_orders(b.c(), &mut config).unwrap();
         assert_eq!(config["settings"]["limit_ordered"], json!(kept), "{class}");
+    }
+}
+
+/// After the move, a page drawn before it cannot switch the sell rule back on; it can still be switched off and deleted.
+#[tokio::test(flavor = "current_thread")]
+async fn a_sell_rule_is_not_switched_back_on() {
+    for (class, taken) in BOTH {
+        let (b, app, mut browser) = site(class, None);
+        let id = signals(&b);
+        let rule: i64 = b.c().query_row("SELECT id FROM bot_signals WHERE bot_id = ?1 AND direction = 1", [id], |r| r.get(0)).unwrap();
+        let path = format!("/bots/{id}/bot_signals/{rule}");
+        let on = || b.c().query_row("SELECT enabled FROM bot_signals WHERE id = ?1", [rule], |r| r.get::<_, bool>(0)).unwrap();
+        browser.send(&app, "PATCH", &path, Some(&[("bot_signal[enabled]", "1")]), web::Csrf::Header, STREAM).await;
+        assert_eq!(on(), taken, "{class}");
+        b.c().execute("UPDATE bot_signals SET enabled = 1", []).unwrap();
+        let off = browser.send(&app, "PATCH", &path, Some(&[("bot_signal[enabled]", "0")]), web::Csrf::Header, STREAM).await;
+        assert_eq!((off.status, on()), (200, false), "{class}");
+        assert_eq!(browser.send(&app, "DELETE", &path, None, web::Csrf::Header, STREAM).await.status, 200, "{class}");
+        assert_eq!(b.count("bot_signals"), 1, "{class}");
+    }
+}
+
+/// The one buy rule the page shows cannot be deleted because of a sell rule it does not show; one that is off can be switched on.
+#[tokio::test(flavor = "current_thread")]
+async fn the_last_buy_rule_stays() {
+    for (class, several) in BOTH {
+        let (b, app, mut browser) = site(class, None);
+        let id = signals(&b);
+        let rule: i64 = b.c().query_row("SELECT id FROM bot_signals WHERE bot_id = ?1 AND direction = 0", [id], |r| r.get(0)).unwrap();
+        let path = format!("/bots/{id}/bot_signals/{rule}");
+        let (delete, toggle) = (format!("class=\"sbutton sbutton--danger sbutton--small\" href=\"{path}\""), "type=\"checkbox\" value=\"1\" name=\"bot_signal[enabled]\"");
+        let page = browser.get(&app, &format!("/bots/{id}")).await.body;
+        assert_eq!((page.contains(&delete), page.contains(toggle)), (several, several), "{class}");
+        b.c().execute("UPDATE bot_signals SET enabled = 0", []).unwrap();
+        let page = browser.get(&app, &format!("/bots/{id}")).await.body;
+        assert_eq!((page.contains(&delete), page.contains(toggle)), (several, true), "{class}: off");
+        let answer = browser.send(&app, "DELETE", &path, None, web::Csrf::Header, STREAM).await;
+        assert_eq!((answer.status, b.count("bot_signals")), if several { (200, 1) } else { (422, 2) }, "{class}");
+    }
+}
+
+/// A switch stored as 2.x may have left it (1, "true") is switched off by the move as well.
+#[tokio::test(flavor = "current_thread")]
+async fn a_switch_stored_as_a_number_or_a_word_goes_off_too() {
+    for stored in [json!(1), json!("true"), json!(true)] {
+        let (b, app, mut browser) = site("Exchanges::Alpaca", None);
+        let id = pair_bot(&b, stopped().with("rebalance_enabled", stored.clone()).with("rebalance_threshold", json!(0.05)));
+        let to = second_exchange(&b);
+        let answer = switch(&app, &mut browser, "bots_dca_multi_asset", id, to, &[]).await;
+        assert_eq!(answer.status, 200, "{stored}: {}", answer.body);
+        assert_eq!(model::load_bot(b.c(), id).unwrap().settings["rebalance_enabled"], json!(false), "{stored}");
+    }
+    // The rule switches, over the API (the page refuses such a row): the engine refuses each of these values.
+    for stored in [json!(1), json!("true")] {
+        let (b, app, _) = site("Exchanges::Alpaca", None);
+        let id = one(&b);
+        b.c().execute("UPDATE bots SET settings = json_set(settings, '$.indicator_limited', json(?1)) WHERE id = ?2", params![stored.to_string(), id]).unwrap();
+        let to = second_exchange(&b);
+        let res = bot_api::write_result(bot_api::bot_write(b.c(), &app, b.s.user_id, id, Write::Settings, &ActionParams::from_mcp(json!({ "exchange_id": to })).unwrap()).unwrap());
+        assert_eq!((res.code, &model::load_bot(b.c(), id).unwrap().settings["indicator_limited"]), (None, &json!(false)), "{stored}: {}", res.message);
+    }
+}
+
+/// The wizard's last step left open from another exchange: an edit to sell changes nothing in the session.
+#[tokio::test(flavor = "current_thread")]
+async fn the_signal_wizard_takes_no_edit_to_sell() {
+    for (class, taken) in BOTH {
+        let (seeded, ..) = site(class, None); // the same ids in every install
+        let config = json!({ "exchange_id": seeded.s.exchange_id.to_string(), "settings": { "base_asset_id": seeded.aapl, "quote_asset_id": seeded.s.quote },
+                             "signals": [{ "direction": "buy", "amount": 9, "enabled": true }] });
+        let (_b, app, mut browser) = site(class, Some(config));
+        let edit = |direction: &'static str, amount: &'static str| [("direction", direction), ("amount", amount)];
+        let path = "/bots/signals/confirm_settings/update_signal?signal_index=0";
+        let answer = browser.send(&app, "PATCH", path, Some(&edit("sell", "8")), web::Csrf::Header, STREAM).await;
+        assert_eq!(answer.status, if taken { 200 } else { 422 }, "{class}");
+        let page = browser.get(&app, "/bots/signals/confirm_settings/new").await.body;
+        assert_eq!((page.contains("value=\"8"), page.contains("selected=\"selected\" value=\"sell\"")), (taken, taken), "{class}");
+        assert_eq!(browser.send(&app, "PATCH", path, Some(&edit("buy", "5")), web::Csrf::Header, STREAM).await.status, 200, "{class}");
     }
 }

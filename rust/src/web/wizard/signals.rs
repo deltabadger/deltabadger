@@ -184,7 +184,7 @@ pub async fn exchange_create(State(app): State<App>, Extension(ctx): Extension<C
     let Some(exchange) = field(&ctx, EXCHANGE_FIELD) else { return Ok(layout::bad_request()) };
     if crate::v2::blank(&exchange) { return exchange_render(&app, &ctx, StatusCode::UNPROCESSABLE_ENTITY).await }
     let (view, user, id) = (ctx.clone(), ctx.user().map_or(0, |u| u.id), super::to_i(&json!(exchange)));
-    let Some((picked, buys_only)) = app.db(move |c| Ok(super::picked(c, &view, user, id)?.map(|p| Ok::<_, WebError>((p, buys_only(c, Some(id))?))).transpose()?)).await? else { return Ok(layout::missing()) };
+    let Some((picked, buys_only)) = app.db(move |c| super::picked(c, &view, user, id)?.map(|p| Ok((p, buys_only(c, Some(id))?))).transpose()).await? else { return Ok(layout::missing()) };
     {
         let mut data = ctx.session.lock();
         config_mut(&mut data.bot_config).insert("exchange_id".into(), json!(exchange));
@@ -403,6 +403,11 @@ pub async fn update_signal(State(app): State<App>, Extension(ctx): Extension<Ctx
     let present = |name: &str| field(&ctx, name).filter(|text| !crate::v2::blank(text));
     let (direction, amount, amount_type, enabled) = (present("direction"), present("amount"), present("amount_type"), field(&ctx, "enabled"));
     let amount = amount.map(|text| crate::web::bot::action_params::numeric(&json!(text), false).map_err(|_| WebError::Config("an amount past what 2.x reads".into()))).transpose()?;
+    // A page left open from another exchange: no sell rule where this build only buys.
+    if direction.as_deref() == Some("sell") {
+        let exchange = exchange_id(ctx.session.lock().bot_config.as_ref());
+        if app.db(move |c| buys_only(c, exchange)).await? { return Ok(head(StatusCode::UNPROCESSABLE_ENTITY)) }
+    }
     let found = with_rules(&ctx, |rules| {
         let Some(rule) = at(rules.len(), index).and_then(|at| rules[at].as_object_mut()) else { return false };
         if let Some(direction) = direction { rule.insert("direction".into(), json!(direction)); }

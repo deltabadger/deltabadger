@@ -897,6 +897,9 @@ impl Bot {
     /// Its exchange only buys (`registry::buy_only`): what sells, waits on a price or rebalances is not shown.
     pub fn buys_only(&self) -> bool { crate::venue::registry::buy_only(&self.exchange.class) }
 
+    /// The signal rules its page shows: where its exchange only buys, the buy rules.
+    pub fn shown_rules(&self) -> impl Iterator<Item = &signal::Rule> { self.signals.iter().filter(|rule| !(rule.sell && self.buys_only())) }
+
     /// Whether the rules that read candles (all but the price rule) run on its exchange. An exchange without a row keeps its page.
     pub fn candle_rules(&self) -> bool { crate::venue::registry::row(&self.exchange.class).is_none_or(|r| r.condition_candles) }
 

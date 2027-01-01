@@ -183,7 +183,7 @@ fn rule_inner(c: &Connection, ctx: &Ctx, owner: i64, id: i64, op: RuleOp, params
             let Some(current) = found.clone() else { return Ok(Answer::NotFound) };
             let Some(fields) = params.value().get("bot_signal").and_then(Value::as_object).filter(|f| !f.is_empty()).cloned() else { return Ok(Answer::BadRequest) };
             let mut sets: Vec<(&str, rusqlite::types::Value)> = vec![];
-            let mut sell = current.sell;
+            let (mut sell, mut on) = (current.sell, current.enabled);
             let mut percentage = current.percentage;
             let mut amount = Some(current.amount.clone());
             let mut amount_text = None;
@@ -211,16 +211,17 @@ fn rule_inner(c: &Connection, ctx: &Ctx, owner: i64, id: i64, op: RuleOp, params
                 amount = BigDec::parse(&text).ok();
                 amount_text = Some(text);
             }
-            // A page drawn before the bot moved to an exchange that only buys: no sell rule is made there.
-            if sell && !current.sell && bot.buys_only() { return Ok(Answer::RecordInvalid); }
             // validates :amount, presence, numericality > 0, and <= 100 for a percentage.
             let Some(new_amount) = amount.filter(|a| a.is_positive() && (!percentage || *a <= BigDec::from_i64(100))) else { return Ok(Answer::RecordInvalid) };
             if null_amount_type { return Err(WebError::Config(format!("bot_signals {}: amount_type may not be null", current.id))); }
             if amount_text.is_some() && new_amount != current.amount { sets.push(("amount", new_amount.to_s_f().into())); }
             if let Some(value) = fields.get("enabled").filter(|v| !v.is_array() && !v.is_object()) {
                 let Some(enabled) = boolean(value) else { return Err(WebError::Config(format!("bot_signals {}: enabled may not be null", current.id))) };
+                on = enabled;
                 if enabled != current.enabled { sets.push(("enabled", enabled.into())); }
             } else { settings_answer = false; }
+            // A page drawn before the bot moved to an exchange that only buys: no sell rule is made or switched on there.
+            if bot.buys_only() && sell && (on || !current.sell) { return Ok(Answer::RecordInvalid); }
             changed = !sets.is_empty();
             if changed {
                 let columns = sets.iter().enumerate().map(|(i, (column, _))| format!("{column} = ?{}", i + 1)).collect::<Vec<_>>().join(", ");
@@ -233,7 +234,8 @@ fn rule_inner(c: &Connection, ctx: &Ctx, owner: i64, id: i64, op: RuleOp, params
         }
         RuleOp::Destroy(_) => {
             let Some(current) = found.clone() else { return Ok(Answer::NotFound) };
-            if bot.signals.len() <= 1 {
+            let hidden = current.sell && bot.buys_only();
+            if bot.signals.len() <= 1 || !hidden && bot.shown_rules().count() <= 1 {
                 return Ok(Answer::Done(action_view::response(alert(i18n::text(ctx.locale, "errors.bots.signal_minimum", &[]))?, true)));
             }
             tx.execute("DELETE FROM bot_signals WHERE id = ?1", [current.id])?;

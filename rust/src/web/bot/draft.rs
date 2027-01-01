@@ -268,7 +268,8 @@ impl Draft {
             if rule != Rule::Price && !self.candidate.candle_rules() { off.extend([format!("{prefix}ed"), format!("sell_{prefix}ed")]); }
         }
         for key in off {
-            if !self.candidate.on(&key) { continue; }
+            // As the engine's refusals read a switch: 2.x may have stored 1 or "true".
+            if !self.candidate.setting(&key).is_some_and(crate::engine::eligibility::set) { continue; }
             // The price rule itself runs there: one posted on stays on, without its turn to selling.
             if !fields.contains_key(&key) { self.candidate.settings.insert(key, json!(false)); }
             else if key != "price_limited" { self.unsupported.push(key); }
@@ -683,7 +684,7 @@ impl Draft {
         if starting && self.candidate.exchange.retired() { self.add("base", i18n::text(locale, "errors.exchange_retired", &[])); }
         if self.candidate.label.trim().is_empty() { self.error(locale, "label", "blank", None); }
         self.refuse_unsupported(locale);
-        if self.candidate.selling() && self.candidate.buys_only() && self.candidate.exchange.id != self.original.exchange.id { self.add("base", i18n::text(locale, "errors.bots.index_switch.buy_first", &[])); }
+        if self.selling_moves_to_buy_only() { self.add("base", i18n::text(locale, "errors.bots.index_switch.buy_first", &[])); }
         if starting && self.original.status == BotStatus::Archived { self.add("status", i18n::text(locale, "errors.bots.archived", &[])); }
         // #507: Bot#trading_key_ready runs in the start validation context, before subclass fields.
         if starting {
@@ -1198,10 +1199,15 @@ impl Draft {
         Ok(())
     }
 
+    /// A bot that sells, moved to an exchange that only buys: refused, and drawn as stored, with the switch back to buying.
+    fn selling_moves_to_buy_only(&self) -> bool {
+        self.candidate.selling() && self.candidate.buys_only() && self.candidate.exchange.id != self.original.exchange.id
+    }
+
     /// `@bot.exchange.nil? || @bot.quote_asset.nil? || @bot.interval_duration.nil?` on the candidate:
     /// a reference 2.x cannot draw, so a refused update shows the bot as stored.
     pub fn undrawable(&self) -> bool {
-        self.exchange_missing || self.candidate.quote_asset.is_none() || self.candidate.interval().is_none()
+        self.exchange_missing || self.candidate.quote_asset.is_none() || self.candidate.interval().is_none() || self.selling_moves_to_buy_only()
     }
 
     pub fn check(&self) -> start::Check {

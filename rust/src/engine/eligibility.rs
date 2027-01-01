@@ -116,7 +116,7 @@ const ABANDONED_REBALANCE: &str = "abandoned REBALANCE order(s) (fill unknown)";
 
 fn halt_reason(reason: &str) -> bool { reason == AMBIGUOUS_HALT || reason.ends_with(ABANDONED_REBALANCE) }
 
-fn set(v: &Value) -> bool { !matches!(v, Value::Null | Value::Bool(false)) && v != "false" && v != 0 && v != "" }
+pub(crate) fn set(v: &Value) -> bool { !matches!(v, Value::Null | Value::Bool(false)) && v != "false" && v != 0 && v != "" }
 
 /// Work only 2.x carries out: Bot::LiquidationState#liquidation_in_flight?, Bot::Composition::Redeployable#redeploy_in_flight?,
 /// Bot::EvaluateRebalancersJob's candidates. Each rule covers the statuses 2.x handles it for. The pending keys stay on
