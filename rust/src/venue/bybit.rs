@@ -78,7 +78,7 @@ pub fn parse_order(id: &str, raw: &Value) -> Result<OrderState, VenueError> {
         Some("Rejected") => OrderStatus::Failed,
         _ => return Err(VenueError::Rejected(vec![format!("Unknown Bybit order status: {}", to_s(&raw["orderStatus"]))])),
     };
-    Ok(OrderState { zero_fill_at: None, txid: id.into(), status, price: (!price.is_zero()).then_some(price), amount: (!amount.is_zero()).then_some(amount), quote_amount: None,
+    Ok(OrderState { own_id: super::own_id(&raw["orderId"]), client_id: super::reference(&raw["orderLinkId"]), zero_fill_at: None, txid: id.into(), status, price: (!price.is_zero()).then_some(price), amount: (!amount.is_zero()).then_some(amount), quote_amount: None,
         amount_exec: decimal(dig("cumExecQty")?)?, quote_amount_exec: Some(decimal(dig("cumExecValue")?)?), limit,
         sell: dig("side")?.as_str().ok_or_else(unreadable)?.eq_ignore_ascii_case("sell"), pair: Some(to_s(dig("symbol")?)), asset_class: None })
 }
@@ -395,6 +395,12 @@ impl<T: Transport> super::Venue for BybitVenue<T> {
     async fn order_identified<F>(&self, id: &str, _identify: F) -> Result<(Vec<OrderState>, Vec<String>), VenueError>
     where F: FnMut(&str, Option<&str>, Option<&str>) -> Result<bool, VenueError> {
         match self.find(id).await? { Some(raw) => Ok((vec![parse_order(id, &raw)?], vec![])), None => Err(VenueError::Rejected(vec![format!("Bybit no longer knows order {id}")])) }
+    }
+    /// As `order_identified`, but an unresolved intent has no row to date its history search from: it dates itself.
+    async fn named_order(&self, intent: &Value, r: &super::OrderRef) -> Result<Option<OrderState>, VenueError> {
+        let at = crate::codec::optional_time(intent.get("at")).map_err(|_| unreadable())?.ok_or_else(unreadable)?;
+        let id = &r.external_id;
+        self.lookup(vec![("category", "spot".into()), ("orderId", id.clone())], Some(at), id).await?.map(|raw| parse_order(id, &raw)).transpose()
     }
     async fn order_by_client_id(&self, id: &str, symbol: &str, since: DateTime<Utc>) -> Result<Option<OrderState>, VenueError> {
         let Some(raw) = self.lookup(vec![("category", "spot".into()), ("symbol", symbol.into()), ("orderLinkId", id.into())], Some(since), id).await? else { return Ok(None) };

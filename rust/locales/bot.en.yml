@@ -154,6 +154,15 @@ en:
                     continue: "Continue original schedule"
                     info_html: "You have still <b>%{time}</b> remaining to the next order. You can skip it, and execute the next order immediately, or continue the original countdown."
                     skip: "Skip it"
+        unknown_order:
+            buy: "%{exchange} never confirmed the %{base} buy order from %{time}. The bot waits until you say what happened."
+            sell: "%{exchange} never confirmed the %{base} sell order from %{time}. The bot waits until you say what happened."
+            order_id: "Order ID on %{exchange}"
+            placed: "It was placed"
+            not_placed: "It was not placed"
+            confirm: "Check your orders on %{exchange} first. Continue only if this order is not there."
+            checking: "Your answer is being processed…"
+            invalid: "Enter the order ID as %{exchange} shows it."
         signal:
             trade: "Trade"
             spending: "spending"

@@ -246,8 +246,8 @@ fn failed_intent_commit_rolls_back_the_pending_marker_and_wash_claim() {
     assert_eq!(n,0);
 }
 
-#[test]
-fn accepted_row_and_pending_clear_roll_back_together_then_restart_settles_once() {
+#[tokio::test(flavor="current_thread")]
+async fn accepted_row_and_pending_clear_roll_back_together_then_restart_settles_once() {
     for kind in [TxKind::Liquidation,TxKind::Redeploy] {
         let (d,o,id,plan)=setup(kind);
         let intent=begin(&o,id,&plan,false);
@@ -259,11 +259,16 @@ fn accepted_row_and_pending_clear_roll_back_together_then_restart_settles_once()
         drop(o);
         let o=store::open(&store::Paths::from_env(&|_|None,d.path())).unwrap();
         o.primary.execute_batch("DROP TRIGGER fail_log").unwrap();
-        placement::resolve_by_operator(&o.primary,id,placement::OperatorResolution::Placed("landed".into()),now()).unwrap();
+        let raw=state(&o,id)["rust_placement"].clone();
+        let sized=if raw["quote_type"]==true {"notional"} else {"qty"};
+        let mut order=json!({"id":"landed","client_order_id":raw["cl_ord_id"],"status":"new","symbol":raw["symbol"],"asset_class":"crypto","type":"market","side":raw["side"],"notional":null,"qty":null,"filled_qty":"0","filled_avg_price":null,"limit_price":null});
+        order[sized]=raw["volume"].clone();
+        let t=script(json!({"GET /v2/orders/landed":[ok(order)]}));
+        assert!(matches!(common::settle(&o.primary,venue(&t),id,Some("landed"),now()+Duration::hours(1)).await,placement::Settled::Placed(_)));
         assert_eq!(rows(&o),1);
         assert!(state(&o,id)["rust_placement"].is_null());
         assert!(state(&o,id)["rust_defer_until"].is_null());
-        assert!(placement::resolve_by_operator(&o.primary,id,placement::OperatorResolution::Placed("landed".into()),now()).is_err());
+        assert_eq!(common::settle(&o.primary,venue(&t),id,Some("landed"),now()+Duration::hours(1)).await,placement::Settled::Gone);
     }
 }
 

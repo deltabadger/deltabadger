@@ -154,6 +154,15 @@ fr:
                     continue: 'Poursuivre le programme initial'
                     info_html: 'Il vous reste <b>%{time}</b> jusqu''à l''ordre suivant. Vous pouvez l''ignorer et exécuter l''ordre suivant immédiatement, ou poursuivre le compte à rebours initial.'
                     skip: 'Ignorer'
+        unknown_order:
+            buy: "%{exchange} n'a jamais confirmé l'ordre d'achat de %{base} du %{time}. Le bot attend que vous disiez ce qu'il en est."
+            sell: "%{exchange} n'a jamais confirmé l'ordre de vente de %{base} du %{time}. Le bot attend que vous disiez ce qu'il en est."
+            order_id: "ID de l'ordre sur %{exchange}"
+            placed: "Il a été passé"
+            not_placed: "Il n'a pas été passé"
+            confirm: "Vérifiez d'abord vos ordres sur %{exchange}. Ne continuez que si cet ordre n'y figure pas."
+            checking: "Votre réponse est en cours de traitement…"
+            invalid: "Saisissez l'ID de l'ordre tel que %{exchange} l'affiche."
         signal:
             trade: "Trader"
             spending: "dépensant"

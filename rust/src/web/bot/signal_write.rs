@@ -317,7 +317,7 @@ pub async fn resolve(State(app): State<App>, Extension(ctx): Extension<Ctx>, Pat
         // Bots::Signal#broadcast_unresolved_placement, in the owner's language, without a form token.
         let seen = super::live::owner_ctx(&inner, owner.clone());
         let broadcast = Bot::find(&tx, owner.id, id, For::Page, seen.locale)?
-            .map(|bot| (page::page_stream(&bot), signal::unresolved_broadcast(&seen, &bot)));
+            .map(|bot| signal::unresolved_broadcast(&tx, &seen, &bot).map(|html| (page::page_stream(&bot), html))).transpose()?;
         tx.commit()?;
         Ok(Resolved::Lifted(broadcast.into_iter().collect()))
     }).await;

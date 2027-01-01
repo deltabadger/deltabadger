@@ -288,6 +288,19 @@ async fn realtime_and_client_recovery_do_not_read_placement_times() {
     assert!(!path.exists(), "the read must not create a missing instance database");
 }
 
+/// The owner names an order that has left the realtime list: history is searched from when the intent was sent.
+#[tokio::test]
+async fn an_order_the_owner_names_is_found_in_history_from_the_time_it_was_sent() {
+    let at: DateTime<Utc> = "2026-08-01T00:00:00Z".parse().unwrap();
+    let (t, v) = venue(json!({"GET /v5/order/realtime":[reply(json!([]))], "GET /v5/order/history":[reply(json!([raw_order("old-id")]))]}));
+    let v = v.with_history([].into(), at + chrono::Duration::days(3));
+    let r = deltabadger::venue::OrderRef { external_id: "old-id".into(), record: None };
+    let found = v.named_order(&json!({ "at": "2026-08-01T00:00:00Z" }), &r).await.unwrap().unwrap();
+    assert_eq!((found.txid.as_str(), found.client_id.as_deref()), ("old-id", Some(CL)));
+    let start = t.requests()[1].query.iter().find(|(k, _)| *k == "startTime").unwrap().1.parse::<i64>().unwrap();
+    assert_eq!(start, (at - chrono::Duration::hours(1)).timestamp_millis());
+}
+
 #[tokio::test]
 async fn history_walk_and_client_recovery_find_raw_ids_and_cancel_uses_the_symbol() {
     let at: DateTime<Utc> = "2026-08-01T00:00:00Z".parse().unwrap();

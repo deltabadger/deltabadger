@@ -1223,6 +1223,17 @@ fn without_split_item(body: &mut Value) -> usize {
     taken
 }
 
+/// Named divergence D-UNKNOWN-ORDER: a bot page asks what became of an order whose reply was lost and which its exchange
+/// does not find (`<div id="unknown_order">`); 2.x has no such order. Only that subtree, with the whitespace before it, is
+/// taken out of this crate's page; returns how many.
+fn without_unknown_order(body: &mut Value) -> usize {
+    let Value::Array(lines) = body else { return 0 };
+    let Some(at) = lines.iter().position(|l| l.as_str().is_some_and(|l| l.trim_start().starts_with("<div ") && attr(l, "id").as_deref() == Some("unknown_order"))) else { return 0 };
+    let end = subtree_end(lines, at);
+    lines.drain(if at > 0 && is_space(&lines[at - 1]) { at - 1 } else { at }..end);
+    1
+}
+
 /// Named divergence D-LIQUIDATION-ONE-LINE: a basket or index bot's page has a `<tbody id="orders_selling_<bot>">` before the
 /// feed (its "Selling …" rows) and a hidden `#selling_state_<bot>` the Sell links read; 2.x has neither. Only those two
 /// subtrees, with the whitespace before each, are taken out of this crate's page; returns how many.
@@ -3240,6 +3251,7 @@ async fn replay_page_shard(shard: usize) {
         let mut scenario = scenario(dir);
         let (mut countdown_pages, mut broker_gate_pages, mut index_rule_pages, mut signal_rule_pages, mut split_menu_pages, mut jobs_rows, mut market_data_frames, mut small_tickers, mut locale_selects, mut alert_sections) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         let mut stopped_inputs = 0;
+        let mut unknown_orders = 0;
         let mut recorded: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("expected.json")).unwrap()).unwrap();
         if name == "wizard_stock_basket" {
             one_broker(&mut scenario, &mut recorded);
@@ -3284,6 +3296,7 @@ async fn replay_page_shard(shard: usize) {
         }
         for (answer, theirs) in rust["responses"].as_array_mut().unwrap().iter_mut().zip(v2["responses"].as_array().unwrap()) {
             stopped_inputs += without_stopped_money_inputs(&theirs["body"], &mut answer["body"]);
+            if name == "bot_page_engine_basket" { unknown_orders += without_unknown_order(&mut answer["body"]); }
         }
         for (witness, count, divergence) in [("twin_index_member", index_rule_pages, "D-COND-FORMS-INDEX"),
                                              ("twin_signal_rules", signal_rule_pages, "D-COND-FORMS-SIGNAL"),
@@ -3293,7 +3306,8 @@ async fn replay_page_shard(shard: usize) {
                                              ("settings_page_connect_en", market_data_frames, "D-MARKET-DATA-NO-SWITCH"),
                                              ("settings_error_edge_blank_current_de", locale_selects, "D-LOCALE-SELECT-SHOWS-PAGE"),
                                              ("asset_search_kraken", small_tickers, "D-LIST-TICKER-SMALL"),
-                                             ("venue_bot_page_hidden", stopped_inputs, "D-HIDDEN-BALANCES-STOPPED-INPUTS")] {
+                                             ("venue_bot_page_hidden", stopped_inputs, "D-HIDDEN-BALANCES-STOPPED-INPUTS"),
+                                             ("bot_page_engine_basket", unknown_orders, "D-UNKNOWN-ORDER")] {
             if name == witness && count == 0 { failures.push(format!("{name}/{scope}: {divergence}: no rendered witness")); }
         }
         if name.starts_with("countdown_") {

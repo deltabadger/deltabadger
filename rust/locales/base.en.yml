@@ -829,6 +829,12 @@ en:
             signal_expired: 'Signal dropped — it waited too long in the queue'
             signal_ignored: 'Signal ignored — the bot was stopped or the rule switched off before it ran'
             signal_placement_resolved: "Unconfirmed order cleared manually"
+            order_confirmed_placed: "The unconfirmed order was found on %{exchange} and added"
+            order_confirmed_not_placed: "Unconfirmed order marked as not placed"
+            order_answer_unread: "Couldn't read that order on %{exchange}. Check the order ID, or try again later"
+            order_answer_unreached: "Couldn't check this order on %{exchange}. Nothing was changed. Try again in a few minutes"
+            order_answer_mismatch: "The order with that ID on %{exchange} isn't the one this bot sent. Nothing was changed"
+            order_answer_stale: "This order was already settled. Your answer changed nothing"
         transactions:
             bought: 'Bought %{amount} %{base} for %{quote_amount} %{quote}'
             sold: 'Sold %{amount} %{base} for %{quote_amount} %{quote}'

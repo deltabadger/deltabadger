@@ -152,6 +152,15 @@ pt:
                     continue: 'Continuar com o horário original'
                     info_html: 'Ainda tem <b>%{time}</b> até ao próximo pedido. Pode ignorá-lo e executar imediatamente o próximo pedido ou continuar a contagem decrescente original.'
                     skip: Ignorar
+        unknown_order:
+            buy: "A %{exchange} nunca confirmou a ordem de compra de %{base} de %{time}. O bot espera que diga o que aconteceu."
+            sell: "A %{exchange} nunca confirmou a ordem de venda de %{base} de %{time}. O bot espera que diga o que aconteceu."
+            order_id: "ID da ordem na %{exchange}"
+            placed: "Foi colocada"
+            not_placed: "Não foi colocada"
+            confirm: "Verifique primeiro as suas ordens na %{exchange}. Continue apenas se esta ordem não estiver lá."
+            checking: "A sua resposta está a ser processada…"
+            invalid: "Introduza o ID da ordem tal como a %{exchange} o mostra."
         signal:
             trade: "Negociar"
             spending: "gastando"

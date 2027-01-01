@@ -154,6 +154,15 @@ sk:
                     continue: "Pokračovať v pôvodnom rozvrhu"
                     info_html: "Do ďalšieho príkazu zostáva <b>%{time}</b>. Môžete to preskočiť a vykonať príkaz ihneď, alebo pokračovať v pôvodnom odpočte."
                     skip: "Preskočiť"
+        unknown_order:
+            buy: "%{exchange} nikdy nepotvrdila príkaz na nákup %{base} z %{time}. Bot čaká, kým poviete, ako to dopadlo."
+            sell: "%{exchange} nikdy nepotvrdila príkaz na predaj %{base} z %{time}. Bot čaká, kým poviete, ako to dopadlo."
+            order_id: "ID príkazu na %{exchange}"
+            placed: "Bol zadaný"
+            not_placed: "Nebol zadaný"
+            confirm: "Najprv skontrolujte svoje príkazy na %{exchange}. Pokračujte, len ak tam tento príkaz nie je."
+            checking: "Vaša odpoveď sa spracúva…"
+            invalid: "Zadajte ID príkazu tak, ako ho zobrazuje %{exchange}."
         signal:
             trade: "Obchod"
             spending: "s využitím"

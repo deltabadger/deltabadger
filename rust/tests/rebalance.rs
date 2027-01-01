@@ -752,7 +752,7 @@ fn recovered_read(venue: &str, pair: &str, ext: &str, leg: &str) -> Value {
 #[tokio::test(flavor = "current_thread")]
 async fn an_unfound_crypto_swap_order_halts_and_its_resolution_never_submits_it_twice() {
     if !common::v2::enabled() { return; }
-    use deltabadger::engine::placement::{resolve_by_operator, OperatorResolution};
+    use deltabadger::engine::placement::Settled;
     for venue in ["binance", "kucoin"] {
         for (leg, placed) in [("sell", true), ("sell", false), ("buy", true)] {
             let label = format!("{venue} {leg} placed={placed}");
@@ -781,8 +781,23 @@ async fn an_unfound_crypto_swap_order_halts_and_its_resolution_never_submits_it_
                 ("binance", "sell") => ("BTCEUR", "BTCEUR-28457".to_string()), ("binance", _) => ("ETHEUR", "ETHEUR-28457".to_string()),
                 (_, "sell") => ("BTC-EUR", "6716f0a2c1b6d10007a3b1c1".to_string()), _ => ("ETH-EUR", "6716f0a2c1b6d10007a3b1c1".to_string()),
             };
-            let resolution = if placed { OperatorResolution::Placed(ext.clone()) } else { OperatorResolution::NotPlaced };
-            resolve_by_operator(&o.primary, id, resolution, at(T0) + Duration::days(1)).unwrap();
+            // The exchange's own answer for the order named: ours, as sent, nothing filled yet.
+            let raw = model::load_bot(&o.primary, id).unwrap().rust_placement().unwrap();
+            let zero = json!("0");
+            let (base, quote) = if raw["quote_type"] == true { (&zero, &raw["volume"]) } else { (&raw["volume"], &zero) };
+            let named = crypto_script(venue, json!({
+                "GET /api/v3/order": [ok(json!({ "symbol": pair, "orderId": 28457, "clientOrderId": raw["cl_ord_id"], "price": "0", "origQty": base, "origQuoteOrderQty": quote, "executedQty": "0",
+                                                 "cummulativeQuoteQty": "0", "status": "NEW", "type": "MARKET", "side": leg.to_uppercase() }))],
+                format!("GET /api/v1/orders/{ext}"): [ok(json!({ "code": "200000", "data": { "id": ext, "symbol": pair, "type": "market", "side": leg, "price": "0", "size": base, "funds": quote, "dealFunds": "0",
+                                                                "dealSize": "0", "clientOid": raw["cl_ord_id"], "isActive": true, "cancelExist": false, "createdAt": 1790000000000u64 } }))] }));
+            let (named_id, when) = (placed.then_some(ext.as_str()), at(T0) + Duration::days(1));
+            // "Not placed" asks by our reference first, and the venue still finds nothing.
+            let settled = match crypto_venue(venue, &o, exchange, if placed { &named } else { &unfound }) {
+                Crypto::Binance(v) => common::settle(&o.primary, &v, id, named_id, when).await,
+                Crypto::Kucoin(v) => common::settle(&o.primary, &v, id, named_id, when).await,
+                Crypto::Kraken(_) => unreachable!(),
+            };
+            assert!(if placed { matches!(settled, Settled::Placed(_)) } else { settled == Settled::NotPlaced }, "{label}: {settled:?}");
             let row: Option<i64> = o.primary.query_row("SELECT id FROM transactions WHERE external_id = ?1", [&ext], |r| r.get(0)).ok();
             assert_eq!(row.is_some(), placed, "{label}");
             if let Some(row) = row {
@@ -984,7 +999,8 @@ async fn an_unknown_rebalance_sell_keeps_its_claim_until_recovery_settles_it() {
         send(&o, &t, id, &intent).await;
         let held = (lock_row(&o, s.btc), claim_keys(&o, id));
         if operator {
-            placement::resolve_by_operator(&o.primary, id, placement::OperatorResolution::NotPlaced, at(T0)).unwrap();
+            t.reply("GET /v2/orders:by_client_order_id", 404, not_found()["body"].clone());
+            assert_eq!(common::settle(&o.primary, venue(&t), id, None, at(T0) + Duration::hours(1)).await, placement::Settled::NotPlaced);
         } else {
             t.reply("GET /v2/orders:by_client_order_id", 404, not_found()["body"].clone());
             let bot = model::load_bot(&o.primary, id).unwrap();

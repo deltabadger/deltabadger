@@ -153,25 +153,28 @@ pub(crate) fn ago(time: DateTime<Utc>, now: DateTime<Utc>, locale: &str) -> Stri
 }
 
 /// bots/signals/_unresolved_placement.html.erb. `csrf`: the page's token, or "" for a broadcast (no session, no field).
-pub fn unresolved(ctx: &Ctx, csrf: &str, bot: &Bot) -> String {
-    let Some(marker) = marker(&Value::Object(bot.transient.clone())).cloned() else {
-        return "    <div id=\"signal-unresolved-placement\" hidden></div>\n".into();
+/// Nothing while the page's own question (unknown_order::notice) asks about the same order.
+pub fn unresolved(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot) -> Result<String, WebError> {
+    let asked = bot.transient.get("rust_placement").is_some_and(|v| v.is_object())
+        && crate::engine::placement::asked(c, &crate::engine::model::load_bot(c, bot.id)?, ctx.now)?.is_some();
+    let Some(marker) = marker(&Value::Object(bot.transient.clone())).cloned().filter(|_| !asked) else {
+        return Ok("    <div id=\"signal-unresolved-placement\" hidden></div>\n".into());
     };
     let label = bot.exchange.label().plain();
     let exchange = [("exchange", Arg::Text(&label))];
     let token = if csrf.is_empty() { String::new() } else { format!("<input type=\"hidden\" name=\"authenticity_token\" value=\"{}\" />", escape(csrf)) };
     let id = marker.get("id").and_then(Value::as_str).unwrap_or_default();
-    format!("  <div id=\"signal-unresolved-placement\" class=\"widget redeploy-prompt\">\n    <span class=\"text-error\">{}</span>\n    \
+    Ok(format!("  <div id=\"signal-unresolved-placement\" class=\"widget redeploy-prompt\">\n    <span class=\"text-error\">{}</span>\n    \
              <form class=\"button_to\" method=\"post\" action=\"{}/signal_resolution\"><button class=\"rbutton rbutton--danger\" type=\"submit\">{}</button>{token}\
              <input type=\"hidden\" name=\"marker_id\" value=\"{}\" /></form>\n  </div>\n",
-            i18n::t(ctx.locale, "bot.signal.unresolved", &exchange), escape(&ctx.path(&format!("/bots/{}", bot.id))), i18n::t(ctx.locale, "bot.signal.resolve", &exchange), escape(id))
+            i18n::t(ctx.locale, "bot.signal.unresolved", &exchange), escape(&ctx.path(&format!("/bots/{}", bot.id))), i18n::t(ctx.locale, "bot.signal.resolve", &exchange), escape(id)))
 }
 
 /// Bots::Signal#broadcast_unresolved_placement: the partial on its own (no column around it), without a form token.
-pub fn unresolved_broadcast(ctx: &Ctx, bot: &Bot) -> String {
-    let partial = unresolved(ctx, "", bot);
+pub fn unresolved_broadcast(c: &Connection, ctx: &Ctx, bot: &Bot) -> Result<String, WebError> {
+    let partial = unresolved(c, ctx, "", bot)?;
     let alone = partial.strip_prefix("  ").filter(|_| partial.starts_with("    <div id=\"signal-unresolved-placement\" hidden>")).map_or(partial.clone(), str::to_string);
-    crate::web::turbo::stream("replace", "signal-unresolved-placement", &alone)
+    Ok(crate::web::turbo::stream("replace", "signal-unresolved-placement", &alone))
 }
 
 /// The settings column of a saved signal bot. `base_url`: the request's (`request.base_url`), which the webhook URL
@@ -196,7 +199,7 @@ pub fn column(c: &Connection, ctx: &Ctx, csrf: &str, bot: &Bot, hide_money: bool
                      symbol: base.and_then(|a| a.symbol.clone()), asset_id: base.map(|a| a.id) },
         quote: Pill { class: "ticker", color: String::new(), symbol: quote.and_then(|a| a.symbol.clone()), asset_id: quote.map(|a| a.id) },
         quote_symbol: bot.quote_symbol().unwrap_or("").to_string(),
-        unresolved: unresolved(ctx, csrf, bot), rules, several: bot.signals.len() > 1, working: bot.working(), hide_money, base_url,
+        unresolved: unresolved(c, ctx, csrf, bot)?, rules, several: bot.signals.len() > 1, working: bot.working(), hide_money, base_url,
         api_hint: i18n::text(ctx.locale, "bot.signal.api_hint", &[("id", Arg::Text(&bot.id.to_string()))]),
         conditions: super::settings::signal_rules(c, ctx, csrf, bot, hide_money)?,
     }.render()?)

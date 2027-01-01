@@ -822,6 +822,12 @@ ru:
             signal_expired: "Сигнал отброшен — слишком долго ждал в очереди"
             signal_ignored: "Сигнал проигнорирован — к моменту выполнения бот был остановлен или правило отключено"
             signal_placement_resolved: "Неподтверждённый ордер снят вручную"
+            order_confirmed_placed: "Неподтверждённый ордер найден на %{exchange} и добавлен"
+            order_confirmed_not_placed: "Неподтверждённый ордер отмечен как неразмещённый"
+            order_answer_unread: "Не удалось прочитать этот ордер на %{exchange}. Проверьте ID или попробуйте позже"
+            order_answer_unreached: "Не удалось проверить этот ордер на %{exchange}. Ничего не изменено. Попробуйте ещё раз через несколько минут"
+            order_answer_mismatch: "Ордер с этим ID на %{exchange} отправил не этот бот. Ничего не изменилось"
+            order_answer_stale: "С этим ордером уже всё выяснено. Ваш ответ ничего не изменил"
         transactions:
             bought: 'Куплено %{amount} %{base} за %{quote_amount} %{quote}'
             sold: 'Продано %{amount} %{base} за %{quote_amount} %{quote}'

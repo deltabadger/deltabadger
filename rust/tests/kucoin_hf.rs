@@ -1393,10 +1393,10 @@ async fn r04_refusals_write_nothing() {
 /// R04: `resolve-placement` settles only an intent: for an HF row that is no longer one, it refuses.
 #[tokio::test(flavor = "current_thread")]
 async fn r04_resolve_placement_refuses_an_hf_row() {
-    use deltabadger::engine::placement::{self, OperatorResolution};
-    let (_dir, o, bot, _t, _v, id, ext) = placed("KEY-A", false).await;
+    use deltabadger::engine::placement::Settled;
+    let (_dir, o, bot, _t, v, id, ext) = placed("KEY-A", false).await;
     let before = snapshot(&o.primary);
-    assert!(placement::resolve_by_operator(&o.primary, bot.id, OperatorResolution::Placed(ext), at("2026-10-30T13:00:00Z")).is_err());
+    assert_eq!(common::settle(&o.primary, &v, bot.id, Some(&ext), at("2026-10-30T13:00:00Z")).await, Settled::Gone);
     assert_eq!(snapshot(&o.primary), before);
     assert_eq!(row_exec(&o.primary, id).0, Some(0));
 }
@@ -1562,6 +1562,23 @@ async fn ambiguous_intent(key: &str) -> (tempfile::TempDir, deltabadger::store::
     t.reply("POST /api/v1/hf/orders", 503, json!({"code":"230005","msg":"The system is busy, please try again later"}));
     assert!(matches!(placement::send_recorded(&o.primary, &v, &bot, &intent, &FixedClock(t0)).await.unwrap(), placement::Sent::Ambiguous(_)));
     (dir, o, bot, t, v, *intent)
+}
+
+/// A lookup that failed is told apart from one KuCoin answered with no such order, on an HF and on a unified account.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_lookup_is_not_a_miss() {
+    use deltabadger::venue::kucoin::ABSENCE_UNPROVEN;
+    let (_dir, _o, _bot, t, v, intent) = ambiguous_intent("KEY-A").await;
+    for (mode, key, miss) in [("ClassicHf", format!("GET /api/v1/hf/orders/client-order/{}?symbol=BTC-EUR", intent.cl_ord_id), ("400100", "order not exist")),
+                              ("Uta", "GET /api/ua/v2/unified/order/detail".to_string(), ("110103", "The clientOid parameter does not exist."))] {
+        t.network(&key, "post_send", "read timeout");
+        t.reply(&key, 200, json!({ "code": "429000", "msg": "Too many requests" }));
+        t.reply(&key, 200, json!({ "code": miss.0, "msg": miss.1 }));
+        for found_none in [false, false, true] {
+            let got = v.recovery_with(&json!({ "kucoin_account_mode": mode }), &intent.cl_ord_id, "BTC-EUR", at("2026-10-30T11:00:00Z")).await.unwrap_err();
+            assert_eq!(got == deltabadger::venue::VenueError::Ambiguous(ABSENCE_UNPROVEN.into()), found_none, "{mode}: {got:?}");
+        }
+    }
 }
 
 /// R01: misses, other orders' answers and failures past 1,200 s and past 7 days, each after reopening the store, never

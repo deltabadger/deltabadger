@@ -97,7 +97,7 @@ fn an_order_reads_its_fill_or_is_unreadable() {
 /// D5, A3, B5: recovery finds only the order the intent sent.
 #[tokio::test(flavor = "current_thread")]
 async fn recovery_finds_only_the_intents_own_order() {
-    let intent = json!({ "at": "2026-09-01T10:00:00Z", "deadline": "2026-09-01T10:00:10Z", "limit": false, "side": "buy", "quote_type": true, "volume": "100", "price": "64000" });
+    let intent = json!({ "cl_ord_id": CL, "at": "2026-09-01T10:00:00Z", "deadline": "2026-09-01T10:00:10Z", "limit": false, "side": "buy", "quote_type": true, "volume": "100", "price": "64000" });
     let find = |found: Value| { let intent = intent.clone(); async move {
         venue(json!({ "GET /api/v5/trade/order": ok(found) })).1.recovery_with(&intent, CL, "BTC-USDT", "2026-09-01T10:00:00Z".parse().unwrap()).await } };
     let hit = find(envelope(json!([row("filled", "0.0015", "64000")]))).await.unwrap().unwrap();
@@ -108,6 +108,20 @@ async fn recovery_finds_only_the_intents_own_order() {
                    ("cTime", json!("1788256000000")), ("ordType", json!("ioc")), ("tgtCcy", Value::Null), ("clOrdId", json!("other")), ("instId", json!("ETH-USDT"))] {
         assert!(find(edit(k, v.clone())).await.is_err(), "{k} = {v}: the intent stays");
     }
+    // An order the owner names is held to the same (its id among them): a client id can be used again.
+    let name = |intent: Value, found: Value| async move {
+        let r = deltabadger::venue::OrderRef { external_id: ID.into(), record: None };
+        venue(json!({ "GET /api/v5/trade/order": ok(found) })).1.named_order(&intent, &r).await };
+    assert_eq!(name(intent.clone(), envelope(json!([row("filled", "0.0015", "64000")]))).await.unwrap().unwrap(), hit);
+    for (k, v) in [("sz", json!("99")), ("tgtCcy", json!("base_ccy")), ("side", json!("sell")), ("tdMode", json!("cross")), ("tradeQuoteCcy", json!("USDC")), ("cTime", json!("1788256000000")),
+                   ("ordType", json!("ioc")), ("clOrdId", json!("other")), ("clOrdId", json!("")), ("instId", json!("ETH-USDT")), ("ordId", json!("1"))] {
+        assert!(name(intent.clone(), edit(k, v.clone())).await.is_err(), "{k} = {v}: not the order that was sent");
+    }
+    let mut limit = intent.clone();
+    limit["limit"] = json!(true); limit["quote_type"] = json!(false); limit["volume"] = json!("0.0015");
+    let resting = |px: &str| { let mut r = row("live", "0", ""); r["ordType"] = json!("limit"); r["tgtCcy"] = json!(""); r["sz"] = json!("0.0015"); r["px"] = json!(px); envelope(json!([r])) };
+    assert!(name(limit.clone(), resting("64000")).await.unwrap().is_some());
+    assert!(name(limit, resting("63000")).await.is_err(), "another limit price");
 }
 
 /// D5a: an accepted cancel is only a request; `Ok` once the order reads final.

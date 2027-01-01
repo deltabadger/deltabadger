@@ -422,7 +422,7 @@ pub fn by_operator(c: &Connection, tx_id: i64, text: &str, now: DateTime<Utc>) -
     } else { None };
     // A market order closed with nothing dealt is the existing zero-fill reading (D-KUCOIN-ZERO-FILL-FUNDS: `closed_empty`).
     let zero_fill_at = (facts.status == "closed" && !facts.size.is_positive()).then_some(terminal_at);
-    let state = OrderState { zero_fill_at, txid: b.order.id.clone(), status: if facts.status == "closed" { OrderStatus::Closed } else { OrderStatus::Cancelled },
+    let state = OrderState { client_id: None, own_id: None, zero_fill_at, txid: b.order.id.clone(), status: if facts.status == "closed" { OrderStatus::Closed } else { OrderStatus::Cancelled },
                              price, amount: None, quote_amount: None, amount_exec: facts.size.clone(), quote_amount_exec: Some(facts.funds.clone()),
                              limit: b.order.kind == "limit", sell: b.order.side == "sell", pair: Some(b.order.symbol.clone()), asset_class: None };
     let fenced = model::check_credential_result(&tx, &None)?;

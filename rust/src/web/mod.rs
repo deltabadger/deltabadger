@@ -862,6 +862,8 @@ fn routes(app: App) -> Router {
         .route("/bots/{id}/rebalance_resolutions", only(post(bot::rebalance::resolve)))
         // A28-2a: the owner's answer to an order 2.x sent but never recorded.
         .route("/bots/{id}/v2_orders", only(post(bot::v2_orders::create)))
+        // The owner's answer about an order whose reply was lost.
+        .route("/bots/{id}/unknown_order", only(post(bot::unknown_order::answer)))
         .route("/bots/{id}/transactions/{tx}", only(delete(bot::cancel::destroy)))
         .route("/bots/{id}/export", only(post(bot::csv::export)))
         .route("/bots/{id}/import", only(post(bot::csv::import)))
