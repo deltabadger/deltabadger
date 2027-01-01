@@ -791,7 +791,8 @@ async fn an_unfound_crypto_swap_order_halts_and_its_resolution_never_submits_it_
                 format!("GET /api/v1/orders/{ext}"): [ok(json!({ "code": "200000", "data": { "id": ext, "symbol": pair, "type": "market", "side": leg, "price": "0", "size": base, "funds": quote, "dealFunds": "0",
                                                                 "dealSize": "0", "clientOid": raw["cl_ord_id"], "isActive": true, "cancelExist": false, "createdAt": 1790000000000u64 } }))] }));
             let (named_id, when) = (placed.then_some(ext.as_str()), at(T0) + Duration::days(1));
-            let settled = match crypto_venue(venue, &o, exchange, &named) {
+            // "Not placed" asks by our reference first, and the venue still finds nothing.
+            let settled = match crypto_venue(venue, &o, exchange, if placed { &named } else { &unfound }) {
                 Crypto::Binance(v) => common::settle(&o.primary, &v, id, named_id, when).await,
                 Crypto::Kucoin(v) => common::settle(&o.primary, &v, id, named_id, when).await,
                 Crypto::Kraken(_) => unreachable!(),
