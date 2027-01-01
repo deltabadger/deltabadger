@@ -126,10 +126,21 @@ pub struct OrderState {
     pub zero_fill_at: Option<DateTime<Utc>>,
     /// Our own reference as the venue repeats it in this answer (its spelling). None where the answer names none.
     pub client_id: Option<String>,
+    /// The exchange's own id of the order as this answer states it, without the pair our rows put before it (`txid` is the
+    /// id that was asked for). None where the answer states none.
+    pub own_id: Option<String>,
 }
 
 /// A client order id field of an order answer; blank or absent is none.
 pub(crate) fn reference(v: &serde_json::Value) -> Option<String> { v.as_str().filter(|s| !s.trim().is_empty()).map(str::to_string) }
+/// Whether a client order lookup's error only says the order was not found: every exchange that cannot prove an order absent
+/// answers so. Any other error is a lookup that failed.
+pub fn found_none(message: &str) -> bool {
+    [binance::ABSENCE_UNPROVEN, bingx::ABSENCE_UNPROVEN, bitrue::ABSENCE_UNPROVEN, bitvavo::ABSENCE_UNPROVEN, coinbase::ABSENCE_UNPROVEN,
+     kraken::ABSENCE_UNPROVEN, kucoin::ABSENCE_UNPROVEN, mexc::ABSENCE_UNPROVEN].contains(&message)
+}
+/// An order id field of an order answer (`OrderState::own_id`): a string, or the number some exchanges send.
+pub(crate) fn own_id(v: &serde_json::Value) -> Option<String> { if v.is_number() { Some(v.to_string()) } else { reference(v) } }
 
 /// How old a zero-fill answer must be before it is final: an order polled before the venue processed it may read
 /// inactive with nothing dealt; a market order settles within milliseconds of placement.
@@ -260,6 +271,7 @@ impl<V:Venue> Venue for &V {
     async fn order_identified<F>(&self,id:&str,identify:F)->Result<(Vec<OrderState>,Vec<String>),VenueError> where F:FnMut(&str,Option<&str>,Option<&str>)->Result<bool,VenueError>{(*self).order_identified(id,identify).await}
     async fn order_by_client_id(&self,id:&str,symbol:&str,since:DateTime<Utc>)->Result<Option<OrderState>,VenueError>{(*self).order_by_client_id(id,symbol,since).await}
     async fn recovery_with(&self,intent:&serde_json::Value,id:&str,symbol:&str,since:DateTime<Utc>)->Result<Option<OrderState>,VenueError>{(*self).recovery_with(intent,id,symbol,since).await}
+    async fn named_order(&self,intent:&serde_json::Value,r:&OrderRef)->Result<Option<OrderState>,VenueError>{(*self).named_order(intent,r).await}
     async fn fills_from_trades(&self,ids:&[String],since:DateTime<Utc>)->Result<Vec<OrderState>,VenueError>{(*self).fills_from_trades(ids,since).await}
     async fn balance(&self,symbol:&str,crypto:bool)->Result<BigDec,VenueError>{(*self).balance(symbol,crypto).await}
     async fn free_base_balance(&self,t:&Ticker)->Result<BigDec,VenueError>{(*self).free_base_balance(t).await}
@@ -297,6 +309,7 @@ impl<V:Venue> Venue for Handle<V> {
     async fn order_identified<F>(&self,id:&str,identify:F)->Result<(Vec<OrderState>,Vec<String>),VenueError> where F:FnMut(&str,Option<&str>,Option<&str>)->Result<bool,VenueError>{self.gate()?;self.venue.order_identified(id,identify).await}
     async fn order_by_client_id(&self,id:&str,symbol:&str,since:DateTime<Utc>)->Result<Option<OrderState>,VenueError>{self.gate()?;self.venue.order_by_client_id(id,symbol,since).await}
     async fn recovery_with(&self,intent:&serde_json::Value,id:&str,symbol:&str,since:DateTime<Utc>)->Result<Option<OrderState>,VenueError>{self.gate()?;self.venue.recovery_with(intent,id,symbol,since).await}
+    async fn named_order(&self,intent:&serde_json::Value,r:&OrderRef)->Result<Option<OrderState>,VenueError>{self.gate()?;self.venue.named_order(intent,r).await}
     async fn fills_from_trades(&self,ids:&[String],since:DateTime<Utc>)->Result<Vec<OrderState>,VenueError>{self.gate()?;self.venue.fills_from_trades(ids,since).await}
     async fn balance(&self,symbol:&str,crypto:bool)->Result<BigDec,VenueError>{self.gate()?;self.venue.balance(symbol,crypto).await}
     async fn free_base_balance(&self,t:&Ticker)->Result<BigDec,VenueError>{self.gate()?;self.venue.free_base_balance(t).await}
@@ -433,6 +446,11 @@ pub trait Venue {
     /// asks the intent's own family's route, whatever the account's mode is now (D-KUCOIN-HF-RETENTION).
     async fn recovery_with(&self, _intent: &serde_json::Value, cl_ord_id: &str, symbol: &str, since: DateTime<Utc>) -> Result<Option<OrderState>, VenueError> {
         self.order_by_client_id(cl_ord_id, symbol, since).await
+    }
+    /// The order the owner of the unresolved `intent` named by its exchange id, read once and held to every check
+    /// `recovery_with` makes of an order it finds. None: the answer names no such order.
+    async fn named_order(&self, _intent: &serde_json::Value, r: &OrderRef) -> Result<Option<OrderState>, VenueError> {
+        Ok(self.order_with(r, |_, _, _| Ok(true)).await?.0.into_iter().find(|s| s.txid == r.external_id))
     }
     /// Fills recovered from trade history (Kraken TradesHistory). Alpaca has none: 2.x has no trade fallback there. An
     /// `Unknown` entry is an id the history could not rule a fill out for: it stays waiting, never abandoned.

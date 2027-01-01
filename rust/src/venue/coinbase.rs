@@ -52,7 +52,7 @@ pub fn parse_order(id: &str, o: &Value) -> Result<OrderState, VenueError> {
         Some("FAILED") => OrderStatus::Failed,
         _ => return Err(unreadable()),
     };
-    Ok(OrderState { client_id: super::reference(&o["client_order_id"]), zero_fill_at: None,
+    Ok(OrderState { own_id: super::own_id(&o["order_id"]), client_id: super::reference(&o["client_order_id"]), zero_fill_at: None,
         txid: id.into(),
         status,
         price: (!price.is_zero()).then_some(price),

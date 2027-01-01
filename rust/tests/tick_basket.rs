@@ -1163,6 +1163,7 @@ async fn a_loss_sale_claims_with_its_intent_and_each_outcome_settles_it_as_v2() 
         send_sale(&o, &t, id, &intent).await;
         let held = lock_of(&o, s.btc);
         if operator {
+            t.reply("GET /v2/orders:by_client_order_id", 404, not_found()["body"].clone());
             assert_eq!(common::settle(&o.primary, venue(&t), id, None, at(SELL_AT) + Duration::hours(1)).await, Settled::NotPlaced);
         } else {
             t.reply("GET /v2/orders:by_client_order_id", 404, not_found()["body"].clone());
@@ -1189,7 +1190,7 @@ async fn a_terminal_sell_written_by_a_poll_confirms_the_lock_from_its_fill() {
     use deltabadger::venue::{OrderState, OrderStatus};
     let now = at("2026-09-03T12:00:00Z");
     let d = |x: &str| BigDec::parse(x).unwrap();
-    let state = |status, exec: &str, quote: Option<&str>| OrderState { client_id: None, txid: "OS-1".into(), status, price: Some(d("64000")), amount: Some(d("0.001")), quote_amount: None,
+    let state = |status, exec: &str, quote: Option<&str>| OrderState { client_id: None, own_id: None, txid: "OS-1".into(), status, price: Some(d("64000")), amount: Some(d("0.001")), quote_amount: None,
         amount_exec: d(exec), quote_amount_exec: quote.map(d), limit: false, sell: true, pair: Some("BTC/USD".into()), asset_class: Some("crypto".into()), zero_fill_at: None };
     let apply = |o: &store::Opened, id: i64, tx: i64, s: &OrderState| model::credential_write(&o.primary, &None, |f| polling::apply_in(f, id, tx, s, true, now)).unwrap();
     let sell = |o: &store::Opened, s: &seed::Seeded, id: i64, asset: bool| {

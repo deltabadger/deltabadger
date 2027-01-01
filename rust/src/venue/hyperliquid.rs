@@ -135,7 +135,7 @@ fn fills_sums(fills: &[Value]) -> Result<(BigDec, BigDec), VenueError> {
 pub fn order_from_fills(order_id: &str, fills: &[Value]) -> Result<OrderState, VenueError> {
     let (amount, quote) = fills_sums(fills)?;
     let price = if amount.is_positive() { quote.div(&amount) } else { None };
-    Ok(OrderState { client_id: None, zero_fill_at: None, txid: order_id.into(), status: OrderStatus::Closed, price, amount: None, quote_amount: None, amount_exec: amount, quote_amount_exec: Some(quote),
+    Ok(OrderState { client_id: None, own_id: None, zero_fill_at: None, txid: order_id.into(), status: OrderStatus::Closed, price, amount: None, quote_amount: None, amount_exec: amount, quote_amount_exec: Some(quote),
                     limit: true, sell: fills[0]["side"] != "B", pair: fills[0]["coin"].as_str().map(str::to_string), asset_class: None })
 }
 
@@ -305,7 +305,7 @@ impl<T: Transport> HyperliquidVenue<T> {
             quote = if cost.is_positive() { cost } else { &limit_price * &executed };
             price = quote.div(&executed).ok_or_else(unreadable)?;
         }
-        Ok(Some(OrderState { client_id: super::reference(&order["cloid"]), zero_fill_at: None, txid: order_id.into(), status: order_status(raw["order"]["status"].as_str().unwrap_or_default()), price: (!price.is_zero()).then_some(price),
+        Ok(Some(OrderState { own_id: super::own_id(&order["oid"]), client_id: super::reference(&order["cloid"]), zero_fill_at: None, txid: order_id.into(), status: order_status(raw["order"]["status"].as_str().unwrap_or_default()), price: (!price.is_zero()).then_some(price),
                              amount: Some(ordered), quote_amount: None, amount_exec: executed, quote_amount_exec: Some(quote), limit: true, sell: order["side"] != "B",
                              pair: order["coin"].as_str().map(str::to_string), asset_class: None }))
     }
@@ -600,7 +600,7 @@ impl<T: Transport> super::Venue for HyperliquidVenue<T> {
     /// and pair is authoritative; unknownOid proves nothing (the intent waits).
     async fn order_by_client_id(&self, cl_ord_id: &str, symbol: &str, _since: DateTime<Utc>) -> Result<Option<OrderState>, VenueError> {
         let Some(cloid) = cloid(cl_ord_id) else { return Ok(None) };
-        let Some(base) = self.pairs.by_symbol.get(symbol).map(|p| p.base.clone()) else { return Ok(None) };
+        let Some(base) = self.pairs.by_symbol.get(symbol).map(|p| p.base.clone()) else { return Err(VenueError::Rejected(vec![format!("Hyperliquid pair {symbol} is not listed here; not asked")])) };
         let raw = self.info("orderStatus", vec![("user", self.user.clone().into()), ("oid", cloid.clone().into())]).await?;
         if raw["status"] == "unknownOid" { return Ok(None); }
         let order = &raw["order"]["order"];

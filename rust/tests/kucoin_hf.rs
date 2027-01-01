@@ -1564,6 +1564,23 @@ async fn ambiguous_intent(key: &str) -> (tempfile::TempDir, deltabadger::store::
     (dir, o, bot, t, v, *intent)
 }
 
+/// A lookup that failed is told apart from one KuCoin answered with no such order, on an HF and on a unified account.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_lookup_is_not_a_miss() {
+    use deltabadger::venue::kucoin::ABSENCE_UNPROVEN;
+    let (_dir, _o, _bot, t, v, intent) = ambiguous_intent("KEY-A").await;
+    for (mode, key, miss) in [("ClassicHf", format!("GET /api/v1/hf/orders/client-order/{}?symbol=BTC-EUR", intent.cl_ord_id), ("400100", "order not exist")),
+                              ("Uta", "GET /api/ua/v2/unified/order/detail".to_string(), ("110103", "The clientOid parameter does not exist."))] {
+        t.network(&key, "post_send", "read timeout");
+        t.reply(&key, 200, json!({ "code": "429000", "msg": "Too many requests" }));
+        t.reply(&key, 200, json!({ "code": miss.0, "msg": miss.1 }));
+        for found_none in [false, false, true] {
+            let got = v.recovery_with(&json!({ "kucoin_account_mode": mode }), &intent.cl_ord_id, "BTC-EUR", at("2026-10-30T11:00:00Z")).await.unwrap_err();
+            assert_eq!(got == deltabadger::venue::VenueError::Ambiguous(ABSENCE_UNPROVEN.into()), found_none, "{mode}: {got:?}");
+        }
+    }
+}
+
 /// R01: misses, other orders' answers and failures past 1,200 s and past 7 days, each after reopening the store, never
 /// clear the intent, write a row or send a second POST.
 #[tokio::test(flavor = "current_thread")]

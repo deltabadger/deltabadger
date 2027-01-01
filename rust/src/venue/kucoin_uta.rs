@@ -70,7 +70,7 @@ pub fn parse_uta_order(o: &Value, want: &HfOrder) -> Result<OrderState, VenueErr
     let size = text_decimal(&o["size"]);
     let quote = o["sizeUnit"] == "QUOTECCY";
     let price = text_decimal(&o["price"]).filter(BigDec::is_positive);
-    Ok(OrderState { client_id: crate::venue::reference(&o["clientOid"]), zero_fill_at: None, txid: want.id.clone(), status, price, amount: size.clone().filter(|_| !quote), quote_amount: size.filter(|_| quote),
+    Ok(OrderState { own_id: crate::venue::own_id(&o["orderId"]), client_id: crate::venue::reference(&o["clientOid"]), zero_fill_at: None, txid: want.id.clone(), status, price, amount: size.clone().filter(|_| !quote), quote_amount: size.filter(|_| quote),
                     amount_exec: filled, quote_amount_exec: Some(BigDec::zero()), limit: want.limit, sell: want.sell, pair: Some(want.symbol.clone()), asset_class: None })
 }
 
@@ -176,7 +176,7 @@ impl<T: Transport> KucoinVenue<T> {
         let r = self.uta_get(DETAIL, vec![("tradeType", "SPOT".into()), ("symbol", symbol.into()), ("clientOid", cl_ord_id.into())]);
         let found = match self.call(&r, false, http::MAX_BODY).await {
             Ok(b) if code(&b).ok().as_deref() == Some(OK) && b["data"]["clientOid"].as_str() == Some(cl_ord_id) && b["data"]["symbol"].as_str() == Some(symbol) => b["data"].clone(),
-            _ => return Err(VenueError::Ambiguous(ABSENCE_UNPROVEN.into())),
+            other => return Err(crate::venue::kucoin::missed(other)),
         };
         let want = HfOrder { id: found["orderId"].as_str().filter(|s| !s.is_empty()).ok_or_else(unreadable)?.into(), symbol: symbol.into(),
                              sell: side_is(&found, true), limit: limit_type(&found["orderType"]).map_err(|_| unreadable())? };

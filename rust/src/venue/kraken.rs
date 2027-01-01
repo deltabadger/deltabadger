@@ -165,7 +165,7 @@ pub fn parse_order(txid: &str, o: &Value) -> Result<OrderState, VenueError> {
     let vol = Some(required(&o["vol"])?);
     let mut price = required(&o["price"])?;
     if price.is_zero() && limit { price = required(&o["descr"]["price"])?; }
-    Ok(OrderState { client_id: super::reference(&o["cl_ord_id"]), zero_fill_at: None,
+    Ok(OrderState { own_id: Some(txid.into()), client_id: super::reference(&o["cl_ord_id"]), zero_fill_at: None,
         asset_class: None,
         txid: txid.into(),
         status,
@@ -387,7 +387,7 @@ pub(crate) fn aggregate_trades(trades: &[Value], txids: &[String]) -> Result<Vec
             None => by.push((o.to_string(), vol, cost, trade["ordertype"] == "limit", trade["type"] == "sell", trade["pair"].as_str().map(str::to_string))),
         }
     }
-    Ok(by.into_iter().map(|(txid, vol, cost, limit, sell, pair)| OrderState { client_id: None, zero_fill_at: None,
+    Ok(by.into_iter().map(|(txid, vol, cost, limit, sell, pair)| OrderState { client_id: None, own_id: None, zero_fill_at: None,
         asset_class: None,
         txid, status: OrderStatus::Closed, price: cost.div(&vol), amount: None, quote_amount: None, amount_exec: vol, quote_amount_exec: Some(cost), limit, sell, pair,
     }).collect())
@@ -632,7 +632,7 @@ impl<T: Transport> Venue for KrakenVenue<T> {
         let mut found = aggregate_trades(&trades, txids)?;
         let unseen: Vec<&String> = txids.iter().filter(|t| !found.iter().any(|o| &&o.txid == t)).collect();
         if unseen.is_empty() || count <= TRADES_RECOVERY_REACH { return Ok(found); }
-        found.extend(unseen.into_iter().map(|txid| OrderState { client_id: None, zero_fill_at: None, asset_class: None, txid: txid.clone(), status: OrderStatus::Unknown, price: None, amount: None,
+        found.extend(unseen.into_iter().map(|txid| OrderState { client_id: None, own_id: None, zero_fill_at: None, asset_class: None, txid: txid.clone(), status: OrderStatus::Unknown, price: None, amount: None,
             quote_amount: None, amount_exec: BigDec::zero(), quote_amount_exec: None, limit: false, sell: false, pair: None }));
         Ok(found)
     }
